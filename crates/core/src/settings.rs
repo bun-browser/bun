@@ -45,6 +45,45 @@ pub enum PastelMode {
 /// Default accent color (soft periwinkle blue).
 pub const DEFAULT_ACCENT_COLOR: &str = "#9db8ff";
 
+/// Search engine used by the address bar for non-URL queries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchEngine {
+    #[default]
+    Google,
+    DuckDuckGo,
+    Startpage,
+    Swisscows,
+    Perplexity,
+    YahooJapan,
+}
+
+impl SearchEngine {
+    /// Human-readable name (settings UI / status messages).
+    pub const fn name(&self) -> &'static str {
+        match self {
+            SearchEngine::Google => "Google",
+            SearchEngine::DuckDuckGo => "DuckDuckGo",
+            SearchEngine::Startpage => "Startpage",
+            SearchEngine::Swisscows => "Swisscows",
+            SearchEngine::Perplexity => "Perplexity",
+            SearchEngine::YahooJapan => "Yahoo! JAPAN",
+        }
+    }
+
+    /// URL prefix (query string encoded and appended by `bam_core::url`).
+    pub const fn search_prefix(&self) -> &'static str {
+        match self {
+            SearchEngine::Google => "https://www.google.com/search?q=",
+            SearchEngine::DuckDuckGo => "https://duckduckgo.com/?q=",
+            SearchEngine::Startpage => "https://www.startpage.com/sp/search?query=",
+            SearchEngine::Swisscows => "https://swisscows.com/en/web?query=",
+            SearchEngine::Perplexity => "https://www.perplexity.ai/search?q=",
+            SearchEngine::YahooJapan => "https://search.yahoo.co.jp/search?p=",
+        }
+    }
+}
+
 /// Normalises a user supplied accent color: `#rgb` / `#rrggbb` (case
 /// insensitive) become lowercase `#rrggbb`; anything else falls back to the
 /// default accent.
@@ -158,6 +197,8 @@ pub struct Settings {
     pub send_dnt: bool,
     /// Layout / appearance preferences.
     pub ui: UiState,
+    /// Search engine used by the omnibox (Google by default).
+    pub search_engine: SearchEngine,
 }
 
 impl Default for Settings {
@@ -168,6 +209,7 @@ impl Default for Settings {
             block_third_party_cookies: true,
             send_dnt: true,
             ui: UiState::default(),
+            search_engine: SearchEngine::Google,
         }
     }
 }
@@ -246,6 +288,29 @@ mod tests {
         assert!(s.send_dnt);
         assert_eq!(s.ui, UiState::default());
         assert!(s.shield_enabled_for_site("example.com"));
+        assert_eq!(s.search_engine, SearchEngine::Google);
+    }
+
+    #[test]
+    fn search_engines_serialise_and_build_prefixes() {
+        let engines = [
+            (SearchEngine::Google, "google", "https://www.google.com/search?q="),
+            (SearchEngine::DuckDuckGo, "duckDuckGo", "https://duckduckgo.com/?q="),
+            (SearchEngine::Startpage, "startpage", "https://www.startpage.com/sp/search?query="),
+            (SearchEngine::Swisscows, "swisscows", "https://swisscows.com/en/web?query="),
+            (SearchEngine::Perplexity, "perplexity", "https://www.perplexity.ai/search?q="),
+            (SearchEngine::YahooJapan, "yahooJapan", "https://search.yahoo.co.jp/search?p="),
+        ];
+        for (engine, id, prefix) in engines {
+            assert_eq!(serde_json::to_string(&engine).unwrap(), format!("\"{id}\""));
+            assert_eq!(engine.search_prefix(), prefix);
+            assert!(!engine.name().is_empty());
+        }
+        let mut s = Settings::default();
+        s.search_engine = SearchEngine::YahooJapan;
+        let json = serde_json::to_vec(&s).unwrap();
+        assert!(String::from_utf8_lossy(&json).contains("\"search_engine\":\"yahooJapan\""));
+        assert_eq!(serde_json::from_slice::<Settings>(&json).unwrap().search_engine, SearchEngine::YahooJapan);
     }
 
     #[test]

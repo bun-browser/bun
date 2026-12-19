@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 /// Layout preferences shared with the UI (defined in `bam-core` together
 /// with their persistence).
-pub use bam_core::settings::{SidebarSide, UiState};
+pub use bam_core::settings::{SearchEngine, SidebarSide, UiState};
 
 /// Stable identifier of a tab, assigned by the shell.
 pub type TabId = u32;
@@ -76,6 +76,8 @@ pub enum UiCommand {
     SetShieldEnabled { enabled: bool },
     /// Apply new layout preferences (clamped by the shell and persisted).
     UpdateUi { ui: UiState },
+    /// Choose the omnibox search engine (persisted in `settings.json`).
+    SetSearchEngine { engine: SearchEngine },
     /// Hide (`true`) the active content browser while an in-UI panel (Widgets /
     /// Customize) covers the viewport, or bring it back (`false`).
     SetOverlay { visible: bool },
@@ -179,11 +181,14 @@ pub enum WindowAction {
 pub enum ShellEvent {
     /// Full tab list snapshot after any change (tabs, titles, URLs, loading).
     TabsChanged { tabs: Vec<TabInfo>, active: Option<TabId> },
-    /// Layout preferences (authoritative, clamped) and the shield master switch.
+    /// Layout preferences (authoritative, clamped), the shield master switch
+    /// and the omnibox search engine.
     UiChanged {
         ui: UiState,
         #[serde(rename = "adblockEnabled")]
         adblock_enabled: bool,
+        #[serde(rename = "searchEngine")]
+        search_engine: SearchEngine,
     },
     /// A `.bam` file was picked and parsed; show its preview / password prompt.
     TransferPreview { preview: TransferPreview },
@@ -263,11 +268,21 @@ mod tests {
         let ev = ShellEvent::UiChanged {
             ui: UiState::default(),
             adblock_enabled: true,
+            search_engine: SearchEngine::DuckDuckGo,
         };
         let json = serde_json::to_string(&ev).unwrap();
         assert!(json.starts_with(r#"{"type":"uiChanged""#), "{json}");
         assert!(json.contains("\"adblockEnabled\":true"), "{json}");
+        assert!(json.contains("\"searchEngine\":\"duckDuckGo\""), "{json}");
         assert_eq!(serde_json::from_str::<ShellEvent>(&json).unwrap(), ev);
+
+        assert_eq!(
+            serde_json::to_string(&UiCommand::SetSearchEngine {
+                engine: SearchEngine::YahooJapan
+            })
+            .unwrap(),
+            r#"{"type":"setSearchEngine","engine":"yahooJapan"}"#
+        );
     }
 
     #[test]
@@ -395,6 +410,12 @@ mod tests {
             UiCommand::ToggleShield,
             UiCommand::SetShieldEnabled { enabled: false },
             UiCommand::SetOverlay { visible: true },
+            UiCommand::SetSearchEngine {
+                engine: SearchEngine::Perplexity,
+            },
+            UiCommand::SetSearchEngine {
+                engine: SearchEngine::Google,
+            },
             UiCommand::UpdateUi {
                 ui: UiState {
                     sidebar_side: SidebarSide::Right,

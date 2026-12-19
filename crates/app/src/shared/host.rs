@@ -716,6 +716,17 @@ wrap_keyboard_handler! {
                 ));
             }
 
+            // F11: toggle fullscreen (covers the monitor, chrome hidden).
+            if vk == 0x7A && !ctrl && !alt && !shift {
+                toggle_fullscreen();
+                return 1;
+            }
+            // Esc leaves fullscreen.
+            if vk == 0x1B && !ctrl && !alt && window::is_fullscreen(main_hwnd()) {
+                toggle_fullscreen();
+                return 1;
+            }
+
             if ctrl && alt {
                 return 0;
             }
@@ -1133,6 +1144,21 @@ pub fn run_post_shutdown() {
     super::transfer::run_pending_after_shutdown();
 }
 
+/// Toggles F11 fullscreen: the native window covers the monitor, the UI
+/// chrome hides and the content browser fills the whole client area.
+pub fn toggle_fullscreen() {
+    let hwnd = main_hwnd();
+    if hwnd == 0 {
+        return;
+    }
+    let on = window::toggle_fullscreen(hwnd);
+    host_log(&format!("fullscreen: {on}"));
+    ui_eval(&format!(
+        "window.__bamFullscreen && window.__bamFullscreen({on});"
+    ));
+    apply_current_layout();
+}
+
 /// Milliseconds since the first `host_log` call in this process. Startup
 /// phases can be read straight from the log (`[+  123ms] ...`).
 fn elapsed_ms() -> u128 {
@@ -1265,6 +1291,22 @@ pub fn set_browser_visible(browser: &Browser, visible: bool) {
 /// metrics (sidebar side/width, toolbar height) scaled by the window DPI.
 fn current_layout(width: i32, height: i32) -> bam_shell::Layout {
     use bam_core::settings::SidebarSide;
+    // F11 fullscreen: no chrome, the active page covers the whole client area.
+    let hwnd = main_hwnd();
+    if hwnd != 0 && window::is_fullscreen(hwnd) {
+        let full = bam_shell::Rect {
+            x: 0,
+            y: 0,
+            w: width.max(0),
+            h: height.max(0),
+        };
+        return bam_shell::Layout {
+            ui: full,
+            sidebar: bam_shell::Rect::default(),
+            content: full,
+            sidebar_width: 0,
+        };
+    }
     let ui = tabs::ui_state();
     let placement = match ui.sidebar_side {
         SidebarSide::Top => bam_shell::SidebarPlacement::Top,

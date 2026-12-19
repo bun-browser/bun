@@ -87,9 +87,20 @@ export type TransferPreview = {
 
 export type TransferStatus = { ok: boolean; message: string; path: string | null }
 
+/** Search engine used by the address bar for non-URL queries. */
+export type SearchEngine =
+  | 'google'
+  | 'duckDuckGo'
+  | 'startpage'
+  | 'swisscows'
+  | 'perplexity'
+  | 'yahooJapan'
+
+export const DEFAULT_SEARCH_ENGINE: SearchEngine = 'google'
+
 export type ShellEvent =
   | { type: 'tabsChanged'; tabs: TabInfo[]; active: number | null }
-  | { type: 'uiChanged'; ui: UiState; adblockEnabled: boolean }
+  | { type: 'uiChanged'; ui: UiState; adblockEnabled: boolean; searchEngine: SearchEngine }
   | { type: 'transferPreview'; preview: TransferPreview }
   | { type: 'transferStatus'; status: TransferStatus }
 
@@ -114,6 +125,7 @@ export type UiCommand =
   | { type: 'toggleShield' }
   | { type: 'setShieldEnabled'; enabled: boolean }
   | { type: 'updateUi'; ui: UiState }
+  | { type: 'setSearchEngine'; engine: SearchEngine }
   | { type: 'setOverlay'; visible: boolean }
   | { type: 'windowControl'; action: WindowAction }
   | { type: 'toggleMenu'; anchor: MenuAnchor }
@@ -145,6 +157,8 @@ declare global {
     __bamOpenSettings?: (tab: string) => void
     /** The "⋮" menu popup was closed (called by the shell). */
     __bamMenuClosed?: () => void
+    /** F11 fullscreen was toggled (hide/show the browser chrome). */
+    __bamFullscreen?: (on: boolean) => void
   }
 }
 

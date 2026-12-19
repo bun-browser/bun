@@ -2,13 +2,21 @@
 
 use std::fmt::Write as _;
 
+use crate::settings::SearchEngine;
+
 /// Internal URL of the new-tab page (rendered by the UI browser, no content
 /// browser is attached to such a tab).
 pub const NEWTAB_URL: &str = "bam://newtab";
 
-/// Privacy-oriented default search engine. Kept here so it is trivial to make
-/// configurable later.
-pub const SEARCH_URL: &str = "https://duckduckgo.com/?q=";
+/// Search URL prefix of the default engine (Google; see [`SearchEngine`]).
+pub const SEARCH_URL: &str = SearchEngine::Google.search_prefix();
+
+/// Turns whatever the user typed in the omnibox into a URL to load, searching
+/// with the default engine ([`SearchEngine::Google`]). See
+/// [`normalize_input_with`] for the engine-aware variant.
+pub fn normalize_input(input: &str) -> Option<String> {
+    normalize_input_with(input, SearchEngine::default())
+}
 
 /// Turns whatever the user typed in the omnibox into a URL to load.
 ///
@@ -18,10 +26,10 @@ pub const SEARCH_URL: &str = "https://duckduckgo.com/?q=";
 ///   `javascript:...` never reaches the network stack as a URL.
 /// * `localhost`, loopback / IPv4 hosts get `http://`.
 /// * Host-like tokens (`example.com/path`) get `https://`.
-/// * Everything else is a web search.
+/// * Everything else is a web search through `engine`.
 ///
 /// Returns `None` only for blank input.
-pub fn normalize_input(input: &str) -> Option<String> {
+pub fn normalize_input_with(input: &str, engine: SearchEngine) -> Option<String> {
     let s = input.trim();
     if s.is_empty() {
         return None;
@@ -37,7 +45,7 @@ pub fn normalize_input(input: &str) -> Option<String> {
         if is_valid_scheme(scheme) {
             return Some(match scheme {
                 "http" | "https" | "bam" | "file" => format!("{scheme}{}", &s[pos..]),
-                _ => search_url(s),
+                _ => search_url(s, engine),
             });
         }
     }
@@ -56,7 +64,7 @@ pub fn normalize_input(input: &str) -> Option<String> {
         }
     }
 
-    Some(search_url(s))
+    Some(search_url(s, engine))
 }
 
 /// Lower-cased hostname of an http(s) URL (without port or user info);
@@ -116,8 +124,8 @@ pub fn site_key_from_host(host: &str) -> String {
     labels[labels.len() - take..].join(".")
 }
 
-fn search_url(query: &str) -> String {
-    let mut out = String::from(SEARCH_URL);
+fn search_url(query: &str, engine: SearchEngine) -> String {
+    let mut out = String::from(engine.search_prefix());
     for byte in query.bytes() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
@@ -232,17 +240,40 @@ mod tests {
     fn search_queries() {
         assert_eq!(
             normalize_input("hello world").unwrap(),
-            "https://duckduckgo.com/?q=hello+world"
+            "https://www.google.com/search?q=hello+world"
         );
         assert_eq!(
             normalize_input("what is rust?").unwrap(),
-            "https://duckduckgo.com/?q=what+is+rust%3F"
+            "https://www.google.com/search?q=what+is+rust%3F"
         );
         assert!(normalize_input("1.5").unwrap().starts_with(SEARCH_URL));
         assert!(normalize_input("c++").unwrap().starts_with(SEARCH_URL));
         assert!(normalize_input("a.1").unwrap().starts_with(SEARCH_URL));
         assert!(normalize_input("foo.").unwrap().starts_with(SEARCH_URL));
         assert!(normalize_input(".foo").unwrap().starts_with(SEARCH_URL));
+    }
+
+    #[test]
+    fn every_search_engine_builds_its_own_url() {
+        let cases = [
+            (SearchEngine::Google, "https://www.google.com/search?q=hello+world"),
+            (SearchEngine::DuckDuckGo, "https://duckduckgo.com/?q=hello+world"),
+            (SearchEngine::Startpage, "https://www.startpage.com/sp/search?query=hello+world"),
+            (SearchEngine::Swisscows, "https://swisscows.com/en/web?query=hello+world"),
+            (SearchEngine::Perplexity, "https://www.perplexity.ai/search?q=hello+world"),
+            (SearchEngine::YahooJapan, "https://search.yahoo.co.jp/search?p=hello+world"),
+        ];
+        for (engine, expected) in cases {
+            assert_eq!(normalize_input_with("hello world", engine).as_deref(), Some(expected));
+            // URLs are never turned into searches, whichever engine is active.
+            assert_eq!(
+                normalize_input_with("example.com/x", engine).as_deref(),
+                Some("https://example.com/x")
+            );
+        }
+        // Dangerous schemes are searched with the chosen engine too.
+        let out = normalize_input_with("javascript:alert(1)", SearchEngine::Startpage).unwrap();
+        assert!(out.starts_with(SearchEngine::Startpage.search_prefix()), "{out}");
     }
 
     #[test]

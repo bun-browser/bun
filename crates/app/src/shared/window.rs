@@ -38,13 +38,14 @@ mod imp {
         RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowPos, SetWindowTextW,
         ShowWindow, SystemParametersInfoW, CS_HREDRAW, CS_VREDRAW, HTCAPTION, HTBOTTOM,
         HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-        ICON_BIG, ICON_SMALL, IDC_ARROW, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE,
-        NCCALCSIZE_PARAMS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-        SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNA,
-        WNDCLASSEXW, WM_ACTIVATE, WM_CLOSE, WM_DESTROY, WM_NCCALCSIZE, WM_NCHITTEST,
-        WM_NCLBUTTONDOWN, WM_SETICON, WM_SIZE, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW,
-        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+        HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, IMAGE_ICON, LR_DEFAULTSIZE,
+        LR_LOADFROMFILE, MINMAXINFO, NCCALCSIZE_PARAMS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+        SW_SHOWMAXIMIZED, SW_SHOWNA, WNDCLASSEXW, WM_ACTIVATE, WM_CLOSE, WM_DESTROY,
+        WM_GETMINMAXINFO, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SETICON, WM_SIZE,
+        WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+        WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
 
     use bam_shell::Rect;
@@ -63,6 +64,12 @@ mod imp {
     /// monitor by the invisible resize frame, so it must not be persisted as
     /// the restored geometry.
     static LAST_NORMAL: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
+
+    /// F11 fullscreen: the window currently covering a whole monitor, plus the
+    /// normal placement to restore when leaving fullscreen.
+    static FULLSCREEN_HWND: std::sync::atomic::AtomicIsize =
+        std::sync::atomic::AtomicIsize::new(0);
+    static FULLSCREEN_SAVED: Mutex<Option<(i32, i32, i32, i32, bool)>> = Mutex::new(None);
 
     fn remember_normal_placement(hwnd: HWND) {
         let mut rect = RECT {
@@ -99,7 +106,10 @@ mod imp {
     /// whole window, so resize borders are detected here by cursor position.
     unsafe fn hit_test(hwnd: HWND, lparam: LPARAM) -> LRESULT {
         let default = DefWindowProcW(hwnd, WM_NCHITTEST, 0, lparam);
-        if default != HTCLIENT as LRESULT || IsZoomed(hwnd) != 0 {
+        if default != HTCLIENT as LRESULT
+            || IsZoomed(hwnd) != 0
+            || FULLSCREEN_HWND.load(Ordering::SeqCst) == hwnd as isize
+        {
             return default;
         }
 
@@ -151,14 +161,36 @@ mod imp {
                 // While maximised the window is inflated beyond its monitor by
                 // the (invisible) resize frame; make the client area exactly
                 // the monitor's work area so nothing is cut off or covered.
-                if wparam != 0 && IsZoomed(hwnd) != 0 {
+                let fullscreen = FULLSCREEN_HWND.load(Ordering::SeqCst) == hwnd as isize;
+                if wparam != 0 && (fullscreen || IsZoomed(hwnd) != 0) {
                     let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
                     let mut info: MONITORINFO = std::mem::zeroed();
                     info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
                     if GetMonitorInfoW(monitor, &mut info) != 0 {
                         let params = &mut *(lparam as *mut NCCALCSIZE_PARAMS);
-                        params.rgrc[0] = info.rcWork;
+                        params.rgrc[0] = if fullscreen { info.rcMonitor } else { info.rcWork };
                     }
+                }
+                0
+            }
+            WM_GETMINMAXINFO => {
+                // Maximising must stay inside the monitor work area (the
+                // taskbar stays visible): plain WS_POPUP windows otherwise
+                // maximise over the whole monitor like a fullscreen window.
+                if FULLSCREEN_HWND.load(Ordering::SeqCst) != hwnd as isize {
+                    let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    let mut info: MONITORINFO = std::mem::zeroed();
+                    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                    if GetMonitorInfoW(monitor, &mut info) != 0 {
+                        let mmi = &mut *(lparam as *mut MINMAXINFO);
+                        mmi.ptMaxPosition.x = info.rcWork.left - info.rcMonitor.left;
+                        mmi.ptMaxPosition.y = info.rcWork.top - info.rcMonitor.top;
+                        mmi.ptMaxSize.x = info.rcWork.right - info.rcWork.left;
+                        mmi.ptMaxSize.y = info.rcWork.bottom - info.rcWork.top;
+                    }
+                    let mmi = &mut *(lparam as *mut MINMAXINFO);
+                    mmi.ptMinTrackSize.x = 420;
+                    mmi.ptMinTrackSize.y = 280;
                 }
                 0
             }
@@ -166,7 +198,8 @@ mod imp {
             WM_SIZE => {
                 let width = (lparam & 0xFFFF) as u16 as i32;
                 let height = ((lparam >> 16) & 0xFFFF) as u16 as i32;
-                if IsZoomed(hwnd) == 0 && width > 0 && height > 0 {
+                let fullscreen = FULLSCREEN_HWND.load(Ordering::SeqCst) == hwnd as isize;
+                if !fullscreen && IsZoomed(hwnd) == 0 && width > 0 && height > 0 {
                     remember_normal_placement(hwnd);
                 }
                 host::on_main_window_resized(width, height);
@@ -395,6 +428,14 @@ mod imp {
     /// maximised flag (a maximised window reports its normal, restored
     /// geometry so un-maximising after a restart gives the expected size).
     pub fn window_state(hwnd: isize) -> (i32, i32, i32, i32, bool) {
+        // While in F11 fullscreen persist the placement to restore on exit.
+        if is_fullscreen(hwnd) {
+            if let Some((x, y, w, h, maximized)) =
+                FULLSCREEN_SAVED.lock().ok().and_then(|guard| *guard)
+            {
+                return (x, y, w, h, maximized);
+            }
+        }
         if unsafe { IsZoomed(hwnd as HWND) } != 0 {
             let normal = LAST_NORMAL
                 .lock()
@@ -500,6 +541,67 @@ mod imp {
                 ShowWindow(hwnd as HWND, SW_RESTORE);
             } else {
                 ShowWindow(hwnd as HWND, SW_MAXIMIZE);
+            }
+        }
+    }
+
+    /// Whether F11 fullscreen is active for `hwnd`.
+    pub fn is_fullscreen(hwnd: isize) -> bool {
+        hwnd != 0 && FULLSCREEN_HWND.load(Ordering::SeqCst) == hwnd
+    }
+
+    /// Toggles F11 fullscreen: the window covers the whole monitor (above
+    /// the taskbar) and returns to the previous normal/maximised placement on
+    /// exit. Returns whether fullscreen is now active.
+    pub fn toggle_fullscreen(hwnd: isize) -> bool {
+        if hwnd == 0 {
+            return false;
+        }
+        unsafe {
+            let raw = hwnd as HWND;
+            if is_fullscreen(hwnd) {
+                FULLSCREEN_HWND.store(0, Ordering::SeqCst);
+                let saved = FULLSCREEN_SAVED.lock().ok().and_then(|mut guard| guard.take());
+                if let Some((x, y, w, h, maximized)) = saved {
+                    SetWindowPos(raw, HWND_NOTOPMOST, x, y, w, h, 0);
+                    if maximized {
+                        ShowWindow(raw, SW_MAXIMIZE);
+                    }
+                }
+                false
+            } else {
+                let maximized = IsZoomed(raw) != 0;
+                let normal = if maximized {
+                    LAST_NORMAL
+                        .lock()
+                        .ok()
+                        .and_then(|guard| *guard)
+                        .unwrap_or_else(|| window_rect(hwnd))
+                } else {
+                    remember_normal_placement(raw);
+                    window_rect(hwnd)
+                };
+                if let Ok(mut guard) = FULLSCREEN_SAVED.lock() {
+                    *guard = Some((normal.0, normal.1, normal.2, normal.3, maximized));
+                }
+                let monitor = MonitorFromWindow(raw, MONITOR_DEFAULTTONEAREST);
+                let mut info: MONITORINFO = std::mem::zeroed();
+                info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                if GetMonitorInfoW(monitor, &mut info) == 0 {
+                    return false;
+                }
+                let m = info.rcMonitor;
+                FULLSCREEN_HWND.store(hwnd, Ordering::SeqCst);
+                SetWindowPos(
+                    raw,
+                    HWND_TOPMOST,
+                    m.left,
+                    m.top,
+                    m.right - m.left,
+                    m.bottom - m.top,
+                    0,
+                );
+                true
             }
         }
     }

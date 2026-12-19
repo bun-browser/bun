@@ -18,7 +18,7 @@ use std::time::Instant;
 use cef::*;
 use bam_core::session::{Session, SessionTab, WindowState};
 use bam_core::settings::{Settings, UiState};
-use bam_ipc::{MenuAction, ShellEvent, TabId, TabInfo, UiCommand, WindowAction};
+use bam_ipc::{MenuAction, SearchEngine, ShellEvent, TabId, TabInfo, UiCommand, WindowAction};
 
 use super::{bridge, host, window};
 
@@ -124,12 +124,31 @@ pub fn emit_ui_state() {
         let Some(state) = guard.as_ref() else {
             return;
         };
-        (state.settings.ui.clone(), state.settings.adblock_enabled)
+        (
+            state.settings.ui.clone(),
+            state.settings.adblock_enabled,
+            state.settings.search_engine,
+        )
     };
     bridge::push_event(ShellEvent::UiChanged {
         ui: snapshot.0,
         adblock_enabled: snapshot.1,
+        search_engine: snapshot.2,
     });
+}
+
+/// Chooses the omnibox search engine, persists it and pushes the new state.
+pub fn set_search_engine(engine: SearchEngine) -> Result<(), String> {
+    let settings = {
+        let mut guard = STATE.lock().map_err(|_| "tabs state poisoned")?;
+        let state = guard.as_mut().ok_or("tabs not initialized")?;
+        state.settings.search_engine = engine;
+        state.settings.clone()
+    };
+    host::host_log(&format!("search engine: {}", engine.name()));
+    save_settings_to_disk(&settings);
+    emit_ui_state();
+    Ok(())
 }
 
 /// Current layout preferences (thread-safe; used when computing browser
@@ -546,6 +565,7 @@ pub fn handle_command(cmd: UiCommand) -> Result<(), String> {
         UiCommand::ToggleShield => toggle_shield(),
         UiCommand::SetShieldEnabled { enabled } => set_shield_enabled(enabled),
         UiCommand::UpdateUi { ui } => update_ui(ui),
+        UiCommand::SetSearchEngine { engine } => set_search_engine(engine),
         UiCommand::SetOverlay { visible } => set_overlay(visible),
         UiCommand::WindowControl { action } => {
             window_control(action);
@@ -810,7 +830,12 @@ fn resume_active_if_suspended() -> bool {
 /// Navigates the active tab to `input` (URL or search query).
 pub fn navigate_active(input: &str) -> Result<(), String> {
     host::close_menu();
-    let Some(url) = bam_core::url::normalize_input(input) else {
+    let engine = STATE
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|state| state.settings.search_engine))
+        .unwrap_or_default();
+    let Some(url) = bam_core::url::normalize_input_with(input, engine) else {
         return Err("empty address".to_string());
     };
 

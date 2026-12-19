@@ -1,10 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import {
+    DEFAULT_SEARCH_ENGINE,
     DEFAULT_UI,
     NEWTAB_URL,
     UI_LIMITS,
     send,
+    type SearchEngine,
     type ShellEvent,
     type Side,
     type SurfaceStyle,
@@ -26,7 +28,9 @@
   let omniboxEl: HTMLInputElement | undefined = $state()
   let ui = $state<UiState>({ ...DEFAULT_UI })
   let adblockEnabled = $state(true)
+  let searchEngine = $state<SearchEngine>(DEFAULT_SEARCH_ENGINE)
   let panel = $state<Panel>('none')
+  let fullscreen = $state(false)
 
   // ── Settings (Zen-style navigation + section cards, opened via "⋮") ──
 
@@ -35,6 +39,7 @@
     | 'appearance'
     | 'widgets'
     | 'transfer'
+    | 'search'
     | 'privacy'
     | 'shortcuts'
     | 'about'
@@ -50,7 +55,7 @@
   type SettingItem = {
     cat: SettingsTab
     group: string
-    kind: 'layout' | 'range' | 'toggle' | 'status' | 'action' | 'keys' | 'shield' | 'theme'
+    kind: 'layout' | 'range' | 'toggle' | 'status' | 'action' | 'keys' | 'shield' | 'theme' | 'search'
     label: string
     hint?: string
     keywords?: string
@@ -68,6 +73,7 @@
     { id: 'appearance', label: 'Appearance', icon: 'appearance' },
     { id: 'widgets', label: 'Widgets', icon: 'widgets' },
     { id: 'transfer', label: 'Transfer & Backup', icon: 'transfer' },
+    { id: 'search', label: 'Search', icon: 'search', bottom: true },
     { id: 'privacy', label: 'Privacy & Security', icon: 'privacy', bottom: true },
     { id: 'shortcuts', label: 'Shortcuts', icon: 'shortcuts', bottom: true },
     { id: 'about', label: 'About', icon: 'about', bottom: true },
@@ -170,6 +176,14 @@
       label: 'Pin Shield to the sidebar',
       hint: 'Keep the compact shield widget at the bottom of the sidebar',
       keywords: 'widget shield pinned sidebar',
+    },
+    {
+      cat: 'search',
+      group: 'Search',
+      kind: 'search',
+      label: 'Search engine',
+      hint: 'Used by the address bar when the input is not a URL',
+      keywords: 'search engine google duckduckgo startpage swisscows perplexity yahoo japan web search',
     },
     {
       cat: 'privacy',
@@ -376,6 +390,21 @@
     { id: 'ribbed', label: 'Ribbed' },
   ]
 
+  const SEARCH_ENGINES: { id: SearchEngine; name: string; hint: string; site: string }[] = [
+    { id: 'google', name: 'Google', hint: 'The most widely used search engine', site: 'google.com' },
+    { id: 'duckDuckGo', name: 'DuckDuckGo', hint: 'Private search without personal tracking', site: 'duckduckgo.com' },
+    { id: 'startpage', name: 'Startpage', hint: 'Google results, privately', site: 'startpage.com' },
+    { id: 'swisscows', name: 'Swisscows', hint: 'Swiss private search, family friendly', site: 'swisscows.com' },
+    { id: 'perplexity', name: 'Perplexity', hint: 'AI answer engine with sources', site: 'perplexity.ai' },
+    { id: 'yahooJapan', name: 'Yahoo! JAPAN', hint: 'Japanese web search portal', site: 'search.yahoo.co.jp' },
+  ]
+
+  function chooseSearchEngine(engine: SearchEngine) {
+    if (engine === searchEngine) return
+    searchEngine = engine
+    void send({ type: 'setSearchEngine', engine })
+  }
+
   // Applies the chosen theme to the document: finish, pastel base and accent.
   $effect(() => {
     const root = document.documentElement
@@ -526,6 +555,9 @@
       menuOpen = false
       lastMenuClosedAt = performance.now()
     }
+    window.__bamFullscreen = (on: boolean) => {
+      fullscreen = on
+    }
     window.addEventListener('keydown', onGlobalKeydown)
     void send({ type: 'sync' })
     return () => {
@@ -534,6 +566,7 @@
       window.__bamFocusOmnibox = undefined
       window.__bamOpenSettings = undefined
       window.__bamMenuClosed = undefined
+      window.__bamFullscreen = undefined
     }
   })
 
@@ -548,7 +581,7 @@
   /** Called by the shell (Ctrl+, or a menu item) to show the Settings dialog
    *  on a section. The shell has already hidden the content browser. */
   function openSettingsFromShell(tab: string) {
-    const known: SettingsTab[] = ['general', 'appearance', 'widgets', 'transfer', 'privacy', 'shortcuts', 'about']
+    const known: SettingsTab[] = ['general', 'appearance', 'widgets', 'transfer', 'search', 'privacy', 'shortcuts', 'about']
     if (known.includes(tab as SettingsTab)) settingsTab = tab as SettingsTab
     settingsQuery = ''
     menuOpen = false
@@ -682,6 +715,7 @@
           ? { ...event.ui, sidebarWidth: ui.sidebarWidth }
           : event.ui
       adblockEnabled = event.adblockEnabled
+      searchEngine = event.searchEngine
       return
     }
     if (event.type !== 'tabsChanged') return
@@ -894,6 +928,8 @@
     <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4" /><rect x="9" y="2" width="5" height="5" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4" /><rect x="2" y="9" width="5" height="5" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4" /><rect x="9" y="9" width="5" height="5" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4" /></svg>
   {:else if name === 'transfer'}
     <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2.4 5.4h9.2M9 2.8l2.6 2.6L9 8M13.6 10.6H4.4M7 8l-2.6 2.6L7 13.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
+  {:else if name === 'search'}
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="7.1" cy="7.1" r="4.3" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M10.4 10.4l3.2 3.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg>
   {:else if name === 'privacy'}
     <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="3.4" y="7" width="9.2" height="6.6" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M5.4 7V5.2a2.6 2.6 0 0 1 5.2 0V7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg>
   {:else if name === 'shortcuts'}
@@ -911,6 +947,7 @@
   class:narrow={!tabsOnTop && ui.sidebarWidth < 240}
   class:resizing={resizingSidebar}
   class:always-close={ui.alwaysShowTabClose}
+  class:fullscreen
   style={shellStyle}
 >
   <aside class="sidebar">
@@ -1463,6 +1500,35 @@
                             </div>
                           {/if}
                         </div>
+                      {:else if item.kind === 'search'}
+                        <div class="search-picker">
+                          <div class="set-row-text">
+                            <span class="set-row-label">{item.label}</span>
+                            {#if item.hint}
+                              <span class="set-row-hint">{item.hint}</span>
+                            {/if}
+                          </div>
+                          <div class="engine-grid" role="radiogroup" aria-label={item.label}>
+                            {#each SEARCH_ENGINES as engine (engine.id)}
+                              <button
+                                type="button"
+                                class="engine-card"
+                                class:active={searchEngine === engine.id}
+                                role="radio"
+                                aria-checked={searchEngine === engine.id}
+                                onclick={() => chooseSearchEngine(engine.id)}
+                              >
+                                <span class="engine-badge" aria-hidden="true">{engine.name.charAt(0)}</span>
+                                <span class="engine-text">
+                                  <span class="engine-name">{engine.name}</span>
+                                  <span class="engine-hint">{engine.hint}</span>
+                                  <span class="engine-site">{engine.site}</span>
+                                </span>
+                                <span class="engine-radio" aria-hidden="true"></span>
+                              </button>
+                            {/each}
+                          </div>
+                        </div>
                       {:else}
                       <div class="set-row">
                         <div class="set-row-text">
@@ -1567,6 +1633,23 @@
 
   .shell.side-right .main {
     order: 1;
+  }
+
+  /* F11 fullscreen: the content browser covers the whole window, the chrome
+     stays hidden until fullscreen is left. */
+  .shell.fullscreen {
+    display: block;
+  }
+
+  .shell.fullscreen .sidebar,
+  .shell.fullscreen .toolbar,
+  .shell.fullscreen .window-controls,
+  .shell.fullscreen .sidebar-resizer {
+    display: none;
+  }
+
+  .shell.fullscreen .main {
+    height: 100%;
   }
 
   /* ── Classic mode: horizontal tab strip across the top ─────────────── */
@@ -2977,6 +3060,106 @@
 
   .theme-seg {
     align-self: flex-start;
+  }
+
+  /* ── Search engine picker ──────────────────────────────────────────── */
+
+  .search-picker {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 16px;
+  }
+
+  .engine-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 10px;
+  }
+
+  .engine-card {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--text) 3%, transparent);
+    text-align: left;
+    transition: background 120ms ease, border-color 120ms ease;
+  }
+
+  .engine-card:hover {
+    background: color-mix(in srgb, var(--text) 6%, transparent);
+  }
+
+  .engine-card.active {
+    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    background: color-mix(in srgb, var(--accent) 9%, transparent);
+  }
+
+  .engine-badge {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--text) 7%, transparent);
+    color: var(--text-soft);
+    font-size: 15px;
+    font-weight: 700;
+  }
+
+  .engine-card.active .engine-badge {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .engine-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .engine-name {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .engine-hint {
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+
+  .engine-site {
+    font-size: 11px;
+    color: var(--muted);
+    opacity: 0.8;
+  }
+
+  .engine-radio {
+    position: relative;
+    flex: none;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 1.5px solid var(--border-strong);
+  }
+
+  .engine-card.active .engine-radio {
+    border-color: var(--accent);
+  }
+
+  .engine-card.active .engine-radio::after {
+    content: '';
+    position: absolute;
+    inset: 3px;
+    border-radius: 50%;
+    background: var(--accent);
   }
 
   /* Miniature window previews. All inner geometry uses whole pixels on a
