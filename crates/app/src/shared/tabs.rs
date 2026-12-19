@@ -17,6 +17,7 @@ use std::time::Instant;
 
 use cef::*;
 use bam_core::session::{Session, SessionTab, WindowState};
+use bam_core::settings::Settings;
 use bam_ipc::{ShellEvent, TabId, TabInfo, UiCommand, WindowAction};
 
 use super::{bridge, host, window};
@@ -44,6 +45,8 @@ pub struct Tab {
     pub browser_id: Option<i32>,
     /// Restored/unloaded: no browser yet, created when the tab is activated.
     pub suspended: bool,
+    /// Requests blocked by the shield on this tab's current page.
+    pub blocked: u32,
     /// When the tab was last active (drives idle unloading).
     pub last_active: Instant,
 }
@@ -60,17 +63,20 @@ impl Tab {
             browser: None,
             browser_id: None,
             suspended: false,
+            blocked: 0,
             last_active: Instant::now(),
         }
     }
 
-    fn info(&self) -> TabInfo {
+    fn info(&self, shield_enabled: bool) -> TabInfo {
         TabInfo {
             id: self.id,
             title: self.title.clone(),
             url: self.url.clone(),
             loading: self.loading,
             suspended: self.suspended,
+            blocked: self.blocked,
+            shield_enabled,
         }
     }
 }
@@ -79,10 +85,13 @@ pub struct TabsState {
     pub tabs: Vec<Tab>,
     pub active: TabId,
     pub next_id: TabId,
+    pub settings: Settings,
 }
 
 static STATE: Mutex<Option<TabsState>> = Mutex::new(None);
 static START_URL: Mutex<Option<String>> = Mutex::new(None);
+/// Last time a blocked-request counter update was pushed to the UI.
+static LAST_BLOCK_PUSH: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Location of the persisted session (`session.json` in the profile dir).
 pub fn session_file() -> std::path::PathBuf {
@@ -91,6 +100,10 @@ pub fn session_file() -> std::path::PathBuf {
 
 fn session_path() -> std::path::PathBuf {
     session_file()
+}
+
+fn settings_file() -> std::path::PathBuf {
+    bam_core::ProfilePaths::default_profile().settings_file()
 }
 
 /// Creates the initial tab list: from `session` (sleeping tabs, loaded
@@ -132,6 +145,7 @@ pub fn init(start_url: Option<String>, session: Option<Session>) {
         tabs,
         active,
         next_id,
+        settings: Settings::load(&settings_file()),
     };
     if let Ok(mut guard) = STATE.lock() {
         *guard = Some(state);
@@ -165,7 +179,11 @@ pub fn emit_tabs() {
         let Some(state) = guard.as_ref() else {
             return;
         };
-        let tabs = state.tabs.iter().map(Tab::info).collect::<Vec<_>>();
+        let tabs = state
+            .tabs
+            .iter()
+            .map(|tab| tab.info(shield_enabled_for(&state.settings, &tab.url)))
+            .collect::<Vec<_>>();
         let title = state
             .tabs
             .iter()
@@ -271,9 +289,118 @@ pub fn handle_command(cmd: UiCommand) -> Result<(), String> {
             Ok(())
         }
         UiCommand::Stop => history(|b| b.stop_load()),
+        UiCommand::ToggleShield => toggle_shield(),
         UiCommand::WindowControl { action } => {
             window_control(action);
             Ok(())
+        }
+    }
+}
+
+// ── Shield (ad/tracker blocking) state ─────────────────────────────────
+
+/// Whether the shield should be active on a page with `url`. Non-web pages
+/// (the new-tab page) follow only the master switch.
+fn shield_enabled_for(settings: &Settings, url: &str) -> bool {
+    match bam_core::url::site_key_of(url) {
+        Some(site) => settings.shield_enabled_for_site(&site),
+        None => settings.adblock_enabled,
+    }
+}
+
+/// Thread-safe (IO thread) check used before blocking a request or injecting
+/// cosmetic CSS.
+pub fn shield_active_for_url(page_url: &str) -> bool {
+    let Ok(guard) = STATE.lock() else {
+        return true;
+    };
+    let Some(state) = guard.as_ref() else {
+        return true;
+    };
+    shield_enabled_for(&state.settings, page_url)
+}
+
+/// Pauses/resumes the shield for the active tab's site, persists the change
+/// and reloads the page so it applies to all requests.
+pub fn toggle_shield() -> Result<(), String> {
+    let (reload, settings) = {
+        let mut guard = STATE.lock().map_err(|_| "tabs state poisoned")?;
+        let state = guard.as_mut().ok_or("tabs not initialized")?;
+        let active = state.active;
+        let (url, browser) = {
+            let tab = state.tabs.iter().find(|t| t.id == active).ok_or("no active tab")?;
+            (tab.url.clone(), tab.browser.clone())
+        };
+        let Some(site) = bam_core::url::site_key_of(&url) else {
+            // New-tab page or other non-web page: nothing to toggle.
+            return Ok(());
+        };
+        let enabled = state.settings.toggle_site(&site);
+        host::host_log(&format!(
+            "shield {} for {site}",
+            if enabled { "enabled" } else { "paused" }
+        ));
+        (browser, state.settings.clone())
+    };
+    if let Err(err) = settings.save(&settings_file()) {
+        host::host_log(&format!("settings save failed: {err}"));
+    }
+    emit_tabs();
+    if let Some(browser) = reload {
+        browser.reload();
+    }
+    Ok(())
+}
+
+/// Called from CEF's IO thread for every request cancelled by the shield.
+pub fn on_request_blocked(browser_id: i32) {
+    let counted = {
+        let Ok(mut guard) = STATE.lock() else {
+            return;
+        };
+        let Some(state) = guard.as_mut() else {
+            return;
+        };
+        match state.tabs.iter_mut().find(|t| t.browser_id == Some(browser_id)) {
+            Some(tab) => {
+                tab.blocked = tab.blocked.saturating_add(1);
+                true
+            }
+            None => false,
+        }
+    };
+    if !counted {
+        return;
+    }
+    // Pages with many trackers cancel dozens of requests in a burst; push
+    // the counter at most every 250 ms (the final value is pushed when the
+    // loading state changes).
+    let should_push = {
+        let Ok(mut last) = LAST_BLOCK_PUSH.lock() else {
+            return;
+        };
+        let now = Instant::now();
+        match *last {
+            Some(previous) if now.duration_since(previous) < std::time::Duration::from_millis(250) => false,
+            _ => {
+                *last = Some(now);
+                true
+            }
+        }
+    };
+    if should_push {
+        let mut task = EmitTabsTask::new();
+        post_task(ThreadId::UI, Some(&mut task));
+    }
+}
+
+// Pushes a throttled blocked-counter update on the UI thread.
+wrap_task! {
+    struct EmitTabsTask;
+
+    impl Task {
+        fn execute(&self) {
+            emit_tabs();
         }
     }
 }
@@ -310,6 +437,7 @@ fn resume_active_if_suspended() -> bool {
             Some(tab) if tab.suspended && tab.browser.is_none() => {
                 tab.suspended = false;
                 tab.loading = true;
+                tab.blocked = 0;
                 tab.last_active = Instant::now();
                 Some((tab.id, tab.url.clone()))
             }
@@ -371,6 +499,8 @@ pub fn navigate_active(input: &str) -> Result<(), String> {
         tab.url = url.clone();
         tab.loading = true;
         tab.suspended = false;
+        // The shield counter belongs to the current document.
+        tab.blocked = 0;
         if tab.browser.is_none() {
             // Title will be replaced by the document title once it loads.
             tab.title = url.clone();
@@ -702,6 +832,7 @@ pub fn attach_browser(tab_id: TabId, browser: Browser) {
                 tab.browser_id = Some(browser.identifier());
                 tab.browser = Some(browser.clone());
                 tab.suspended = false;
+                tab.blocked = 0;
                 tab.last_active = Instant::now();
                 Some(active == tab_id)
             }
@@ -812,6 +943,11 @@ pub fn on_loading_state_change(
                     || tab.can_go_back != can_go_back
                     || tab.can_go_forward != can_go_forward =>
             {
+                if loading && !tab.loading {
+                    // A new main-frame document started loading: the shield
+                    // counter belongs to the page, so it starts from zero.
+                    tab.blocked = 0;
+                }
                 tab.loading = loading;
                 tab.can_go_back = can_go_back;
                 tab.can_go_forward = can_go_forward;

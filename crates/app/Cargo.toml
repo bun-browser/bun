@@ -33,6 +33,7 @@ sandbox = ["cef/sandbox"]
 helper_name = "bam_helper"
 
 [dependencies]
+adblock.workspace = true
 cef.workspace = true
 bam-core = { path = "../core" }
 bam-ipc = { path = "../ipc" }

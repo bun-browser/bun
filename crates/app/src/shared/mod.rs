@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use cef::*;
 
+pub mod adblock;
 pub mod bridge;
 pub mod host;
 pub mod tabs;
@@ -55,6 +56,32 @@ fn normalize_ui_dir(path: PathBuf) -> PathBuf {
     } else {
         path
     }
+}
+
+/// Directory with the adblock filter lists (`*.txt`).
+///
+/// Priority: `--lists=<dir>`, `BAM_LISTS_DIR`, `<exe dir>/lists` (written by
+/// `xtask bundle`), then the `lists/` directory in the source tree.
+fn resolve_lists_dir(cmd: &CommandLine) -> PathBuf {
+    let from_switch = PathBuf::from(switch_value(cmd, "lists"));
+    if !from_switch.as_os_str().is_empty() {
+        return from_switch;
+    }
+    if let Some(dir) = std::env::var_os("BAM_LISTS_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let bundled = dir.join("lists");
+            if bundled.is_dir() {
+                return bundled;
+            }
+        }
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("lists")
 }
 
 /// `--url=<...>` target opened at startup, if any.

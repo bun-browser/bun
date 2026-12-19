@@ -11,7 +11,7 @@ use cef::wrapper::message_router::{
 use cef::*;
 use bam_ipc::TabId;
 
-use super::{bridge, tabs, ui_server, window};
+use super::{adblock, bridge, tabs, ui_server, window};
 
 /// The rest of the host passes native window handles as `isize`; CEF has its
 /// own handle types per platform, converted here.
@@ -138,6 +138,9 @@ fn on_context_initialized() {
 
     window::enable_dpi_awareness();
     bridge::init_router();
+    // Filter lists are parsed on a background thread; requests pass through
+    // until the engine reports ready in host.log.
+    adblock::init(super::resolve_lists_dir(&cmd));
 
     // Session restore: skipped when `--url=` asks for an explicit start page.
     let start_url = super::start_url(&cmd);
@@ -378,6 +381,34 @@ wrap_load_handler! {
                 can_go_forward != 0,
             );
         }
+
+        fn on_load_end(
+            &self,
+            browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _http_status_code: i32,
+        ) {
+            // Cosmetic filtering: hide elements matched by list selectors.
+            // Injected once per main-frame document when loading finished.
+            let (Some(browser), Some(frame)) = (browser, frame) else {
+                return;
+            };
+            // The UI browser is the browser's own chrome, never filtered.
+            if Some(browser.identifier()) == ui_browser_id() {
+                return;
+            }
+            if frame.is_main() == 0 {
+                return;
+            }
+            let page_url = CefString::from(&frame.url()).to_string();
+            if !tabs::shield_active_for_url(&page_url) {
+                return;
+            }
+            // The script reports the page's classes/ids to the browser process
+            // (CosmeticHandler) and applies the CSS it gets back.
+            let code = CefString::from(adblock::cosmetic_bootstrap_script());
+            frame.execute_java_script(Some(&code), None, 0);
+        }
     }
 }
 
@@ -397,6 +428,59 @@ wrap_request_handler! {
                 bridge::router_on_before_browse(browser, frame);
             }
             0
+        }
+
+        fn resource_request_handler(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            _is_navigation: i32,
+            _is_download: i32,
+            _request_initiator: Option<&CefString>,
+            _disable_default_handling: Option<&mut i32>,
+        ) -> Option<ResourceRequestHandler> {
+            // Network-level ad/tracker blocking (see `BamResourceRequestHandler`).
+            Some(BamResourceRequestHandler::new())
+        }
+    }
+}
+
+wrap_resource_request_handler! {
+    struct BamResourceRequestHandler;
+
+    impl ResourceRequestHandler {
+        // Runs on CEF's IO thread, before the request is sent.
+        fn on_before_resource_load(
+            &self,
+            browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _callback: Option<&mut Callback>,
+        ) -> ReturnValue {
+            let (Some(browser), Some(frame), Some(request)) = (browser, frame, request) else {
+                return ReturnValue::CONTINUE;
+            };
+            // Never filter the browser's own UI bundle.
+            if Some(browser.identifier()) == ui_browser_id() {
+                return ReturnValue::CONTINUE;
+            }
+            let resource_type = request.resource_type();
+            // Never cancel top-level navigations: a typed URL should always
+            // load (filter lists occasionally contain document rules).
+            if resource_type == ResourceType::MAIN_FRAME {
+                return ReturnValue::CONTINUE;
+            }
+            let url = CefString::from(&request.url()).to_string();
+            let page_url = CefString::from(&frame.url()).to_string();
+            if !tabs::shield_active_for_url(&page_url) {
+                return ReturnValue::CONTINUE;
+            }
+            if adblock::should_block(&url, &page_url, resource_type) {
+                tabs::on_request_blocked(browser.identifier());
+                return ReturnValue::CANCEL;
+            }
+            ReturnValue::CONTINUE
         }
     }
 }

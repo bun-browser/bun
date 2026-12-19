@@ -52,12 +52,14 @@ use super::tabs;
 
 static ROUTER: OnceLock<Arc<BrowserSideRouter>> = OnceLock::new();
 
-/// Creates the browser-side router and registers the shell command handler.
+/// Creates the browser-side router and registers the query handlers:
+/// `ShellHandler` for the UI browser and `CosmeticHandler` for content frames.
 /// Call on the browser-process UI thread during context initialisation.
 pub fn init_router() {
     let router: Arc<BrowserSideRouter> =
         <BrowserSideRouter as MessageRouterBrowserSide>::new(MessageRouterConfig::default());
-    router.add_handler(Arc::new(ShellHandler), true);
+    router.add_handler(Arc::new(ShellHandler), false);
+    router.add_handler(Arc::new(CosmeticHandler), false);
     let _ = ROUTER.set(router);
 }
 
@@ -124,6 +126,83 @@ impl BrowserSideHandler for ShellHandler {
         super::host::host_log(&format!("query: {request}"));
         // Execute outside the router callback (see `RunQuery`).
         let mut task = RunQuery::new(callback, request.to_string());
+        post_task(ThreadId::UI, Some(&mut task));
+        true
+    }
+}
+
+// Sends a plain string response to a `cefQuery` from a content frame, outside
+// of the router callback (same locking rule as `RunQuery`).
+wrap_task! {
+    struct SendQueryResponse {
+        callback: Arc<Mutex<dyn BrowserSideCallback>>,
+        response: String,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let callback = self
+                .callback
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            callback.success_str(&self.response);
+        }
+    }
+}
+
+/// Handles `{"type":"cosmetic","classes":[...],"ids":[...]}` queries sent by
+/// the cosmetic bootstrap script running in content frames. The response is
+/// the CSS to inject (possibly empty).
+///
+/// Security: only content browsers are served here. Queries from the UI
+/// browser are rejected so a page can never reach the shell's `ShellHandler`
+/// path, and this handler only computes CSS (no side effects).
+struct CosmeticHandler;
+
+impl BrowserSideHandler for CosmeticHandler {
+    fn on_query_str(
+        &self,
+        browser: Option<Browser>,
+        frame: Option<Frame>,
+        _query_id: i64,
+        request: &str,
+        _persistent: bool,
+        callback: Arc<Mutex<dyn BrowserSideCallback>>,
+    ) -> bool {
+        let Some(browser) = browser else {
+            return false;
+        };
+        // The UI browser is driven by `ShellHandler` only.
+        if Some(browser.identifier()) == super::host::ui_browser_id() {
+            return false;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(request) else {
+            return false;
+        };
+        if value.get("type").and_then(|kind| kind.as_str()) != Some("cosmetic") {
+            return false;
+        }
+        let strings = |key: &str| -> Vec<String> {
+            value
+                .get(key)
+                .and_then(|list| list.as_array())
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let classes = strings("classes");
+        let ids = strings("ids");
+        let page_url = frame
+            .as_ref()
+            .map(|frame| CefString::from(&frame.url()).to_string())
+            .unwrap_or_default();
+
+        let css = super::adblock::cosmetic_css(&page_url, &classes, &ids);
+        let mut task = SendQueryResponse::new(callback, css);
         post_task(ThreadId::UI, Some(&mut task));
         true
     }

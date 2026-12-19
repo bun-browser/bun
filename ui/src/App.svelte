@@ -12,6 +12,9 @@
   const isNewTab = $derived(!activeTab || activeTab.url === NEWTAB_URL)
   const inputValue = $derived(editing ? omniboxValue : (activeTab?.url ?? ''))
   const loading = $derived(activeTab?.loading ?? false)
+  const blocked = $derived(activeTab?.blocked ?? 0)
+  const shieldOn = $derived(activeTab?.shieldEnabled ?? true)
+  const canToggleShield = $derived(!!activeTab && activeTab.url !== NEWTAB_URL)
 
   onMount(() => {
     window.__bamEmit = (event: ShellEvent) => applyEvent(event)
@@ -43,6 +46,10 @@
 
   function addTab() {
     void send({ type: 'newTab' })
+  }
+
+  function toggleShield() {
+    if (canToggleShield) void send({ type: 'toggleShield' })
   }
 
   function focusOmnibox() {
@@ -188,15 +195,32 @@
     <div class="sidebar-spacer" onpointerdown={startDrag} role="presentation"></div>
 
     <div class="sidebar-footer">
-      <div class="shield-card">
+      <button
+        class="shield-card"
+        class:off={!shieldOn}
+        disabled={!canToggleShield}
+        title={canToggleShield
+          ? shieldOn
+            ? 'Pause shield on this site'
+            : 'Enable shield on this site'
+          : 'Shield'}
+        onclick={toggleShield}
+      >
         <span class="shield-icon" aria-hidden="true">
           <svg viewBox="0 0 16 16" width="15" height="15"><path d="M8 1.6l5 1.9v4.3c0 3-2.1 5.2-5 6.6-2.9-1.4-5-3.6-5-6.6V3.5l5-1.9z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></svg>
         </span>
-        <div class="shield-text">
+        <span class="shield-text">
           <span class="shield-title">Shield</span>
-          <span class="shield-sub">0 requests blocked</span>
-        </div>
-      </div>
+          <span class="shield-sub">
+            {#if shieldOn}
+              {blocked} {blocked === 1 ? 'request' : 'requests'} blocked
+            {:else}
+              Paused on this site
+            {/if}
+          </span>
+        </span>
+        <span class="switch" aria-hidden="true"><span class="switch-knob"></span></span>
+      </button>
     </div>
   </aside>
 
@@ -245,7 +269,13 @@
       </form>
 
       <div class="tool-group">
-        <button class="tool-btn" aria-label="Shield">
+        <button
+          class="tool-btn"
+          class:on={shieldOn}
+          class:off={!shieldOn}
+          aria-label="Shield"
+          onclick={toggleShield}
+        >
           <svg viewBox="0 0 16 16" width="15" height="15"><path d="M8 1.6l5 1.9v4.3c0 3-2.1 5.2-5 6.6-2.9-1.4-5-3.6-5-6.6V3.5l5-1.9z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></svg>
         </button>
         <button class="tool-btn" aria-label="Menu">
@@ -506,10 +536,59 @@
     display: flex;
     align-items: center;
     gap: 10px;
+    width: 100%;
     padding: 9px 10px;
     border-radius: 12px;
     background: rgba(255, 255, 255, 0.03);
     border: 1px solid var(--border);
+    text-align: left;
+    transition: background 120ms ease, border-color 120ms ease;
+  }
+
+  .shield-card:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.055);
+    border-color: var(--border-strong);
+  }
+
+  .shield-card:disabled {
+    opacity: 0.85;
+  }
+
+  .shield-card.off .shield-icon {
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--muted);
+  }
+
+  .switch {
+    position: relative;
+    flex: none;
+    width: 26px;
+    height: 15px;
+    margin-left: auto;
+    border-radius: 999px;
+    background: var(--accent);
+    opacity: 0.9;
+    transition: background 120ms ease;
+  }
+
+  .switch-knob {
+    position: absolute;
+    top: 2px;
+    left: 13px;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: #0f1220;
+    transition: left 120ms ease, background 120ms ease;
+  }
+
+  .shield-card.off .switch {
+    background: rgba(255, 255, 255, 0.14);
+  }
+
+  .shield-card.off .switch-knob {
+    left: 2px;
+    background: var(--muted);
   }
 
   .shield-icon {
@@ -582,6 +661,14 @@
   .tool-btn:hover {
     background: var(--surface-hover);
     color: var(--text);
+  }
+
+  .tool-btn.on {
+    color: var(--accent);
+  }
+
+  .tool-btn.off {
+    color: var(--muted);
   }
 
   .nav-btn:disabled {

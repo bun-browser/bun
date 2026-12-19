@@ -14,6 +14,10 @@ export type TabInfo = {
   loading: boolean
   /** Restored from a session or unloaded while idle; loads on first activation. */
   suspended: boolean
+  /** Requests blocked on this tab's current page by the shield. */
+  blocked: number
+  /** Whether the shield is active for this tab's site (false = paused). */
+  shieldEnabled: boolean
 }
 
 export type ShellEvent = {
@@ -34,6 +38,7 @@ export type UiCommand =
   | { type: 'forward' }
   | { type: 'reload' }
   | { type: 'stop' }
+  | { type: 'toggleShield' }
   | { type: 'windowControl'; action: WindowAction }
 
 type CefQueryOptions = {

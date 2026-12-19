@@ -59,6 +59,63 @@ pub fn normalize_input(input: &str) -> Option<String> {
     Some(search_url(s))
 }
 
+/// Lower-cased hostname of an http(s) URL (without port or user info);
+/// `None` for other schemes and malformed input. IPv6 literals keep brackets.
+pub fn host_of(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if host_port.starts_with('[') {
+        match host_port.find(']') {
+            Some(end) => &host_port[..=end],
+            None => host_port,
+        }
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    };
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_ascii_lowercase())
+    }
+}
+
+/// Registrable-domain approximation used as the per-site shield key:
+/// `www.example.com` and `news.example.com` -> `example.com`,
+/// `news.bbc.co.uk` -> `bbc.co.uk`. IP literals and single-label hosts
+/// (localhost) are returned unchanged.
+pub fn site_key_of(url: &str) -> Option<String> {
+    host_of(url).map(|host| site_key_from_host(&host))
+}
+
+/// See [`site_key_of`].
+pub fn site_key_from_host(host: &str) -> String {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.starts_with('[') || is_ipv4(&host) || !host.contains('.') {
+        return host;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() <= 2 {
+        return host;
+    }
+    // Common two-level public suffixes: take three labels instead of two.
+    const SECOND_LEVEL: &[&str] = &[
+        "co", "com", "net", "org", "gov", "ac", "edu", "or", "ne", "go", "gob", "nic", "mil", "sch",
+    ];
+    let last = labels[labels.len() - 1];
+    let second_last = labels[labels.len() - 2];
+    let take = if last.len() == 2 && SECOND_LEVEL.contains(&second_last) {
+        3
+    } else {
+        2
+    };
+    let take = take.min(labels.len());
+    labels[labels.len() - take..].join(".")
+}
+
 fn search_url(query: &str) -> String {
     let mut out = String::from(SEARCH_URL);
     for byte in query.bytes() {
@@ -192,6 +249,29 @@ mod tests {
     fn long_or_invalid_hostnames_are_searches() {
         assert!(normalize_input("a".repeat(260).as_str()).unwrap().starts_with(SEARCH_URL));
         assert!(normalize_input("exa mple.com").unwrap().starts_with(SEARCH_URL));
+    }
+
+    #[test]
+    fn host_extraction() {
+        assert_eq!(host_of("https://www.Example.com:8443/path?x=1").as_deref(), Some("www.example.com"));
+        assert_eq!(host_of("http://user@sub.example.org/a").as_deref(), Some("sub.example.org"));
+        assert_eq!(host_of("https://[::1]:8080/x").as_deref(), Some("[::1]"));
+        assert_eq!(host_of("https://example.com").as_deref(), Some("example.com"));
+        assert_eq!(host_of("bam://newtab"), None);
+        assert_eq!(host_of("file:///C:/x.html"), None);
+        assert_eq!(host_of("not a url"), None);
+    }
+
+    #[test]
+    fn site_keys_strip_subdomains_and_handle_two_level_suffixes() {
+        assert_eq!(site_key_of("https://www.example.com/x").as_deref(), Some("example.com"));
+        assert_eq!(site_key_of("https://news.example.com/").as_deref(), Some("example.com"));
+        assert_eq!(site_key_of("https://news.bbc.co.uk/story").as_deref(), Some("bbc.co.uk"));
+        assert_eq!(site_key_of("https://example.com/").as_deref(), Some("example.com"));
+        assert_eq!(site_key_of("http://localhost:3000/").as_deref(), Some("localhost"));
+        assert_eq!(site_key_of("http://127.0.0.1:8080/").as_deref(), Some("127.0.0.1"));
+        assert_eq!(site_key_of("http://192.168.1.20/").as_deref(), Some("192.168.1.20"));
+        assert_eq!(site_key_of("bam://newtab"), None);
     }
 
     #[test]

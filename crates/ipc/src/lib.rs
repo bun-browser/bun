@@ -43,6 +43,9 @@ pub enum UiCommand {
     Forward,
     Reload,
     Stop,
+    /// Pause/resume the ad & tracker shield for the active tab's site
+    /// (persisted in the profile settings; the tab is reloaded).
+    ToggleShield,
     /// Frameless-window controls.
     WindowControl { action: WindowAction },
 }
@@ -78,6 +81,10 @@ pub struct TabInfo {
     /// Restored from a previous session (or unloaded to save memory) and not
     /// loaded yet: the browser is created on first activation.
     pub suspended: bool,
+    /// Requests blocked on this tab's current page by the shield.
+    pub blocked: u32,
+    /// Whether the shield is active for this tab's site (false = paused).
+    pub shield_enabled: bool,
 }
 
 #[cfg(test)]
@@ -109,6 +116,14 @@ mod tests {
     }
 
     #[test]
+    fn shield_command_is_plain_camel_case() {
+        assert_eq!(
+            serde_json::to_string(&UiCommand::ToggleShield).unwrap(),
+            r#"{"type":"toggleShield"}"#
+        );
+    }
+
+    #[test]
     fn window_actions_are_camel_case() {
         let json = serde_json::to_string(&UiCommand::WindowControl {
             action: WindowAction::MaximizeToggle,
@@ -131,6 +146,7 @@ mod tests {
             UiCommand::Forward,
             UiCommand::Reload,
             UiCommand::Stop,
+            UiCommand::ToggleShield,
             UiCommand::WindowControl {
                 action: WindowAction::DragStart,
             },
@@ -157,6 +173,8 @@ mod tests {
                 url: "https://example.com/".into(),
                 loading: false,
                 suspended: false,
+                blocked: 3,
+                shield_enabled: true,
             }],
             active: Some(1),
         };

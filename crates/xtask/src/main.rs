@@ -67,7 +67,28 @@ fn bundle(release: bool) {
         eprintln!("failed to copy UI bundle: {err}");
         std::process::exit(1);
     }
-    println!("bundle ready: {} (UI copied to {})", exe.display(), ui_dst.display());
+
+    // Adblock filter lists (`lists/*.txt`) are read from `<bundle>/lists`.
+    let lists_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("lists");
+    let lists_dst = out.join("lists");
+    if lists_src.is_dir() {
+        let _ = std::fs::remove_dir_all(&lists_dst);
+        if let Err(err) = copy_dir(&lists_src, &lists_dst) {
+            eprintln!("failed to copy filter lists: {err}");
+            std::process::exit(1);
+        }
+    } else {
+        eprintln!("warning: {} not found, bundling without filter lists", lists_src.display());
+    }
+    println!(
+        "bundle ready: {} (UI copied to {}, filter lists to {})",
+        exe.display(),
+        ui_dst.display(),
+        lists_dst.display()
+    );
 }
 
 #[cfg(target_os = "windows")]

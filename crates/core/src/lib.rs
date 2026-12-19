@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 pub mod assets;
 pub mod session;
+pub mod settings;
 pub mod url;
 
 /// Human-readable application name (window titles, profile directory).
@@ -64,6 +65,11 @@ impl ProfilePaths {
     /// Location of the persisted browsing session (tabs + window placement).
     pub fn session_file(&self) -> PathBuf {
         self.root.join("session.json")
+    }
+
+    /// Location of the per-profile settings (shield state, paused sites, ...).
+    pub fn settings_file(&self) -> PathBuf {
+        self.root.join("settings.json")
     }
 }
 
