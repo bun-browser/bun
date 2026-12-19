@@ -9,6 +9,7 @@ pub mod adblock;
 pub mod bridge;
 pub mod findbar;
 pub mod host;
+pub mod http;
 pub mod library;
 pub mod tabs;
 pub mod transfer;

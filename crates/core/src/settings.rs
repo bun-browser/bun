@@ -185,6 +185,23 @@ impl UiState {
     }
 }
 
+/// One user-provided remote filter list (Shield → Custom lists).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomList {
+    pub url: String,
+    pub enabled: bool,
+}
+
+impl Default for CustomList {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            enabled: true,
+        }
+    }
+}
+
 /// Settings for one profile. Unknown/missing fields fall back to defaults, so
 /// adding new settings never invalidates an existing file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,6 +211,13 @@ pub struct Settings {
     pub adblock_enabled: bool,
     /// Site keys (see `bam_core::url::site_key_of`) where the shield is paused.
     pub disabled_sites: Vec<String>,
+    /// Bundled filter list file names (in the `lists/` directory) that the
+    /// user switched off (e.g. `easyprivacy.txt`).
+    pub disabled_lists: Vec<String>,
+    /// The user's own filter rules ("My filters"), one rule per line.
+    pub custom_filters: String,
+    /// User-provided remote filter lists.
+    pub custom_lists: Vec<CustomList>,
     /// Block cookies whose site differs from the top-level page's site.
     pub block_third_party_cookies: bool,
     /// Send `DNT: 1` and `Sec-GPC: 1` headers with requests.
@@ -212,6 +236,9 @@ impl Default for Settings {
         Self {
             adblock_enabled: true,
             disabled_sites: Vec::new(),
+            disabled_lists: Vec::new(),
+            custom_filters: String::new(),
+            custom_lists: Vec::new(),
             block_third_party_cookies: true,
             send_dnt: true,
             ui: UiState::default(),
@@ -297,6 +324,12 @@ mod tests {
         assert!(s.shield_enabled_for_site("example.com"));
         assert_eq!(s.search_engine, SearchEngine::Google);
         assert!(s.downloads_ask);
+        assert!(s.disabled_lists.is_empty());
+        assert!(s.custom_filters.is_empty());
+        assert!(s.custom_lists.is_empty());
+        let custom = CustomList::default();
+        assert!(custom.enabled);
+        assert!(custom.url.is_empty());
     }
 
     #[test]

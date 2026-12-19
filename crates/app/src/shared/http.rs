@@ -1,0 +1,313 @@
+//! Minimal HTTP(S) GET client for the browser process.
+//!
+//! On Windows it uses WinHTTP (no extra crate dependencies, system TLS stack),
+//! follows redirects manually, applies timeouts and enforces a size limit.
+//! Used for custom Shield filter lists and extension downloads.
+
+#[cfg(target_os = "windows")]
+mod imp {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows_sys::Win32::Networking::WinHttp::{
+        WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
+        WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+        WinHttpSetOption, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
+        WINHTTP_OPTION_CONNECT_TIMEOUT, WINHTTP_OPTION_RECEIVE_TIMEOUT, WINHTTP_QUERY_FLAG_NUMBER,
+        WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
+    };
+
+    fn wide(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    struct Handle(*mut core::ffi::c_void);
+
+    impl Handle {
+        fn new(raw: *mut core::ffi::c_void, what: &str) -> Result<Self, String> {
+            if raw.is_null() {
+                Err(format!(
+                    "{what} failed: {}",
+                    std::io::Error::last_os_error()
+                ))
+            } else {
+                Ok(Self(raw))
+            }
+        }
+    }
+
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    WinHttpCloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    /// `(secure, host, port, path_with_query)` of an http(s) URL.
+    pub(super) fn parse_url(url: &str) -> Result<(bool, String, u16, String), String> {
+        let (scheme, rest) = url
+            .split_once("://")
+            .ok_or("URL must start with http:// or https://")?;
+        let secure = match scheme.to_ascii_lowercase().as_str() {
+            "https" => true,
+            "http" => false,
+            other => return Err(format!("unsupported URL scheme: {other}")),
+        };
+        // Strip the fragment.
+        let rest = rest.split('#').next().unwrap_or(rest);
+        let split = rest
+            .find('/')
+            .or_else(|| rest.find('?'))
+            .unwrap_or(rest.len());
+        let (hostport, path) = rest.split_at(split);
+        let path = if path.is_empty() {
+            "/".to_string()
+        } else if path.starts_with('?') {
+            format!("/{path}")
+        } else {
+            path.to_string()
+        };
+        let (host, port) = match hostport.rsplit_once(':') {
+            Some((h, p)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => (
+                h.to_string(),
+                p.parse::<u16>()
+                    .map_err(|_| format!("invalid port in URL: {url}"))?,
+            ),
+            _ => (hostport.to_string(), if secure { 443 } else { 80 }),
+        };
+        if host.is_empty() {
+            return Err("empty host in URL".into());
+        }
+        Ok((secure, host, port, path))
+    }
+
+    fn host_port(host: &str, port: u16, secure: bool) -> String {
+        let default = if secure { 443 } else { 80 };
+        if port == default {
+            host.to_string()
+        } else {
+            format!("{host}:{port}")
+        }
+    }
+
+    /// One HTTP exchange: returns `(status, location_header, body)`.
+    fn request_once(
+        secure: bool,
+        host: &str,
+        port: u16,
+        path: &str,
+        max_bytes: usize,
+    ) -> Result<(u32, Option<String>, Vec<u8>), String> {
+        unsafe {
+            let agent = wide("Bam/0.1");
+            let session = Handle::new(
+                WinHttpOpen(
+                    agent.as_ptr(),
+                    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                ),
+                "WinHttpOpen",
+            )?;
+            let timeout: u32 = 15_000;
+            WinHttpSetOption(
+                session.0,
+                WINHTTP_OPTION_CONNECT_TIMEOUT,
+                &timeout as *const u32 as *const core::ffi::c_void,
+                4,
+            );
+            WinHttpSetOption(
+                session.0,
+                WINHTTP_OPTION_RECEIVE_TIMEOUT,
+                &timeout as *const u32 as *const core::ffi::c_void,
+                4,
+            );
+
+            let host_w = wide(host);
+            let connect = Handle::new(
+                WinHttpConnect(session.0, host_w.as_ptr(), port, 0),
+                "WinHttpConnect",
+            )?;
+            let verb = wide("GET");
+            let path_w = wide(path);
+            let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
+            let request = Handle::new(
+                WinHttpOpenRequest(
+                    connect.0,
+                    verb.as_ptr(),
+                    path_w.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    flags,
+                ),
+                "WinHttpOpenRequest",
+            )?;
+            if WinHttpSendRequest(
+                request.0,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+                0,
+                0,
+            ) == 0
+            {
+                return Err(format!(
+                    "WinHttpSendRequest failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            if WinHttpReceiveResponse(request.0, std::ptr::null_mut()) == 0 {
+                return Err(format!(
+                    "WinHttpReceiveResponse failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+
+            let mut status: u32 = 0;
+            let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
+            if WinHttpQueryHeaders(
+                request.0,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                std::ptr::null(),
+                &mut status as *mut u32 as *mut core::ffi::c_void,
+                &mut status_len,
+                std::ptr::null_mut(),
+            ) == 0
+            {
+                return Err(format!(
+                    "WinHttpQueryHeaders(status) failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+
+            let mut location = None;
+            if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                let mut buf = vec![0u16; 2048];
+                let mut len = (buf.len() * 2) as u32;
+                if WinHttpQueryHeaders(
+                    request.0,
+                    WINHTTP_QUERY_LOCATION,
+                    std::ptr::null(),
+                    buf.as_mut_ptr() as *mut core::ffi::c_void,
+                    &mut len,
+                    std::ptr::null_mut(),
+                ) != 0
+                {
+                    // `len` is returned in bytes.
+                    let chars = (len as usize / 2).min(buf.len());
+                    let text: String = String::from_utf16_lossy(&buf[..chars]);
+                    let text = text.trim_end_matches('\0').trim().to_string();
+                    if !text.is_empty() {
+                        location = Some(text);
+                    }
+                }
+            }
+
+            let mut body = Vec::new();
+            loop {
+                let mut available: u32 = 0;
+                if WinHttpQueryDataAvailable(request.0, &mut available) == 0 {
+                    return Err(format!(
+                        "WinHttpQueryDataAvailable failed: {}",
+                        std::io::Error::last_os_error()
+                    ));
+                }
+                if available == 0 {
+                    break;
+                }
+                let to_read = available.min(65_536);
+                let mut chunk = vec![0u8; to_read as usize];
+                let mut read: u32 = 0;
+                if WinHttpReadData(
+                    request.0,
+                    chunk.as_mut_ptr() as *mut core::ffi::c_void,
+                    to_read,
+                    &mut read,
+                ) == 0
+                {
+                    return Err(format!(
+                        "WinHttpReadData failed: {}",
+                        std::io::Error::last_os_error()
+                    ));
+                }
+                if read == 0 {
+                    break;
+                }
+                if body.len() + read as usize > max_bytes {
+                    return Err(format!("response too large (limit {max_bytes} bytes)"));
+                }
+                body.extend_from_slice(&chunk[..read as usize]);
+            }
+            Ok((status, location, body))
+        }
+    }
+
+    /// Fetches `url` with GET, following up to 8 redirects.
+    pub fn get(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+        let mut current = url.trim().to_string();
+        for _ in 0..8 {
+            let (secure, host, port, path) = parse_url(&current)?;
+            let (status, location, body) = request_once(secure, &host, port, &path, max_bytes)?;
+            if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                let Some(loc) = location else {
+                    return Err(format!("HTTP {status} without Location header"));
+                };
+                current = if loc.starts_with("http://") || loc.starts_with("https://") {
+                    loc
+                } else if loc.starts_with('/') {
+                    format!(
+                        "{}://{}{}",
+                        if secure { "https" } else { "http" },
+                        host_port(&host, port, secure),
+                        loc
+                    )
+                } else {
+                    return Err(format!("unsupported redirect location: {loc}"));
+                };
+                continue;
+            }
+            if !(200..300).contains(&status) {
+                return Err(format!("HTTP {status}"));
+            }
+            return Ok(body);
+        }
+        Err("too many redirects".into())
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub use imp::get;
+
+#[cfg(not(target_os = "windows"))]
+pub fn get(_url: &str, _max_bytes: usize) -> Result<Vec<u8>, String> {
+    Err("HTTP client is only implemented on Windows".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn parse_url_accepts_http_and_https() {
+        let (secure, host, port, path) =
+            imp::parse_url("https://example.com/a/b?x=1#frag").unwrap();
+        assert!(secure);
+        assert_eq!(host, "example.com");
+        assert_eq!(port, 443);
+        assert_eq!(path, "/a/b?x=1");
+        let (secure, host, port, path) = imp::parse_url("http://127.0.0.1:8765").unwrap();
+        assert!(!secure);
+        assert_eq!(host, "127.0.0.1");
+        assert_eq!(port, 8765);
+        assert_eq!(path, "/");
+        assert!(imp::parse_url("ftp://example.com").is_err());
+        assert!(imp::parse_url("not a url").is_err());
+    }
+}

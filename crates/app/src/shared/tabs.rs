@@ -24,11 +24,11 @@ use cef::*;
 use bam_core::session::{Session, SessionTab, SessionWindow, WindowState};
 use bam_core::settings::{Settings, UiState};
 use bam_ipc::{
-    MenuAction, SearchEngine, ShellEvent, SplitInfo, SplitSide, TabId, TabInfo, UiCommand,
-    WindowAction,
+    CustomListInfo, MenuAction, SearchEngine, ShellEvent, ShieldConfig, ShieldListInfo, SplitInfo,
+    SplitSide, TabId, TabInfo, UiCommand, WindowAction,
 };
 
-use super::{bridge, host, window};
+use super::{adblock, bridge, host, window};
 
 pub const NEWTAB_TITLE: &str = "New tab";
 
@@ -793,6 +793,12 @@ pub fn apply_imported_settings(mut settings: Settings) -> Result<(), String> {
     };
     save_settings_to_disk(&settings);
     emit_ui_state();
+    adblock::reload_with(
+        settings.disabled_lists.clone(),
+        settings.custom_filters.clone(),
+        shield_custom_list_texts(&settings),
+    );
+    emit_shield_config();
     for window in windows {
         emit_tabs(window);
     }
@@ -899,6 +905,7 @@ pub fn handle_command(window: WindowId, cmd: UiCommand) -> Result<(), String> {
             emit_ui_state();
             super::transfer::emit_last_status();
             super::library::emit_bookmarks();
+            emit_shield_config();
             Ok(())
         }
         UiCommand::Navigate { url } => navigate_active(window, &url),
@@ -1079,6 +1086,21 @@ pub fn handle_command(window: WindowId, cmd: UiCommand) -> Result<(), String> {
             move_tab(window, tab_id, index);
             Ok(())
         }
+        UiCommand::RequestShieldConfig => {
+            emit_shield_config();
+            Ok(())
+        }
+        UiCommand::SetShieldLists { disabled } => set_shield_lists(disabled),
+        UiCommand::SetCustomFilters { filters } => set_custom_filters(filters),
+        UiCommand::SetCustomLists { lists } => set_custom_lists(lists),
+        UiCommand::RefreshCustomLists => {
+            refresh_custom_lists_async();
+            Ok(())
+        }
+        UiCommand::StartElementPicker => {
+            host::start_element_picker(window);
+            Ok(())
+        }
     }
 }
 
@@ -1185,6 +1207,247 @@ pub fn set_overlay(window: WindowId, visible: bool) -> Result<(), String> {
         host::focus_ui(window);
     }
     Ok(())
+}
+
+// ── Shield configuration (filter lists, My filters, custom lists) ───────
+
+/// Cache location of a custom remote filter list (stable FNV-1a hash of URL).
+fn custom_list_cache_path(url: &str) -> std::path::PathBuf {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in url.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x1000_0000_01b3);
+    }
+    bam_core::ProfilePaths::active()
+        .root
+        .join("lists-cache")
+        .join(format!("{hash:016x}.txt"))
+}
+
+/// Cached texts of enabled custom filter lists (passed to the engine).
+pub fn shield_custom_list_texts(settings: &Settings) -> Vec<String> {
+    let mut texts = Vec::new();
+    for list in &settings.custom_lists {
+        if !list.enabled || list.url.trim().is_empty() {
+            continue;
+        }
+        if let Ok(text) = std::fs::read_to_string(custom_list_cache_path(list.url.trim())) {
+            if !text.trim().is_empty() {
+                texts.push(text);
+            }
+        }
+    }
+    texts
+}
+
+/// Current Shield configuration (bundled lists with enabled flags, custom
+/// rules and custom lists) for the settings UI.
+pub fn shield_config_snapshot() -> ShieldConfig {
+    let settings = REGISTRY
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|reg| reg.settings.clone()))
+        .unwrap_or_default();
+    let lists = adblock::lists_dir()
+        .map(|dir| adblock::list_catalog(&dir))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|info| ShieldListInfo {
+            enabled: !settings.disabled_lists.iter().any(|d| d == &info.file),
+            file: info.file,
+            title: info.title,
+            hint: info.hint,
+        })
+        .collect();
+    ShieldConfig {
+        lists,
+        custom_filters: settings.custom_filters.clone(),
+        custom_lists: settings
+            .custom_lists
+            .iter()
+            .map(|list| CustomListInfo {
+                url: list.url.clone(),
+                enabled: list.enabled,
+            })
+            .collect(),
+    }
+}
+
+/// Pushes the Shield configuration to the UI of every window.
+pub fn emit_shield_config() {
+    bridge::broadcast(ShellEvent::ShieldConfigChanged {
+        config: shield_config_snapshot(),
+    });
+}
+
+fn save_and_reload_shield(settings: &Settings) {
+    save_settings_to_disk(settings);
+    adblock::reload_with(
+        settings.disabled_lists.clone(),
+        settings.custom_filters.clone(),
+        shield_custom_list_texts(settings),
+    );
+    emit_shield_config();
+}
+
+fn set_shield_lists(disabled: Vec<String>) -> Result<(), String> {
+    let settings = {
+        let mut guard = REGISTRY.lock().map_err(|_| "tabs state poisoned")?;
+        let reg = guard.as_mut().ok_or("tabs not initialized")?;
+        let mut disabled: Vec<String> = disabled
+            .into_iter()
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
+        disabled.sort();
+        disabled.dedup();
+        reg.settings.disabled_lists = disabled;
+        reg.settings.clone()
+    };
+    save_and_reload_shield(&settings);
+    Ok(())
+}
+
+/// Appends one rule to "My filters" (element picker), persists it and
+/// rebuilds the shield engine. Returns `false` when the rule is already there.
+pub fn append_custom_filter(rule: &str) -> bool {
+    let rule = rule.trim();
+    if rule.is_empty() {
+        return false;
+    }
+    let settings = {
+        let Ok(mut guard) = REGISTRY.lock() else {
+            return false;
+        };
+        let Some(reg) = guard.as_mut() else {
+            return false;
+        };
+        let current = reg.settings.custom_filters.trim_end();
+        if current.lines().any(|line| line.trim() == rule) {
+            return true;
+        }
+        let next = if current.is_empty() {
+            format!("{rule}\n")
+        } else {
+            format!("{current}\n{rule}\n")
+        };
+        reg.settings.custom_filters = next;
+        reg.settings.clone()
+    };
+    save_and_reload_shield(&settings);
+    true
+}
+
+fn set_custom_filters(filters: String) -> Result<(), String> {
+    let settings = {
+        let mut guard = REGISTRY.lock().map_err(|_| "tabs state poisoned")?;
+        let reg = guard.as_mut().ok_or("tabs not initialized")?;
+        reg.settings.custom_filters = filters;
+        reg.settings.clone()
+    };
+    save_and_reload_shield(&settings);
+    Ok(())
+}
+
+fn set_custom_lists(lists: Vec<CustomListInfo>) -> Result<(), String> {
+    let settings = {
+        let mut guard = REGISTRY.lock().map_err(|_| "tabs state poisoned")?;
+        let reg = guard.as_mut().ok_or("tabs not initialized")?;
+        let mut custom: Vec<bam_core::settings::CustomList> = Vec::new();
+        for list in lists {
+            let url = list.url.trim().to_string();
+            if url.is_empty() || custom.iter().any(|existing| existing.url == url) {
+                continue;
+            }
+            custom.push(bam_core::settings::CustomList {
+                url,
+                enabled: list.enabled,
+            });
+        }
+        reg.settings.custom_lists = custom;
+        reg.settings.clone()
+    };
+    save_and_reload_shield(&settings);
+    refresh_custom_lists_async();
+    Ok(())
+}
+
+/// Downloads all enabled custom filter lists in the background, then rebuilds
+/// the engine and pushes the updated configuration to the UI.
+pub fn refresh_custom_lists_async() {
+    let urls: Vec<String> = REGISTRY
+        .lock()
+        .ok()
+        .and_then(|guard| {
+            guard.as_ref().map(|reg| {
+                reg.settings
+                    .custom_lists
+                    .iter()
+                    .filter(|list| list.enabled && !list.url.trim().is_empty())
+                    .map(|list| list.url.trim().to_string())
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+    if urls.is_empty() {
+        return;
+    }
+    let spawn = std::thread::Builder::new()
+        .name("bam-lists".to_string())
+        .spawn(move || {
+            for url in urls {
+                match super::http::get(&url, 8 * 1024 * 1024) {
+                    Ok(bytes) => {
+                        let path = custom_list_cache_path(&url);
+                        if let Some(parent) = path.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        let text = String::from_utf8_lossy(&bytes).to_string();
+                        if let Err(err) = std::fs::write(&path, text) {
+                            host::host_log(&format!("custom list save failed: {err}"));
+                        } else {
+                            host::host_log(&format!(
+                                "custom list downloaded: {url} ({} KB)",
+                                bytes.len() / 1024
+                            ));
+                        }
+                    }
+                    Err(err) => {
+                        host::host_log(&format!("custom list download failed: {url}: {err}"))
+                    }
+                }
+            }
+            let mut task = ReloadShieldTask::new();
+            post_task(ThreadId::UI, Some(&mut task));
+        });
+    if let Err(err) = spawn {
+        host::host_log(&format!("custom list thread failed: {err}"));
+    }
+}
+
+wrap_task! {
+    struct ReloadShieldTask;
+
+    impl Task {
+        fn execute(&self) {
+            reload_shield_from_settings();
+        }
+    }
+}
+
+fn reload_shield_from_settings() {
+    let settings = REGISTRY
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|reg| reg.settings.clone()));
+    if let Some(settings) = settings {
+        adblock::reload_with(
+            settings.disabled_lists.clone(),
+            settings.custom_filters.clone(),
+            shield_custom_list_texts(&settings),
+        );
+        emit_shield_config();
+    }
 }
 
 // ── Shield (ad/tracker blocking) state ─────────────────────────────────

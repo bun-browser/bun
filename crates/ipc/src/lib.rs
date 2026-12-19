@@ -79,6 +79,33 @@ pub struct DownloadInfo {
     pub finished_at: Option<i64>,
 }
 
+/// One bundled filter list in the Shield settings UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShieldListInfo {
+    pub file: String,
+    pub title: String,
+    pub hint: String,
+    pub enabled: bool,
+}
+
+/// One custom remote filter list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomListInfo {
+    pub url: String,
+    pub enabled: bool,
+}
+
+/// Shield filter configuration pushed to the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShieldConfig {
+    pub lists: Vec<ShieldListInfo>,
+    pub custom_filters: String,
+    pub custom_lists: Vec<CustomListInfo>,
+}
+
 /// Active split view of a window: the active tab fills the left pane and
 /// `second` fills the right pane; `ratio` is the left pane's percentage of the
 /// content width (15..=85, clamped by the shell).
@@ -242,6 +269,19 @@ pub enum UiCommand {
         tab_id: TabId,
         index: usize,
     },
+    /// Ask the shell to push the current Shield configuration.
+    RequestShieldConfig,
+    /// Switch bundled filter lists on/off (`disabled` = file names).
+    SetShieldLists { disabled: Vec<String> },
+    /// Replace the user's own filter rules ("My filters").
+    SetCustomFilters { filters: String },
+    /// Replace the custom remote filter lists (downloads enabled ones).
+    SetCustomLists { lists: Vec<CustomListInfo> },
+    /// Re-download all enabled custom filter lists.
+    RefreshCustomLists,
+    /// Start the interactive "block element" picker on the active page; the
+    /// picked element becomes a cosmetic rule in "My filters".
+    StartElementPicker,
 }
 
 /// Counts shown in the transfer preview.
@@ -323,6 +363,8 @@ pub enum ShellEvent {
     HistoryChanged { entries: Vec<HistoryEntryInfo> },
     /// The download list or one of its items changed.
     DownloadsChanged { downloads: Vec<DownloadInfo> },
+    /// Shield filter configuration (lists, custom filters, custom lists).
+    ShieldConfigChanged { config: ShieldConfig },
     /// A `.bam` file was picked and parsed; show its preview / password prompt.
     TransferPreview { preview: TransferPreview },
     /// Result of a transfer operation (export/import success or an error).
@@ -757,6 +799,21 @@ mod tests {
                 tab_id: 3,
                 index: 1,
             },
+            UiCommand::RequestShieldConfig,
+            UiCommand::SetShieldLists {
+                disabled: vec!["easyprivacy.txt".into()],
+            },
+            UiCommand::SetCustomFilters {
+                filters: "||ads.example^".into(),
+            },
+            UiCommand::SetCustomLists {
+                lists: vec![CustomListInfo {
+                    url: "https://example.com/list.txt".into(),
+                    enabled: true,
+                }],
+            },
+            UiCommand::RefreshCustomLists,
+            UiCommand::StartElementPicker,
         ];
         for cmd in samples {
             let json = serde_json::to_string(&cmd).unwrap();
@@ -796,6 +853,35 @@ mod tests {
         };
         let json = serde_json::to_string(&unsplit).unwrap();
         assert!(json.contains(r#""split":null"#), "{json}");
+
+        let shield = ShellEvent::ShieldConfigChanged {
+            config: ShieldConfig {
+                lists: vec![ShieldListInfo {
+                    file: "easylist.txt".into(),
+                    title: "EasyList".into(),
+                    hint: "Ads".into(),
+                    enabled: true,
+                }],
+                custom_filters: "||ads.example^".into(),
+                custom_lists: vec![CustomListInfo {
+                    url: "https://example.com/list.txt".into(),
+                    enabled: false,
+                }],
+            },
+        };
+        let json = serde_json::to_string(&shield).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"shieldConfigChanged","config":{"lists":[{"file":"easylist.txt","title":"EasyList","hint":"Ads","enabled":true}],"customFilters":"||ads.example^","customLists":[{"url":"https://example.com/list.txt","enabled":false}]}}"#
+        );
+        assert_eq!(serde_json::from_str::<ShellEvent>(&json).unwrap(), shield);
+        assert_eq!(
+            serde_json::to_string(&UiCommand::SetShieldLists {
+                disabled: vec!["easyprivacy.txt".into()],
+            })
+            .unwrap(),
+            r#"{"type":"setShieldLists","disabled":["easyprivacy.txt"]}"#
+        );
 
         assert_eq!(
             serde_json::to_string(&UiCommand::SplitTab {

@@ -162,6 +162,28 @@ wrap_task! {
     }
 }
 
+// Applies an element-picker rule on the UI thread (outside of the router
+// callback) and answers the content frame.
+wrap_task! {
+    struct AddFilterTask {
+        callback: Arc<Mutex<dyn BrowserSideCallback>>,
+        token: String,
+        rule: String,
+        host: String,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let accepted = super::host::accept_picker_rule(&self.token, &self.rule, &self.host);
+            let callback = self
+                .callback
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            callback.success_str(if accepted { "ok" } else { "rejected" });
+        }
+    }
+}
+
 /// Handles `{"type":"cosmetic","classes":[...],"ids":[...]}` queries sent by
 /// the cosmetic bootstrap script running in content frames. The response is
 /// the CSS to inject (possibly empty).
@@ -192,7 +214,30 @@ impl BrowserSideHandler for CosmeticHandler {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(request) else {
             return false;
         };
-        if value.get("type").and_then(|kind| kind.as_str()) != Some("cosmetic") {
+        let kind = value.get("type").and_then(|kind| kind.as_str()).unwrap_or("");
+        if kind == "addFilter" {
+            // Element picker: validated in `host::accept_picker_rule` against
+            // the one-shot picker token and the page's own hostname.
+            let token = value
+                .get("token")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let rule = value
+                .get("rule")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let page_url = frame
+                .as_ref()
+                .map(|frame| CefString::from(&frame.url()).to_string())
+                .unwrap_or_default();
+            let host = bam_core::url::host_of(&page_url).unwrap_or_default();
+            let mut task = AddFilterTask::new(callback, token, rule, host);
+            post_task(ThreadId::UI, Some(&mut task));
+            return true;
+        }
+        if kind != "cosmetic" {
             return false;
         }
         let strings = |key: &str| -> Vec<String> {
@@ -214,8 +259,11 @@ impl BrowserSideHandler for CosmeticHandler {
             .map(|frame| CefString::from(&frame.url()).to_string())
             .unwrap_or_default();
 
-        let css = super::adblock::cosmetic_css(&page_url, &classes, &ids);
-        let mut task = SendQueryResponse::new(callback, css);
+        let bundle = super::adblock::cosmetic_bundle(&page_url, &classes, &ids);
+        let Ok(json) = serde_json::to_string(&bundle) else {
+            return false;
+        };
+        let mut task = SendQueryResponse::new(callback, json);
         post_task(ThreadId::UI, Some(&mut task));
         true
     }

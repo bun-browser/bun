@@ -11,6 +11,7 @@
     type HistoryEntryInfo,
     type SearchEngine,
     type ShellEvent,
+    type ShieldConfig,
     type Side,
     type SplitInfo,
     type SurfaceStyle,
@@ -60,6 +61,68 @@
   let stripDrop = $state(false)
   let tabMenu = $state<{ tabId: number; x: number; y: number } | null>(null)
 
+  // ── Shield configuration (filter lists, My filters, custom lists) ──────
+  let shieldConfig = $state<ShieldConfig>({ lists: [], customFilters: '', customLists: [] })
+  let customFiltersDraft = $state('')
+  let customFiltersDirty = $state(false)
+  let newListUrl = $state('')
+
+  function toggleShieldList(file: string, enabled: boolean) {
+    const disabled = shieldConfig.lists
+      .filter((list) => list.file !== file && !list.enabled)
+      .map((list) => list.file)
+    if (!enabled) disabled.push(file)
+    shieldConfig = {
+      ...shieldConfig,
+      lists: shieldConfig.lists.map((list) =>
+        list.file === file ? { ...list, enabled } : list,
+      ),
+    }
+    void send({ type: 'setShieldLists', disabled })
+  }
+
+  function saveCustomFilters() {
+    customFiltersDirty = false
+    shieldConfig = { ...shieldConfig, customFilters: customFiltersDraft }
+    void send({ type: 'setCustomFilters', filters: customFiltersDraft })
+  }
+
+  function addCustomList() {
+    const url = newListUrl.trim()
+    if (!url) return
+    if (shieldConfig.customLists.some((list) => list.url === url)) {
+      newListUrl = ''
+      return
+    }
+    newListUrl = ''
+    const lists = [...shieldConfig.customLists, { url, enabled: true }]
+    shieldConfig = { ...shieldConfig, customLists: lists }
+    void send({ type: 'setCustomLists', lists })
+  }
+
+  function removeCustomList(url: string) {
+    const lists = shieldConfig.customLists.filter((list) => list.url !== url)
+    shieldConfig = { ...shieldConfig, customLists: lists }
+    void send({ type: 'setCustomLists', lists })
+  }
+
+  function toggleCustomList(url: string, enabled: boolean) {
+    const lists = shieldConfig.customLists.map((list) =>
+      list.url === url ? { ...list, enabled } : list,
+    )
+    shieldConfig = { ...shieldConfig, customLists: lists }
+    void send({ type: 'setCustomLists', lists })
+  }
+
+  function refreshCustomLists() {
+    void send({ type: 'refreshCustomLists' })
+  }
+
+  function pickElement() {
+    closePanel()
+    void send({ type: 'startElementPicker' })
+  }
+
   // ── Settings (Zen-style navigation + section cards, opened via "⋮") ──
 
   type SettingsTab =
@@ -84,7 +147,17 @@
   type SettingItem = {
     cat: SettingsTab
     group: string
-    kind: 'layout' | 'range' | 'toggle' | 'status' | 'action' | 'keys' | 'shield' | 'theme' | 'search'
+    kind:
+      | 'layout'
+      | 'range'
+      | 'toggle'
+      | 'status'
+      | 'action'
+      | 'keys'
+      | 'shield'
+      | 'theme'
+      | 'search'
+      | 'shieldConfig'
     label: string
     hint?: string
     keywords?: string
@@ -231,6 +304,14 @@
       label: 'Block ads & trackers',
       hint: 'Master switch for the shield on every site',
       keywords: 'adblock shield pause everywhere',
+    },
+    {
+      cat: 'privacy',
+      group: 'Shield',
+      kind: 'shieldConfig',
+      label: 'Filter lists & My filters',
+      hint: 'Bundled lists, your own uBlock-compatible rules, custom lists and the element picker',
+      keywords: 'filter lists my filters custom rules scriptlets redirects easylist easyprivacy ublock picker block element zapper',
     },
     {
       cat: 'privacy',
@@ -638,6 +719,7 @@
     settingsQuery = ''
     menuOpen = false
     panel = 'settings'
+    void send({ type: 'requestShieldConfig' })
   }
 
   // ── Library pages (bookmarks / history / downloads) ──────────────────
@@ -881,6 +963,11 @@
     }
     if (event.type === 'downloadsChanged') {
       downloads = event.downloads
+      return
+    }
+    if (event.type === 'shieldConfigChanged') {
+      shieldConfig = event.config
+      if (!customFiltersDirty) customFiltersDraft = event.config.customFilters
       return
     }
     if (event.type !== 'tabsChanged') return
@@ -1828,6 +1915,9 @@
                             <button class="btn" onclick={() => setShieldEnabled(!adblockEnabled)}>
                               {adblockEnabled ? 'Pause everywhere' : 'Enable everywhere'}
                             </button>
+                            <button class="btn" onclick={pickElement} title="Pick an element on the page to hide it (adds a rule to My filters)">
+                              Block element…
+                            </button>
                           </div>
                         </div>
                       {:else if item.kind === 'layout'}
@@ -1950,6 +2040,106 @@
                                 <span class="engine-radio" aria-hidden="true"></span>
                               </button>
                             {/each}
+                          </div>
+                        </div>
+                      {:else if item.kind === 'shieldConfig'}
+                        <div class="shield-config">
+                          <div class="set-row-text">
+                            <span class="set-row-label">{item.label}</span>
+                            {#if item.hint}
+                              <span class="set-row-hint">{item.hint}</span>
+                            {/if}
+                          </div>
+                          {#if shieldConfig.lists.length}
+                            <div class="shield-lists" role="group" aria-label="Filter lists">
+                              {#each shieldConfig.lists as list (list.file)}
+                                <div class="shield-list-row">
+                                  <div class="set-row-text">
+                                    <span class="shield-list-title">{list.title}</span>
+                                    <span class="set-row-hint">{list.hint}</span>
+                                  </div>
+                                  <button
+                                    class="toggle"
+                                    class:on={list.enabled}
+                                    role="switch"
+                                    aria-checked={list.enabled}
+                                    aria-label={`Enable ${list.title}`}
+                                    onclick={() => toggleShieldList(list.file, !list.enabled)}
+                                  >
+                                    <span class="toggle-knob"></span>
+                                  </button>
+                                </div>
+                              {/each}
+                            </div>
+                          {/if}
+                          <div class="shield-section">
+                            <div class="shield-section-head">
+                              <span class="shield-section-title">My filters</span>
+                              <button class="btn primary" disabled={!customFiltersDirty} onclick={saveCustomFilters}>Save rules</button>
+                            </div>
+                            <textarea
+                              class="shield-textarea"
+                              rows="6"
+                              spellcheck="false"
+                              autocomplete="off"
+                              placeholder={'||ads.example^\nexample.com##.ad-banner\nexample.com##+js(set-constant, adsEnabled, false)'}
+                              aria-label="My filters"
+                              bind:value={customFiltersDraft}
+                              oninput={() => (customFiltersDirty = customFiltersDraft !== shieldConfig.customFilters)}
+                            ></textarea>
+                            <span class="set-row-hint">
+                              uBlock/AdBlock-compatible rules: network filters ($redirect, $removeparam), cosmetic selectors, procedural filters (:has-text, :upward, :style, :remove) and ##+js(...) scriptlets. Reload a page to apply changes there.
+                            </span>
+                          </div>
+                          <div class="shield-section">
+                            <div class="shield-section-head">
+                              <span class="shield-section-title">Custom filter lists</span>
+                              <button class="btn" onclick={refreshCustomLists}>Refresh lists</button>
+                            </div>
+                            {#if shieldConfig.customLists.length === 0}
+                              <span class="set-row-hint">No custom lists. Add the URL of a filter list (.txt) to load extra rules.</span>
+                            {:else}
+                              <div class="shield-lists" role="group" aria-label="Custom filter lists">
+                                {#each shieldConfig.customLists as list (list.url)}
+                                  <div class="shield-list-row">
+                                    <div class="set-row-text">
+                                      <span class="shield-list-title shield-list-url" title={list.url}>{list.url}</span>
+                                    </div>
+                                    <button
+                                      class="toggle"
+                                      class:on={list.enabled}
+                                      role="switch"
+                                      aria-checked={list.enabled}
+                                      aria-label={`Enable ${list.url}`}
+                                      onclick={() => toggleCustomList(list.url, !list.enabled)}
+                                    >
+                                      <span class="toggle-knob"></span>
+                                    </button>
+                                    <button class="lib-btn danger" title="Remove list" aria-label="Remove list" onclick={() => removeCustomList(list.url)}>×</button>
+                                  </div>
+                                {/each}
+                              </div>
+                            {/if}
+                            <div class="shield-add-row">
+                              <input
+                                class="transfer-input shield-url-input"
+                                type="url"
+                                placeholder="https://example.com/filters.txt"
+                                aria-label="Custom list URL"
+                                spellcheck="false"
+                                autocomplete="off"
+                                bind:value={newListUrl}
+                                onkeydown={(e) => e.key === 'Enter' && addCustomList()}
+                              />
+                              <button class="btn" onclick={addCustomList}>Add list</button>
+                            </div>
+                          </div>
+                          <div class="shield-section shield-picker-row">
+                            <div class="set-row-text">
+                              <span class="shield-section-title">Element picker</span>
+                              <span class="set-row-hint">Click an element on the active page to hide it and add a cosmetic rule to My filters.</span>
+                            </div>
+                            <button class="btn" onclick={pickElement}>Block element…</button>
                           </div>
                         </div>
                       {:else}
@@ -4749,5 +4939,120 @@
 
   .shell.fullscreen .bm-bar {
     display: none;
+  }
+
+  /* ── Shield filter configuration (Settings → Privacy) ─────────────── */
+
+  .shield-config {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 16px;
+  }
+
+  .shield-lists {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .shield-list-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--surface) 55%, transparent);
+  }
+
+  .shield-list-row .set-row-text {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .shield-list-title {
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 550;
+  }
+
+  .shield-list-url {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    font-weight: 500;
+  }
+
+  .shield-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .shield-section-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .shield-section-title {
+    flex: 1;
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+  }
+
+  .shield-textarea {
+    width: 100%;
+    min-height: 108px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-family: 'Cascadia Code', Consolas, monospace;
+    font-size: 12px;
+    line-height: 1.5;
+    resize: vertical;
+    outline: none;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  .shield-textarea:focus {
+    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+
+  .shield-textarea::placeholder {
+    color: var(--muted);
+  }
+
+  .shield-add-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .shield-url-input {
+    flex: 1;
+    min-width: 0;
+    height: 34px;
+  }
+
+  .shield-picker-row {
+    flex-direction: row;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .shield-picker-row .set-row-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
 </style>

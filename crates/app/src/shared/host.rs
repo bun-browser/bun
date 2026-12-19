@@ -182,8 +182,18 @@ fn on_context_initialized() {
     window::enable_dpi_awareness();
     bridge::init_router();
     // Filter lists are parsed on a background thread; requests pass through
-    // until the engine reports ready in host.log.
-    adblock::init(super::resolve_lists_dir(&cmd));
+    // until the engine reports ready in host.log. The saved Shield
+    // configuration (disabled lists, "My filters") is read up front.
+    let initial_settings =
+        bam_core::settings::Settings::load(&bam_core::ProfilePaths::active().settings_file());
+    adblock::init(
+        super::resolve_lists_dir(&cmd),
+        adblock::ShieldLists {
+            disabled: initial_settings.disabled_lists.clone(),
+            custom_filters: initial_settings.custom_filters.clone(),
+            extra_lists: super::tabs::shield_custom_list_texts(&initial_settings),
+        },
+    );
 
     // Session restore: skipped when `--url=` asks for an explicit start page.
     let start_url = super::start_url(&cmd);
@@ -521,8 +531,15 @@ wrap_load_handler! {
             if !tabs::shield_active_for_url(&page_url) {
                 return;
             }
-            // The script reports the page's classes/ids to the browser process
-            // (CosmeticHandler) and applies the CSS it gets back.
+            // Scriptlets (`##+js(...)` rules) first, then the cosmetic
+            // bootstrap: it reports the page's classes/ids to the browser
+            // process (CosmeticHandler) and applies the returned CSS +
+            // procedural filters.
+            let scriptlets = adblock::page_scriptlets(&page_url);
+            if !scriptlets.is_empty() {
+                let code = CefString::from(scriptlets.as_str());
+                frame.execute_java_script(Some(&code), None, 0);
+            }
             let code = CefString::from(adblock::cosmetic_bootstrap_script());
             frame.execute_java_script(Some(&code), None, 0);
         }
@@ -615,11 +632,22 @@ wrap_resource_request_handler! {
             if !tabs::shield_active_for_url(&page_url) {
                 return ReturnValue::CONTINUE;
             }
-            if adblock::should_block(&url, &page_url, resource_type) {
-                tabs::on_request_blocked(browser.identifier());
-                return ReturnValue::CANCEL;
+            match adblock::decide(&url, &page_url, resource_type) {
+                adblock::Decision::Allow => ReturnValue::CONTINUE,
+                adblock::Decision::Block => {
+                    tabs::on_request_blocked(browser.identifier());
+                    ReturnValue::CANCEL
+                }
+                adblock::Decision::Redirect(target) => {
+                    request.set_url(Some(&CefString::from(target.as_str())));
+                    tabs::on_request_blocked(browser.identifier());
+                    ReturnValue::CONTINUE
+                }
+                adblock::Decision::Rewrite(target) => {
+                    request.set_url(Some(&CefString::from(target.as_str())));
+                    ReturnValue::CONTINUE
+                }
             }
-            ReturnValue::CONTINUE
         }
     }
 }
@@ -873,6 +901,11 @@ wrap_keyboard_handler! {
                     0x46 => {
                         // Ctrl+F: find in page (opens / focuses the find bar)
                         findbar::toggle_or_open(window);
+                        return 1;
+                    }
+                    0x45 if shift => {
+                        // Ctrl+Shift+E: block an element on the page
+                        start_element_picker(window);
                         return 1;
                     }
                     0x09 => {
@@ -1348,6 +1381,80 @@ pub fn find_in_active(window: WindowId, text: &str, forward: bool, match_case: b
         match_case as i32,
         find_next as i32,
     );
+}
+
+// ── Element picker (Shield "Block element...") ──────────────────────────
+
+/// One-shot token of the active element picker session. Rules sent by the
+/// page must carry it, so page scripts cannot add filters on their own.
+static PICKER_TOKEN: Mutex<Option<String>> = Mutex::new(None);
+
+/// Starts the interactive element picker on the active page of `window`.
+pub fn start_element_picker(window: WindowId) {
+    let Some(browser) = tabs::active_content_browser(window) else {
+        return;
+    };
+    let Some(frame) = browser.main_frame() else {
+        return;
+    };
+    let page_url = CefString::from(&frame.url()).to_string();
+    if !(page_url.starts_with("http://") || page_url.starts_with("https://")) {
+        return;
+    }
+    let Some(host) = bam_core::url::host_of(&page_url) else {
+        return;
+    };
+    if host.is_empty() {
+        return;
+    }
+    // Unguessable-enough one-shot token (time + pid + counter, hashed).
+    let mut token: u64 = 0xcbf2_9ce4_8422_2325;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    for byte in nanos.to_le_bytes().iter().chain(std::process::id().to_le_bytes().iter()) {
+        token ^= *byte as u64;
+        token = token.wrapping_mul(0x1000_0000_01b3);
+    }
+    let token = format!("{token:016x}");
+    if let Ok(mut guard) = PICKER_TOKEN.lock() {
+        *guard = Some(token.clone());
+    }
+    host_log(&format!("shield picker started on {host}"));
+    let js = adblock::element_picker_script(&token, &host);
+    let code = CefString::from(js.as_str());
+    frame.execute_java_script(Some(&code), None, 0);
+}
+
+/// Validates a rule sent by the element picker (one-shot token + the rule
+/// must be a cosmetic filter for the page's own hostname) and appends it to
+/// "My filters".
+pub fn accept_picker_rule(token: &str, rule: &str, page_host: &str) -> bool {
+    let expected = PICKER_TOKEN
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take());
+    let Some(expected) = expected else {
+        return false;
+    };
+    if expected != token {
+        return false;
+    }
+    let prefix = format!("{page_host}##");
+    if !rule.starts_with(&prefix)
+        || rule.len() > 600
+        || rule.len() <= prefix.len()
+        || rule.contains('\n')
+        || rule.contains('\r')
+    {
+        return false;
+    }
+    let added = tabs::append_custom_filter(rule);
+    if added {
+        host_log(&format!("shield picker rule added: {rule}"));
+    }
+    added
 }
 
 /// Clears the search highlights in the active page of `window`.

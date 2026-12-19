@@ -115,6 +115,17 @@ export type DownloadInfo = {
   finishedAt: number | null
 }
 
+/** One bundled filter list in Shield settings. */
+export type ShieldListInfo = { file: string; title: string; hint: string; enabled: boolean }
+/** One custom remote filter list. */
+export type CustomListInfo = { url: string; enabled: boolean }
+/** Shield filter configuration pushed by the shell. */
+export type ShieldConfig = {
+  lists: ShieldListInfo[]
+  customFilters: string
+  customLists: CustomListInfo[]
+}
+
 /** Active split view of a window: active tab on the left, `second` on the right. */
 export type SplitInfo = { second: number; ratio: number }
 
@@ -130,6 +141,7 @@ export type ShellEvent =
   | { type: 'bookmarksChanged'; bookmarks: BookmarkInfo[] }
   | { type: 'historyChanged'; entries: HistoryEntryInfo[] }
   | { type: 'downloadsChanged'; downloads: DownloadInfo[] }
+  | { type: 'shieldConfigChanged'; config: ShieldConfig }
   | { type: 'transferPreview'; preview: TransferPreview }
   | { type: 'transferStatus'; status: TransferStatus }
 
@@ -208,6 +220,12 @@ export type UiCommand =
   | { type: 'setSplitRatio'; ratio: number }
   | { type: 'unsplit' }
   | { type: 'moveTab'; tabId: number; index: number }
+  | { type: 'requestShieldConfig' }
+  | { type: 'setShieldLists'; disabled: string[] }
+  | { type: 'setCustomFilters'; filters: string }
+  | { type: 'setCustomLists'; lists: CustomListInfo[] }
+  | { type: 'refreshCustomLists' }
+  | { type: 'startElementPicker' }
 
 type CefQueryOptions = {
   request: string
