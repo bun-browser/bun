@@ -331,50 +331,171 @@ pub fn emit_tabs() {
     save_session();
 }
 
+/// Builds the session snapshot (tabs + window placement when the window is
+/// alive). Never holds `STATE` across window calls.
+fn build_session() -> Option<Session> {
+    let window_state = {
+        let hwnd = host::main_hwnd();
+        if hwnd == 0 {
+            None
+        } else {
+            let (x, y, w, h, maximized) = window::window_state(hwnd);
+            Some(WindowState {
+                x,
+                y,
+                w,
+                h,
+                maximized,
+            })
+        }
+    };
+    let guard = STATE.lock().ok()?;
+    let state = guard.as_ref()?;
+    let active = state
+        .tabs
+        .iter()
+        .position(|t| t.id == state.active)
+        .unwrap_or(0);
+    Some(Session {
+        version: Session::VERSION,
+        window: window_state,
+        active,
+        tabs: state
+            .tabs
+            .iter()
+            .map(|t| SessionTab {
+                title: t.title.clone(),
+                url: t.url.clone(),
+            })
+            .collect(),
+    })
+}
+
+/// Current session (open tabs + window placement) for a transfer export.
+pub fn session_snapshot() -> Option<Session> {
+    build_session()
+}
+
+/// Current settings (in-memory authoritative copy) for a transfer export.
+pub fn settings_snapshot() -> Option<Settings> {
+    STATE
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|state| state.settings.clone()))
+}
+
 /// Writes the current tabs + window placement to `session.json`. Called after
 /// every change (the file is tiny) and once more on shutdown.
 pub fn save_session() {
-    let hwnd = host::main_hwnd();
-    if hwnd == 0 {
+    let Some(session) = build_session() else {
+        return;
+    };
+    if session.window.is_none() {
         return;
     }
-    let (x, y, w, h, maximized) = window::window_state(hwnd);
-    let window_state = WindowState {
-        x,
-        y,
-        w,
-        h,
-        maximized,
-    };
-    let session = {
-        let Ok(guard) = STATE.lock() else {
-            return;
-        };
-        let Some(state) = guard.as_ref() else {
-            return;
-        };
-        let active = state
-            .tabs
-            .iter()
-            .position(|t| t.id == state.active)
-            .unwrap_or(0);
-        Session {
-            version: Session::VERSION,
-            window: Some(window_state),
-            active,
-            tabs: state
-                .tabs
-                .iter()
-                .map(|t| SessionTab {
-                    title: t.title.clone(),
-                    url: t.url.clone(),
-                })
-                .collect(),
-        }
-    };
     if let Err(err) = session.save(&session_path()) {
         host::host_log(&format!("session save failed: {err}"));
     }
+}
+
+/// Replaces the settings with an imported copy (sanitised), persists it and
+/// pushes the new state to the UI. If the shield status of the active page
+/// changed, that page is reloaded so the counters/filters match at once.
+pub fn apply_imported_settings(mut settings: Settings) -> Result<(), String> {
+    settings.ui = settings.ui.sanitized();
+    let (reload_browser, settings) = {
+        let mut guard = STATE.lock().map_err(|_| "tabs state poisoned")?;
+        let state = guard.as_mut().ok_or("tabs not initialized")?;
+        let (url, browser) = state
+            .tabs
+            .iter()
+            .find(|t| t.id == state.active)
+            .map(|t| (t.url.clone(), t.browser.clone()))
+            .unwrap_or_default();
+        let was_enabled = shield_enabled_for(&state.settings, &url);
+        let now_enabled = shield_enabled_for(&settings, &url);
+        state.settings = settings.clone();
+        (
+            if was_enabled != now_enabled {
+                browser
+            } else {
+                None
+            },
+            state.settings.clone(),
+        )
+    };
+    save_settings_to_disk(&settings);
+    emit_ui_state();
+    emit_tabs();
+    if let Some(browser) = reload_browser {
+        browser.reload();
+    }
+    Ok(())
+}
+
+/// Adds the tabs from an imported session to the tab strip. With `replace`
+/// the current tabs are closed first and the imported active tab is loaded
+/// immediately; otherwise the imported tabs are appended as sleeping tabs.
+/// Returns how many tabs were imported.
+pub fn import_tabs(session: &Session, replace: bool) -> Result<usize, String> {
+    let (old_browsers, added) = {
+        let mut guard = STATE.lock().map_err(|_| "tabs state poisoned")?;
+        let state = guard.as_mut().ok_or("tabs not initialized")?;
+        let mut old_browsers = Vec::new();
+        if replace {
+            for tab in state.tabs.drain(..) {
+                if let Some(browser) = tab.browser {
+                    old_browsers.push(browser);
+                }
+            }
+            state.active = 0;
+        }
+        let mut added = 0usize;
+        for saved in &session.tabs {
+            let url = saved.url.trim();
+            if url.is_empty() {
+                continue;
+            }
+            let id = state.next_id;
+            state.next_id += 1;
+            let mut tab = Tab::new_tab(id);
+            if url != bam_core::url::NEWTAB_URL {
+                tab.title = if saved.title.is_empty() {
+                    url.to_string()
+                } else {
+                    saved.title.clone()
+                };
+                tab.url = url.to_string();
+                tab.suspended = true;
+                tab.last_active = Instant::now();
+            }
+            state.tabs.push(tab);
+            added += 1;
+        }
+        if replace {
+            if state.tabs.is_empty() {
+                let id = state.next_id;
+                state.next_id += 1;
+                state.tabs.push(Tab::new_tab(id));
+                state.active = id;
+            } else {
+                let index = session.clamped_active().min(state.tabs.len() - 1);
+                state.active = state.tabs[index].id;
+            }
+            state.overlay_visible = false;
+        }
+        (old_browsers, added)
+    };
+    for browser in old_browsers {
+        host::destroy_browser(&browser);
+    }
+    host::close_menu();
+    host::focus_ui();
+    emit_tabs();
+    if replace {
+        resume_active_if_suspended();
+    }
+    Ok(added)
 }
 
 fn update_window_title(title: &str) {
@@ -399,6 +520,7 @@ pub fn handle_command(cmd: UiCommand) -> Result<(), String> {
         UiCommand::Sync => {
             emit_tabs();
             emit_ui_state();
+            super::transfer::emit_last_status();
             Ok(())
         }
         UiCommand::Navigate { url } => navigate_active(&url),
@@ -442,6 +564,46 @@ pub fn handle_command(cmd: UiCommand) -> Result<(), String> {
             Ok(())
         }
         UiCommand::MenuAction { action } => menu_action(action),
+        UiCommand::PickExportKey => {
+            super::transfer::pick_export_key();
+            Ok(())
+        }
+        UiCommand::PickImportKey => {
+            super::transfer::pick_import_key();
+            Ok(())
+        }
+        UiCommand::ApplyKey {
+            apply_settings,
+            open_tabs,
+            replace_tabs,
+        } => {
+            super::transfer::apply_key(apply_settings, open_tabs, replace_tabs);
+            Ok(())
+        }
+        UiCommand::CancelTransfer => {
+            super::transfer::cancel_transfer();
+            Ok(())
+        }
+        UiCommand::PickExportSnapshot { password } => {
+            super::transfer::pick_export_snapshot(password);
+            Ok(())
+        }
+        UiCommand::PickImportSnapshot => {
+            super::transfer::pick_import_snapshot();
+            Ok(())
+        }
+        UiCommand::DecryptSnapshot { password } => {
+            super::transfer::decrypt_snapshot(password);
+            Ok(())
+        }
+        UiCommand::ConfirmImportSnapshot => {
+            super::transfer::confirm_import_snapshot();
+            Ok(())
+        }
+        UiCommand::ClearTransferStatus => {
+            super::transfer::clear_status();
+            Ok(())
+        }
     }
 }
 

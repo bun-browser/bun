@@ -51,9 +51,36 @@ export const UI_LIMITS = {
   tabHeight: { min: 28, max: 48 },
 } as const
 
+export type TransferCounts = {
+  tabs: number
+  pausedSites: number
+  cookies: number
+  storageFiles: number
+  history: boolean
+}
+
+/** Preview of a picked `.bam` transfer file. */
+export type TransferPreview = {
+  kind: 'key' | 'snapshot'
+  fileName: string
+  path: string
+  createdAt: number
+  appVersion: string
+  encrypted: boolean
+  needsPassword: boolean
+  contents: string[]
+  counts: TransferCounts
+  tabTitles: string[]
+  layout: string
+}
+
+export type TransferStatus = { ok: boolean; message: string; path: string | null }
+
 export type ShellEvent =
   | { type: 'tabsChanged'; tabs: TabInfo[]; active: number | null }
   | { type: 'uiChanged'; ui: UiState; adblockEnabled: boolean }
+  | { type: 'transferPreview'; preview: TransferPreview }
+  | { type: 'transferStatus'; status: TransferStatus }
 
 export type WindowAction = 'minimize' | 'maximizeToggle' | 'close' | 'dragStart'
 
@@ -82,6 +109,15 @@ export type UiCommand =
   | { type: 'closeMenu' }
   | { type: 'menuAction'; action: MenuAction }
   | { type: 'resizeMenu'; height: number }
+  | { type: 'pickExportKey' }
+  | { type: 'pickImportKey' }
+  | { type: 'applyKey'; applySettings: boolean; openTabs: boolean; replaceTabs: boolean }
+  | { type: 'cancelTransfer' }
+  | { type: 'pickExportSnapshot'; password: string | null }
+  | { type: 'pickImportSnapshot' }
+  | { type: 'decryptSnapshot'; password: string }
+  | { type: 'confirmImportSnapshot' }
+  | { type: 'clearTransferStatus' }
 
 type CefQueryOptions = {
   request: string

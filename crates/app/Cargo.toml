@@ -38,6 +38,8 @@ cef.workspace = true
 bam-core = { path = "../core" }
 bam-ipc = { path = "../ipc" }
 bam-shell = { path = "../shell" }
+bam-transfer = { path = "../transfer" }
+serde.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]

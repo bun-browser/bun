@@ -168,6 +168,46 @@
   - значения `ui` (`sidebarSide`, `sidebarWidth`, `toolbarHeight`, `tabHeight`,
     `sidebarShieldWidget`, `showNewTabButton`, `alwaysShowTabClose`) клампятся
     на стороне shell (180–480 / 36–64 / 28–48) и сохраняются в `settings.json`.
+- **Transfer & Backup (готово):** перенос браузера между устройствами без аккаунтов и
+  облака — вручную, через файл `.bam` (zip с читаемым `manifest.json`). Раздел
+  **Settings → Transfer & Backup** (⋮ → Settings) с двумя уровнями:
+  - **Settings key (лёгкий ключ):** `manifest.json` + `settings.json` +
+    `session.json` (раскладка, Shield, паузы сайтов, приватность, открытые
+    вкладки и геометрия окна). Без секретов и без шифрования, ~1 КБ. Экспорт и
+    импорт через системные Save/Open-диалоги; после выбора файла показывается
+    предпросмотр (дата, версия Bam, число вкладок/пауз, раскладка, список
+    вкладок) и выбор: применить настройки (сразу, с перезагрузкой активной
+    страницы если изменился статус Shield) и вкладки — **добавить** (спящими) или
+    **заменить все** (активная вкладка из ключа загружается сразу);
+  - **Full snapshot (полный снимок):** всё то же + **cookies** (через глобальный
+    CEF `CookieManager`: имена, значения, домены, пути, Secure/HttpOnly, срок,
+    SameSite — включая HttpOnly-сессии) + данные сайтов из
+    `profile/data/Default` (`Local Storage`, `IndexedDB`, `Session Storage`,
+    `WebStorage`) + `History`. Кэши (`Cache`, `Code Cache`, GPU-кэши и т.п.) не
+    переносятся. Опция «Protect with a password»: Argon2id (19 456 КиБ, t=2,
+    p=1, случайная соль) + XChaCha20-Poly1305; `manifest.json` остаётся
+    читаемым для предпросмотра, шифрованный payload лежит в `payload.bin`;
+    без пароля — с явным предупреждением в UI. При импорте: предпросмотр
+    (дата, версия, счётчики, вкладки), ввод пароля (ошибка «Wrong password or
+    corrupted snapshot» без побочных эффектов), подтверждение в два шага;
+  - **снимок делается на закрытом CEF:** экспорт собирает cookies и снимок
+    настроек в памяти, затем окно закрывается; после `shutdown()` (файлы
+    SQLite/LevelDB согласованы) `host::run_post_shutdown()` пишет архив и
+    перезапускает `bam.exe` (без `--url`/`--ephemeral`). Импорт так же:
+    бэкап текущего профиля в `backups/before-import-<stamp>/` (settings,
+    session, cookies, storage; хранятся 3 последних), замена `settings.json` /
+    `session.json`, данных сайтов и `History`, запись `pending-cookies.json`;
+    при следующем старте cookies импортируются **до** открытия вкладок
+    (удалить все → установить → `flush_store`, затем `open_start_url`) и файл
+    удаляется; результат показывается баннером в разделе (хранится в
+    `transfer-state.json` до закрытия);
+  - защита при чтении чужих файлов: проверка `format`/`formatVersion`, запрет
+    абсолютных путей, `..`, дисков и управляющих символов в именах, лимит
+    записей (20 000) и распаковки (1 ГиБ), проверка параметров KDF, whitelist
+    каталогов профиля; ошибки не применяют частично;
+  - `--ephemeral`: полные снимки отключены (лёгкий ключ работает); для
+    тестов/автоматизации диалогов есть dev-хук `BAM_DIALOG_PATH=<файл>` —
+    Save/Open-диалоги сразу возвращают этот путь.
 - **Следующее:** упаковка (M4).
 
 ## Структура
@@ -179,6 +219,7 @@ bam/
 │  ├─ core/     профили, нормализация URL, маппинг путей UI-бандла
 │  ├─ shell/    геометрия раскладки (sidebar + toolbar + content)
 │  ├─ ipc/      типизированный протокол UI <-> shell (serde, camelCase)
+│  ├─ transfer/ формат .bam: ключ настроек, полный снимок, Argon2id + XChaCha20
 │  └─ xtask/    сборка бандла `cargo run -p bam-xtask -- bundle [--release]`
 ├─ ui/          Svelte 5 + Vite 8 + TypeScript (index.html — UI, menu.html — меню «⋮»)
 ├─ lists/       фильтр-листы adblock (*.txt), копируются в <bundle>/lists
@@ -265,7 +306,9 @@ cargo run -p bam-xtask -- bundle          # debug; добавь --release для
 таймаут засыпания вкладок для тестов; `--url=<url>` — стартовать с указанной
 страницы без восстановления сессии; `--ephemeral` (или `--private`) —
 одноразовый профиль в `%TEMP%`, удаляется после выхода;
-`BAM_ADBLOCK_LOG=1` — подробный лог блокировок и косметики.
+`BAM_ADBLOCK_LOG=1` — подробный лог блокировок и косметики;
+`BAM_DIALOG_PATH=<файл>` — dev-хук: диалоги экспорта/импорта Transfer сразу
+возвращают этот путь (для автотестов).
 
 Лог хоста: `%LOCALAPPDATA%\Bam\profiles\default\logs\host.log`
 (создание/закрытие браузеров, команды, старт/выход). CEF-лог (WARNING+):
@@ -284,10 +327,14 @@ cargo test -p bam-core -p bam-ipc -p bam-shell
 `UiState` и его клампы 180–480 / 36–64 / 28–48, `sidebarSide` top/left/right,
 camelCase); `bam-ipc`: round-trip и точный JSON-формат команд (camelCase,
 `tabId`, `toggleShield`, `setShieldEnabled`, `updateUi`, `setOverlay`,
-`toggleMenu`, `closeMenu`, `menuAction`, `resizeMenu`, событие `uiChanged` с
-`adblockEnabled`); `bam-shell`: геометрия раскладки (классическая полоса
-вкладок сверху, sidebar слева/справа, кастомные sidebar/toolbar/tab, DPI).
-Всего 58 тестов.
+`toggleMenu`, `closeMenu`, `menuAction`, `resizeMenu`, `pickExportKey`,
+`applyKey`, `pickExportSnapshot`, `decryptSnapshot`, события `uiChanged`,
+`transferPreview`, `transferStatus`); `bam-shell`: геометрия раскладки
+(классическая полоса вкладок сверху, sidebar слева/справа, кастомные
+sidebar/toolbar/tab, DPI); `bam-transfer`: формат `.bam` (round-trip ключа и
+снимка, шифрование/неверный пароль/подмена шифртекста, вредоносные KDF-
+параметры, zip-slip, лимиты, сбор/применение данных профиля с исключением
+кэшей, идемпотентная замена данных). Всего 73 теста.
 
 ## Известные ограничения
 
@@ -306,6 +353,14 @@ camelCase); `bam-ipc`: round-trip и точный JSON-формат команд
 - **WebRTC:** политика `disable_non_proxied_udp` блокирует host/srflx-кандидаты
   и утечку IP, но заодно отключает прямой P2P по UDP (остаются relay/TURN и
   TCP при наличии прокси) — это осознанный компромисс приватности.
+- **Transfer & Backup:** полный снимок заменяет профиль целиком (объединения
+  site storage/истории нет; лёгкий ключ умеет добавлять вкладки к текущим);
+  без пароля cookies лежат внутри `.bam` zip в открытом виде — UI предупреждает;
+  `History` переносится одним файлом после штатного закрытия CEF, кэши не
+  переносятся; между разными версиями Chromium часть site storage может быть
+  несовместима (манифест фиксирует версию Bam/формата, но не блокирует импорт);
+  хранятся 3 последних автобэкапа в `backups/`; диалоги можно подменить
+  dev-хуком `BAM_DIALOG_PATH` (для автотестов).
 - **Narrow-сайдбар:** при ширине < 240 px и сайдбаре справа (или в Top-режиме)
   бренд «Bam» скрывается (остаётся иконка), чтобы не пересекаться с кнопками окна.
 - **Меню «⋮» и Settings:** меню — отдельное popup-окно с CEF-браузером (на

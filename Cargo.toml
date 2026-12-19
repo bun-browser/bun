@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/app", "crates/core", "crates/ipc", "crates/shell", "crates/xtask"]
+members = ["crates/app", "crates/core", "crates/ipc", "crates/shell", "crates/transfer", "crates/xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -28,6 +28,7 @@ features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",
+    "Win32_UI_Controls_Dialogs",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",

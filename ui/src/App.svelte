@@ -8,6 +8,8 @@
     type ShellEvent,
     type Side,
     type TabInfo,
+    type TransferPreview,
+    type TransferStatus,
     type UiState,
     type WindowAction,
   } from './lib/bridge'
@@ -31,6 +33,7 @@
     | 'general'
     | 'appearance'
     | 'widgets'
+    | 'transfer'
     | 'privacy'
     | 'shortcuts'
     | 'about'
@@ -63,6 +66,7 @@
     { id: 'general', label: 'General', icon: 'general' },
     { id: 'appearance', label: 'Appearance', icon: 'appearance' },
     { id: 'widgets', label: 'Widgets', icon: 'widgets' },
+    { id: 'transfer', label: 'Transfer & Backup', icon: 'transfer' },
     { id: 'privacy', label: 'Privacy & Security', icon: 'privacy', bottom: true },
     { id: 'shortcuts', label: 'Shortcuts', icon: 'shortcuts', bottom: true },
     { id: 'about', label: 'About', icon: 'about', bottom: true },
@@ -351,6 +355,18 @@
   let lastMenuClosedAt = 0
   let moreBtnEl: HTMLButtonElement | undefined = $state()
 
+  // ── Transfer & Backup (settings key + full snapshot) ─────────────────
+  let transferPreview = $state<TransferPreview | null>(null)
+  let transferStatus = $state<TransferStatus | null>(null)
+  let transferError = $state('')
+  let keyApplySettings = $state(true)
+  let keyOpenTabs = $state(true)
+  let keyTabsMode = $state<'add' | 'replace'>('add')
+  let snapshotProtect = $state(true)
+  let snapshotPassword = $state('')
+  let snapshotUnlock = $state('')
+  let transferConfirmImport = $state(false)
+
   // ── Sidebar resize by dragging its inner edge ──────────────────────────
 
   let resizingSidebar = $state(false)
@@ -491,14 +507,132 @@
   /** Called by the shell (Ctrl+, or a menu item) to show the Settings dialog
    *  on a section. The shell has already hidden the content browser. */
   function openSettingsFromShell(tab: string) {
-    const known: SettingsTab[] = ['general', 'appearance', 'widgets', 'privacy', 'shortcuts', 'about']
+    const known: SettingsTab[] = ['general', 'appearance', 'widgets', 'transfer', 'privacy', 'shortcuts', 'about']
     if (known.includes(tab as SettingsTab)) settingsTab = tab as SettingsTab
     settingsQuery = ''
     menuOpen = false
     panel = 'settings'
   }
 
+  function formatTransferDate(unix: number): string {
+    if (!unix) return ''
+    return new Date(unix * 1000).toLocaleString(undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+  }
+
+  function layoutLabel(layout: string): string {
+    if (layout === 'top') return 'Tabs on top'
+    if (layout === 'left') return 'Sidebar left'
+    if (layout === 'right') return 'Sidebar right'
+    return ''
+  }
+
+  function pickExportKey() {
+    transferError = ''
+    void send({ type: 'pickExportKey' })
+  }
+
+  function pickImportKey() {
+    transferError = ''
+    transferPreview = null
+    void send({ type: 'pickImportKey' })
+  }
+
+  function applyKey() {
+    if (!keyApplySettings && !keyOpenTabs) {
+      transferError = 'Select at least one option to apply.'
+      return
+    }
+    transferPreview = null
+    transferError = ''
+    void send({
+      type: 'applyKey',
+      applySettings: keyApplySettings,
+      openTabs: keyOpenTabs,
+      replaceTabs: keyOpenTabs && keyTabsMode === 'replace',
+    })
+  }
+
+  function cancelTransfer() {
+    transferPreview = null
+    transferError = ''
+    snapshotUnlock = ''
+    transferConfirmImport = false
+    void send({ type: 'cancelTransfer' })
+  }
+
+  function pickExportSnapshot() {
+    if (snapshotProtect && !snapshotPassword) {
+      transferError = 'Enter a password or turn off password protection.'
+      return
+    }
+    transferError = ''
+    void send({ type: 'pickExportSnapshot', password: snapshotProtect ? snapshotPassword : null })
+  }
+
+  function pickImportSnapshot() {
+    transferError = ''
+    transferPreview = null
+    snapshotUnlock = ''
+    transferConfirmImport = false
+    void send({ type: 'pickImportSnapshot' })
+  }
+
+  function unlockSnapshot() {
+    if (!snapshotUnlock) {
+      transferError = 'Enter the snapshot password.'
+      return
+    }
+    transferError = ''
+    void send({ type: 'decryptSnapshot', password: snapshotUnlock })
+  }
+
+  function confirmImportSnapshot() {
+    if (!transferConfirmImport) {
+      transferConfirmImport = true
+      return
+    }
+    transferConfirmImport = false
+    transferPreview = null
+    void send({ type: 'confirmImportSnapshot' })
+  }
+
+  function dismissTransferStatus() {
+    transferStatus = null
+    void send({ type: 'clearTransferStatus' })
+  }
+
   function applyEvent(event: ShellEvent) {
+    if (event.type === 'transferPreview') {
+      transferPreview = event.preview
+      transferError = ''
+      // Drop a transient error banner (e.g. "wrong password") once the file
+      // preview finally succeeded; persisted success banners stay until closed.
+      if (transferStatus && !transferStatus.ok) transferStatus = null
+      snapshotUnlock = ''
+      transferConfirmImport = false
+      if (event.preview.kind === 'key') {
+        keyApplySettings = true
+        keyOpenTabs = true
+        keyTabsMode = 'add'
+      }
+      return
+    }
+    if (event.type === 'transferStatus') {
+      transferStatus = event.status
+      if (event.status.ok) {
+        transferError = ''
+        if (transferPreview?.kind === 'key') transferPreview = null
+      } else {
+        transferError = event.status.message
+      }
+      return
+    }
     if (event.type === 'uiChanged') {
       // While the user is dragging the sidebar edge, ignore echoes carrying an
       // older width (snapshots in flight) so the edge never jumps back.
@@ -717,6 +851,8 @@
     <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="2" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M2 6.1h12M5.9 6.1v7.3" stroke="currentColor" stroke-width="1.4" /></svg>
   {:else if name === 'widgets'}
     <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4" /><rect x="9" y="2" width="5" height="5" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4" /><rect x="2" y="9" width="5" height="5" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4" /><rect x="9" y="9" width="5" height="5" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4" /></svg>
+  {:else if name === 'transfer'}
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2.4 5.4h9.2M9 2.8l2.6 2.6L9 8M13.6 10.6H4.4M7 8l-2.6 2.6L7 13.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
   {:else if name === 'privacy'}
     <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="3.4" y="7" width="9.2" height="6.6" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M5.4 7V5.2a2.6 2.6 0 0 1 5.2 0V7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg>
   {:else if name === 'shortcuts'}
@@ -978,6 +1114,183 @@
             <div class="set-scroll">
               <div class="set-inner">
                 <h2 class="set-title">{settingsTitle}</h2>
+                {#if !searching && settingsTab === 'transfer'}
+                  {#if transferStatus}
+                    <div class="transfer-banner" class:ok={transferStatus.ok} class:bad={!transferStatus.ok} role="status">
+                      <span class="transfer-banner-text">{transferStatus.message}</span>
+                      {#if transferStatus.path}
+                        <span class="transfer-banner-path" title={transferStatus.path}>{transferStatus.path}</span>
+                      {/if}
+                      <button class="transfer-banner-close" aria-label="Dismiss notification" onclick={dismissTransferStatus}>×</button>
+                    </div>
+                  {/if}
+                  {#if transferError}
+                    <div class="transfer-error" role="alert">{transferError}</div>
+                  {/if}
+
+                  <h3 class="set-group">Settings key</h3>
+                  <div class="set-card">
+                    <div class="transfer-block">
+                      <div class="set-row-text">
+                        <span class="set-row-label">Light key — settings, layout, paused sites and open tabs</span>
+                        <span class="set-row-hint">A small .bam file without cookies or passwords. Applied immediately, no restart needed.</span>
+                      </div>
+                      <div class="widget-actions">
+                        <button class="btn" onclick={pickExportKey}>Export key…</button>
+                        <button class="btn" onclick={pickImportKey}>Import key…</button>
+                      </div>
+                    </div>
+                    {#if transferPreview && transferPreview.kind === 'key'}
+                      <div class="transfer-preview">
+                        <div class="transfer-preview-head">
+                          <span class="transfer-file" title={transferPreview.path}>{transferPreview.fileName}</span>
+                          <span class="set-status ok">Bam {transferPreview.appVersion}</span>
+                        </div>
+                        <div class="transfer-meta">
+                          <span>{formatTransferDate(transferPreview.createdAt)}</span>
+                          <span>{transferPreview.counts.tabs} {transferPreview.counts.tabs === 1 ? 'tab' : 'tabs'}</span>
+                          <span>{transferPreview.counts.pausedSites} paused {transferPreview.counts.pausedSites === 1 ? 'site' : 'sites'}</span>
+                          {#if layoutLabel(transferPreview.layout)}
+                            <span>{layoutLabel(transferPreview.layout)}</span>
+                          {/if}
+                        </div>
+                        {#if transferPreview.tabTitles.length}
+                          <div class="transfer-tabs">
+                            {#each transferPreview.tabTitles as title, index (index)}
+                              <span class="transfer-tab" title={title}>{title}</span>
+                            {/each}
+                          </div>
+                        {/if}
+                        <div class="transfer-options">
+                          <label class="transfer-check">
+                            <input type="checkbox" bind:checked={keyApplySettings} />
+                            Apply settings, layout and Shield
+                          </label>
+                          <label class="transfer-check">
+                            <input type="checkbox" bind:checked={keyOpenTabs} />
+                            Open tabs from the key
+                          </label>
+                          <div class="transfer-radio" class:disabled={!keyOpenTabs}>
+                            <label class="transfer-check">
+                              <input type="radio" name="key-tabs-mode" value="add" bind:group={keyTabsMode} disabled={!keyOpenTabs} />
+                              Add to current tabs
+                            </label>
+                            <label class="transfer-check">
+                              <input type="radio" name="key-tabs-mode" value="replace" bind:group={keyTabsMode} disabled={!keyOpenTabs} />
+                              Replace all current tabs
+                            </label>
+                          </div>
+                        </div>
+                        <div class="widget-actions">
+                          <button class="btn primary" onclick={applyKey}>Apply key</button>
+                          <button class="btn" onclick={cancelTransfer}>Cancel</button>
+                        </div>
+                      </div>
+                    {/if}
+                  </div>
+
+                  <h3 class="set-group">Full snapshot</h3>
+                  <div class="set-card">
+                    <div class="transfer-block">
+                      <div class="set-row-text">
+                        <span class="set-row-label">Everything: settings, tabs, cookies, site storage and history</span>
+                        <span class="set-row-hint">
+                          The browser closes and reopens to write a consistent snapshot. Cookies contain site logins —
+                          keep the file private or protect it with a password.
+                        </span>
+                      </div>
+                      <div class="transfer-password-row">
+                        <label class="transfer-check">
+                          <input type="checkbox" bind:checked={snapshotProtect} />
+                          Protect with a password
+                        </label>
+                        {#if snapshotProtect}
+                          <input
+                            class="transfer-input"
+                            type="password"
+                            placeholder="Password"
+                            aria-label="Snapshot password"
+                            autocomplete="off"
+                            bind:value={snapshotPassword}
+                          />
+                        {/if}
+                      </div>
+                      <div class="widget-actions">
+                        <button class="btn" onclick={pickExportSnapshot}>Export snapshot…</button>
+                        <button class="btn" onclick={pickImportSnapshot}>Import snapshot…</button>
+                      </div>
+                    </div>
+                    {#if transferPreview && transferPreview.kind === 'snapshot'}
+                      <div class="transfer-preview">
+                        {#if transferPreview.needsPassword}
+                          <div class="transfer-preview-head">
+                            <span class="transfer-file" title={transferPreview.path}>{transferPreview.fileName}</span>
+                            <span class="set-status">encrypted</span>
+                          </div>
+                          <div class="transfer-meta">
+                            <span>{formatTransferDate(transferPreview.createdAt)}</span>
+                            <span>Bam {transferPreview.appVersion}</span>
+                            <span>{transferPreview.counts.tabs} tabs</span>
+                            <span>{transferPreview.counts.cookies} cookies</span>
+                            <span>{transferPreview.counts.storageFiles} storage files</span>
+                          </div>
+                          <div class="transfer-password-row">
+                            <input
+                              class="transfer-input"
+                              type="password"
+                              placeholder="Snapshot password"
+                              aria-label="Snapshot password"
+                              autocomplete="off"
+                              bind:value={snapshotUnlock}
+                              onkeydown={(e) => e.key === 'Enter' && unlockSnapshot()}
+                            />
+                            <button class="btn primary" onclick={unlockSnapshot}>Unlock</button>
+                            <button class="btn" onclick={cancelTransfer}>Cancel</button>
+                          </div>
+                        {:else}
+                          <div class="transfer-preview-head">
+                            <span class="transfer-file" title={transferPreview.path}>{transferPreview.fileName}</span>
+                            <span class="set-status ok">Bam {transferPreview.appVersion}</span>
+                          </div>
+                          <div class="transfer-meta">
+                            <span>{formatTransferDate(transferPreview.createdAt)}</span>
+                            <span>{transferPreview.counts.tabs} tabs</span>
+                            <span>{transferPreview.counts.cookies} cookies</span>
+                            <span>{transferPreview.counts.storageFiles} storage files</span>
+                            {#if transferPreview.counts.history}
+                              <span>history</span>
+                            {/if}
+                            {#if layoutLabel(transferPreview.layout)}
+                              <span>{layoutLabel(transferPreview.layout)}</span>
+                            {/if}
+                          </div>
+                          {#if transferPreview.tabTitles.length}
+                            <div class="transfer-tabs">
+                              {#each transferPreview.tabTitles as title, index (index)}
+                                <span class="transfer-tab" title={title}>{title}</span>
+                              {/each}
+                            </div>
+                          {/if}
+                          <p class="transfer-note">
+                            The current profile is backed up to <code>backups/before-import-…</code> and then replaced by
+                            the snapshot. The browser closes and reopens.
+                          </p>
+                          <div class="widget-actions">
+                            <button
+                              class="btn"
+                              class:primary={!transferConfirmImport}
+                              class:danger={transferConfirmImport}
+                              onclick={confirmImportSnapshot}
+                            >
+                              {transferConfirmImport ? 'Confirm: replace profile & restart' : 'Import & restart'}
+                            </button>
+                            <button class="btn" onclick={cancelTransfer}>Cancel</button>
+                          </div>
+                        {/if}
+                      </div>
+                    {/if}
+                  </div>
+                {:else}
                 {#if searching && visibleGroups.length === 0}
                   <p class="set-empty">No settings match “{settingsQuery.trim()}”.</p>
                 {/if}
@@ -1096,6 +1409,7 @@
                     {/each}
                   </div>
                 {/each}
+                {/if}
               </div>
             </div>
           </section>
@@ -2085,6 +2399,244 @@
     min-height: 0;
     padding: 0;
     overflow: hidden;
+  }
+
+  /* ── Transfer & Backup page ────────────────────────────────────────── */
+
+  .transfer-banner {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0 0 18px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.04);
+    font-size: 12.5px;
+    color: var(--text-soft);
+  }
+
+  .transfer-banner.ok {
+    border-color: rgba(157, 184, 255, 0.28);
+    background: rgba(157, 184, 255, 0.08);
+  }
+
+  .transfer-banner.bad {
+    border-color: rgba(255, 138, 138, 0.35);
+    background: rgba(255, 138, 138, 0.08);
+  }
+
+  .transfer-banner-text {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .transfer-banner-path {
+    flex: 0 1 auto;
+    max-width: 230px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--muted);
+    font-size: 11.5px;
+  }
+
+  .transfer-banner-close {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    color: var(--muted);
+    font-size: 15px;
+    line-height: 1;
+  }
+
+  .transfer-banner-close:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+  }
+
+  .transfer-error {
+    margin: 0 0 16px;
+    padding: 9px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 138, 138, 0.35);
+    background: rgba(255, 138, 138, 0.08);
+    color: #ffb3b3;
+    font-size: 12.5px;
+  }
+
+  .transfer-block {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px 16px 16px;
+  }
+
+  .transfer-preview {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px 16px 16px;
+    border-top: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.018);
+  }
+
+  .transfer-preview-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .transfer-file {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .transfer-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .transfer-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    max-height: 74px;
+    overflow-y: auto;
+  }
+
+  .transfer-tab {
+    max-width: 210px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.055);
+    border: 1px solid var(--border);
+    font-size: 11.5px;
+    color: var(--text-soft);
+  }
+
+  .transfer-options {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid var(--border);
+  }
+
+  .transfer-radio {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    padding-left: 22px;
+  }
+
+  .transfer-radio.disabled {
+    opacity: 0.45;
+  }
+
+  .transfer-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--text-soft);
+  }
+
+  .transfer-check input {
+    width: 14px;
+    height: 14px;
+    margin: 0;
+    accent-color: var(--accent);
+  }
+
+  .transfer-password-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .transfer-input {
+    width: 210px;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text);
+    font: inherit;
+    font-size: 12.5px;
+    outline: none;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  .transfer-input::placeholder {
+    color: rgba(124, 131, 153, 0.85);
+  }
+
+  .transfer-input:focus {
+    border-color: rgba(157, 184, 255, 0.45);
+    background: var(--surface-hover);
+  }
+
+  .transfer-note {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--muted);
+  }
+
+  .transfer-note code {
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.06);
+    font-family: inherit;
+    font-size: 11.5px;
+    color: var(--text-soft);
+  }
+
+  .btn.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #10121a;
+    font-weight: 600;
+  }
+
+  .btn.primary:hover:not(:disabled) {
+    background: #afc6ff;
+    border-color: #afc6ff;
+    color: #10121a;
+  }
+
+  .btn.danger {
+    background: #e81123;
+    border-color: #e81123;
+    color: #ffffff;
+    font-weight: 600;
+  }
+
+  .btn.danger:hover:not(:disabled) {
+    background: #ff3b4a;
+    border-color: #ff3b4a;
+    color: #ffffff;
   }
 
   /* Layout chooser: three miniature window previews (like Zen's Appearance

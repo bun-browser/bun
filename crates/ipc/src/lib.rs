@@ -90,6 +90,75 @@ pub enum UiCommand {
     /// The menu page reports its content height (CSS px) so the shell can
     /// shrink/grow the popup window to fit.
     ResizeMenu { height: i32 },
+    /// Pick a destination for the light settings key (native Save dialog) and
+    /// write it. The result arrives as `TransferStatus`.
+    PickExportKey,
+    /// Pick a `.bam` key (native Open dialog) and emit `TransferPreview`.
+    PickImportKey,
+    /// Apply the key shown in the last `TransferPreview`.
+    ApplyKey {
+        #[serde(rename = "applySettings")]
+        apply_settings: bool,
+        #[serde(rename = "openTabs")]
+        open_tabs: bool,
+        #[serde(rename = "replaceTabs")]
+        replace_tabs: bool,
+    },
+    /// Forget the previewed key / snapshot.
+    CancelTransfer,
+    /// Pick a destination for a full snapshot (native Save dialog) and start
+    /// exporting. The window closes; the archive is written after CEF shut
+    /// down and the app relaunches, reporting through `TransferStatus`.
+    PickExportSnapshot { password: Option<String> },
+    /// Pick a `.bam` snapshot (native Open dialog) and emit `TransferPreview`
+    /// (`needsPassword` tells the UI whether to ask for the password first).
+    PickImportSnapshot,
+    /// Try to decrypt the picked snapshot with `password`.
+    DecryptSnapshot { password: String },
+    /// Import the decrypted snapshot: the window closes, the profile is
+    /// backed up and replaced, and the app relaunches.
+    ConfirmImportSnapshot,
+    /// Dismiss the last persisted transfer status banner.
+    ClearTransferStatus,
+}
+
+/// Counts shown in the transfer preview.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TransferCounts {
+    pub tabs: usize,
+    pub paused_sites: usize,
+    pub cookies: usize,
+    pub storage_files: usize,
+    pub history: bool,
+}
+
+/// Preview of a picked `.bam` file, shown in Settings → Transfer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferPreview {
+    /// `"key"` or `"snapshot"`.
+    pub kind: String,
+    pub file_name: String,
+    pub path: String,
+    pub created_at: i64,
+    pub app_version: String,
+    pub encrypted: bool,
+    pub needs_password: bool,
+    pub contents: Vec<String>,
+    pub counts: TransferCounts,
+    pub tab_titles: Vec<String>,
+    /// Layout of the imported settings (`top`/`left`/`right`), or `""`.
+    pub layout: String,
+}
+
+/// Result of a transfer operation (also persisted for the next launch).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferStatus {
+    pub ok: bool,
+    pub message: String,
+    pub path: Option<String>,
 }
 
 /// Window-level actions triggered from the custom title bar.
@@ -116,6 +185,10 @@ pub enum ShellEvent {
         #[serde(rename = "adblockEnabled")]
         adblock_enabled: bool,
     },
+    /// A `.bam` file was picked and parsed; show its preview / password prompt.
+    TransferPreview { preview: TransferPreview },
+    /// Result of a transfer operation (export/import success or an error).
+    TransferStatus { status: TransferStatus },
 }
 
 /// UI-facing description of a single tab.
@@ -222,6 +295,70 @@ mod tests {
     }
 
     #[test]
+    fn transfer_commands_and_events_use_camel_case() {
+        assert_eq!(
+            serde_json::to_string(&UiCommand::PickExportKey).unwrap(),
+            r#"{"type":"pickExportKey"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&UiCommand::ApplyKey {
+                apply_settings: true,
+                open_tabs: false,
+                replace_tabs: true,
+            })
+            .unwrap(),
+            r#"{"type":"applyKey","applySettings":true,"openTabs":false,"replaceTabs":true}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&UiCommand::PickExportSnapshot {
+                password: Some("pw".into())
+            })
+            .unwrap(),
+            r#"{"type":"pickExportSnapshot","password":"pw"}"#
+        );
+        let preview = TransferPreview {
+            kind: "snapshot".into(),
+            file_name: "Bam-Snapshot.bam".into(),
+            path: r"C:\x\Bam-Snapshot.bam".into(),
+            created_at: 10,
+            app_version: "0.1.0".into(),
+            encrypted: true,
+            needs_password: true,
+            contents: vec!["settings".into(), "cookies".into()],
+            counts: TransferCounts {
+                tabs: 2,
+                paused_sites: 1,
+                cookies: 5,
+                storage_files: 7,
+                history: true,
+            },
+            tab_titles: vec!["Example".into()],
+            layout: "top".into(),
+        };
+        let ev = ShellEvent::TransferPreview {
+            preview: preview.clone(),
+        };
+        let json = serde_json::to_string(&ev).unwrap();
+        assert!(json.starts_with(r#"{"type":"transferPreview","preview":{"#), "{json}");
+        assert!(json.contains("\"needsPassword\":true"), "{json}");
+        assert!(json.contains("\"pausedSites\":1"), "{json}");
+        assert_eq!(serde_json::from_str::<ShellEvent>(&json).unwrap(), ev);
+
+        let status = ShellEvent::TransferStatus {
+            status: TransferStatus {
+                ok: true,
+                message: "Key saved".into(),
+                path: None,
+            },
+        };
+        let json = serde_json::to_string(&status).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"transferStatus","status":{"ok":true,"message":"Key saved","path":null}}"#
+        );
+    }
+
+    #[test]
     fn shield_command_is_plain_camel_case() {
         assert_eq!(
             serde_json::to_string(&UiCommand::ToggleShield).unwrap(),
@@ -300,6 +437,24 @@ mod tests {
                 action: MenuAction::Exit,
             },
             UiCommand::ResizeMenu { height: 248 },
+            UiCommand::PickExportKey,
+            UiCommand::PickImportKey,
+            UiCommand::ApplyKey {
+                apply_settings: true,
+                open_tabs: true,
+                replace_tabs: false,
+            },
+            UiCommand::CancelTransfer,
+            UiCommand::PickExportSnapshot {
+                password: Some("secret".into()),
+            },
+            UiCommand::PickExportSnapshot { password: None },
+            UiCommand::PickImportSnapshot,
+            UiCommand::DecryptSnapshot {
+                password: "secret".into(),
+            },
+            UiCommand::ConfirmImportSnapshot,
+            UiCommand::ClearTransferStatus,
         ];
         for cmd in samples {
             let json = serde_json::to_string(&cmd).unwrap();

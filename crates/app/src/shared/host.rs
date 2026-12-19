@@ -45,6 +45,9 @@ static BROWSERS: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 /// Set once the user asked to close the window.
 static CLOSING: AtomicBool = AtomicBool::new(false);
 
+/// True for `--ephemeral` / `--private` sessions (throw-away profile).
+static EPHEMERAL: AtomicBool = AtomicBool::new(false);
+
 /// Loopback HTTP server that serves the UI bundle. Kept alive for the whole
 /// process lifetime.
 static UI_SERVER: OnceLock<ui_server::UiServer> = OnceLock::new();
@@ -841,7 +844,10 @@ wrap_task! {
 
     impl Task {
         fn execute(&self) {
-            tabs::open_start_url();
+            // If the previous run imported a full snapshot, its cookies are
+            // imported first (delete old jar, set cookies, flush) and only
+            // then is the start URL / restored session opened.
+            super::transfer::process_pending_cookies_then(|| tabs::open_start_url());
         }
     }
 }
@@ -1095,6 +1101,22 @@ pub fn is_trusted_ui(id: i32) -> bool {
 /// Raw handle of the main native window, 0 when it does not exist.
 pub fn main_hwnd() -> isize {
     MAIN_HWND.load(Ordering::SeqCst)
+}
+
+/// Marks this session as ephemeral (`--ephemeral` / `--private`).
+pub fn set_ephemeral(value: bool) {
+    EPHEMERAL.store(value, Ordering::SeqCst);
+}
+
+/// Whether this is a throw-away ephemeral session.
+pub fn is_ephemeral() -> bool {
+    EPHEMERAL.load(Ordering::SeqCst)
+}
+
+/// Runs pending full-snapshot export/import jobs after CEF shut down. Called
+/// from `run_main` right after `shutdown()` + window destruction.
+pub fn run_post_shutdown() {
+    super::transfer::run_pending_after_shutdown();
 }
 
 /// Milliseconds since the first `host_log` call in this process. Startup

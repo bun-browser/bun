@@ -14,12 +14,17 @@
 
 #[cfg(target_os = "windows")]
 mod imp {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
+    use std::ffi::{OsStr, OsString};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
 
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, GetSaveFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY,
+        OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
     use windows_sys::Win32::Graphics::Gdi::{
         CreateRoundRectRgn, CreateSolidBrush, GetMonitorInfoW, MonitorFromWindow, SetWindowRgn,
         MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -503,6 +508,110 @@ mod imp {
         unsafe {
             PostQuitMessage(0);
         }
+    }
+
+    // ── Native file dialogs (transfer .bam files) ───────────────────────
+
+    fn dialog_filter(label: &str, pattern: &str) -> Vec<u16> {
+        // "Label (*.bam)\0*.bam\0All files (*.*)\0*.*\0\0"
+        let mut out = Vec::new();
+        for part in [
+            format!("{label} ({pattern})"),
+            pattern.to_string(),
+            "All files (*.*)".to_string(),
+            "*.*".to_string(),
+        ] {
+            out.extend(part.encode_utf16());
+            out.push(0);
+        }
+        out.push(0);
+        out
+    }
+
+    fn buffer_to_path(buffer: &[u16]) -> Option<PathBuf> {
+        let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+        if len == 0 {
+            None
+        } else {
+            Some(PathBuf::from(OsString::from_wide(&buffer[..len])))
+        }
+    }
+
+    /// Dev/test hook: `BAM_DIALOG_PATH=<file>` makes both transfer dialogs
+    /// return that path without showing the native common dialog.
+    fn dialog_override() -> Option<PathBuf> {
+        std::env::var_os("BAM_DIALOG_PATH")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    }
+
+    /// Native "Open" dialog for `.bam` transfer files. Modal to `owner`.
+    pub fn open_file_dialog(owner: isize, title: &str, label: &str, pattern: &str) -> Option<PathBuf> {
+        if let Some(path) = dialog_override() {
+            return Some(path);
+        }
+        let mut buffer = vec![0u16; 1024];
+        let filter = dialog_filter(label, pattern);
+        let title_w = wide(title);
+        let ext_w = wide("bam");
+        let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = owner as HWND;
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.nFilterIndex = 1;
+        ofn.lpstrFile = buffer.as_mut_ptr();
+        ofn.nMaxFile = buffer.len() as u32;
+        ofn.lpstrTitle = title_w.as_ptr();
+        ofn.lpstrDefExt = ext_w.as_ptr();
+        ofn.Flags = OFN_EXPLORER
+            | OFN_FILEMUSTEXIST
+            | OFN_PATHMUSTEXIST
+            | OFN_NOCHANGEDIR
+            | OFN_HIDEREADONLY;
+        let ok = unsafe { GetOpenFileNameW(&mut ofn) };
+        if ok == 0 {
+            return None;
+        }
+        buffer_to_path(&buffer)
+    }
+
+    /// Native "Save" dialog for `.bam` transfer files. Modal to `owner`.
+    pub fn save_file_dialog(
+        owner: isize,
+        title: &str,
+        default_name: &str,
+        label: &str,
+        pattern: &str,
+    ) -> Option<PathBuf> {
+        if let Some(path) = dialog_override() {
+            return Some(path);
+        }
+        let mut buffer = vec![0u16; 1024];
+        let name: Vec<u16> = default_name.encode_utf16().collect();
+        let copy_len = name.len().min(buffer.len() - 1);
+        buffer[..copy_len].copy_from_slice(&name[..copy_len]);
+        let filter = dialog_filter(label, pattern);
+        let title_w = wide(title);
+        let ext_w = wide("bam");
+        let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = owner as HWND;
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.nFilterIndex = 1;
+        ofn.lpstrFile = buffer.as_mut_ptr();
+        ofn.nMaxFile = buffer.len() as u32;
+        ofn.lpstrTitle = title_w.as_ptr();
+        ofn.lpstrDefExt = ext_w.as_ptr();
+        ofn.Flags = OFN_EXPLORER
+            | OFN_PATHMUSTEXIST
+            | OFN_OVERWRITEPROMPT
+            | OFN_NOCHANGEDIR
+            | OFN_HIDEREADONLY;
+        let ok = unsafe { GetSaveFileNameW(&mut ofn) };
+        if ok == 0 {
+            return None;
+        }
+        buffer_to_path(&buffer)
     }
 
     // ── "⋮" menu popup window ───────────────────────────────────────────

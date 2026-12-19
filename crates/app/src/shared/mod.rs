@@ -9,6 +9,7 @@ pub mod adblock;
 pub mod bridge;
 pub mod host;
 pub mod tabs;
+pub mod transfer;
 pub mod ui_server;
 pub mod window;
 
@@ -128,6 +129,7 @@ pub fn run_main(main_args: &MainArgs, cmd_line: &CommandLine, sandbox_info: *mut
         None => bam_core::ProfilePaths::default_profile(),
     };
     bam_core::ProfilePaths::set_active(profile.clone());
+    host::set_ephemeral(ephemeral);
     if let Err(err) = profile.ensure() {
         eprintln!("[bam] failed to create profile directories: {err}");
     }
@@ -153,6 +155,9 @@ pub fn run_main(main_args: &MainArgs, cmd_line: &CommandLine, sandbox_info: *mut
     shutdown();
     host::host_log("cef shutdown done");
     host::destroy_window();
+    // Pending full-snapshot export/import runs here, after CEF shut down and
+    // the profile files are consistent; it writes the result and relaunches.
+    host::run_post_shutdown();
     if let Some(root) = ephemeral_root {
         let _ = std::fs::remove_dir_all(&root);
     }
