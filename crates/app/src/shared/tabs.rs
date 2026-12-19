@@ -334,6 +334,8 @@ pub fn emit_ui_state() {
             reg.settings.adblock_enabled,
             reg.settings.search_engine,
             reg.settings.downloads_ask,
+            reg.settings.block_third_party_cookies,
+            reg.settings.send_dnt,
         )
     };
     bridge::broadcast(ShellEvent::UiChanged {
@@ -341,6 +343,8 @@ pub fn emit_ui_state() {
         adblock_enabled: snapshot.1,
         search_engine: snapshot.2,
         downloads_ask: snapshot.3,
+        third_party_cookies: snapshot.4,
+        send_dnt: snapshot.5,
     });
 }
 
@@ -413,6 +417,39 @@ pub fn send_dnt() -> bool {
         .ok()
         .and_then(|guard| guard.as_ref().map(|reg| reg.settings.send_dnt))
         .unwrap_or(true)
+}
+
+/// Updates the cookie and tracking-signal privacy switches, persists them
+/// and reloads the active page of every window so the change applies to the
+/// already loaded documents.
+pub fn set_privacy(third_party_cookies: bool, send_dnt: bool) -> Result<(), String> {
+    let (reloads, settings, windows) = {
+        let mut guard = REGISTRY.lock().map_err(|_| "tabs state poisoned")?;
+        let reg = guard.as_mut().ok_or("tabs not initialized")?;
+        reg.settings.block_third_party_cookies = third_party_cookies;
+        reg.settings.send_dnt = send_dnt;
+        let mut reloads = Vec::new();
+        let mut windows = Vec::new();
+        for state in &reg.windows {
+            windows.push(state.id);
+            if let Some(browser) = state.active_browser() {
+                reloads.push(browser);
+            }
+        }
+        (reloads, reg.settings.clone(), windows)
+    };
+    host::host_log(&format!(
+        "privacy updated: third_party_cookies={third_party_cookies} send_dnt={send_dnt}"
+    ));
+    save_settings_to_disk(&settings);
+    for window in windows {
+        emit_tabs(window);
+    }
+    emit_ui_state();
+    for browser in reloads {
+        browser.reload();
+    }
+    Ok(())
 }
 
 /// Applies new layout preferences (sanitised/clamped), persists them and
@@ -491,7 +528,7 @@ pub fn init(start_url: Option<String>, session: Option<Session>) -> Vec<WindowBo
                 let tab_id = next_tab_id;
                 next_tab_id += 1;
                 let mut tab = Tab::new_tab(tab_id);
-                if saved_tab.url != bam_core::url::NEWTAB_URL && !saved_tab.url.is_empty() {
+                if allowed_restored_url(&saved_tab.url) && saved_tab.url != bam_core::url::NEWTAB_URL {
                     tab.title = if saved_tab.title.is_empty() {
                         saved_tab.url.clone()
                     } else {
@@ -499,6 +536,10 @@ pub fn init(start_url: Option<String>, session: Option<Session>) -> Vec<WindowBo
                     };
                     tab.url = saved_tab.url.clone();
                     tab.suspended = true;
+                } else if !saved_tab.url.trim().is_empty()
+                    && saved_tab.url != bam_core::url::NEWTAB_URL
+                {
+                    host::host_log("session tab skipped: unsupported URL scheme");
                 }
                 tabs.push(tab);
             }
@@ -767,8 +808,34 @@ pub fn save_session() {
 /// Replaces the settings with an imported copy (sanitised), persists it and
 /// pushes the new state to the UI. If the shield status of an active page
 /// changed, that page is reloaded so the counters/filters match at once.
-pub fn apply_imported_settings(mut settings: Settings) -> Result<(), String> {
+fn allowed_restored_url(url: &str) -> bool {
+    let url = url.trim();
+    url.starts_with("http://") || url.starts_with("https://") || url == bam_core::url::NEWTAB_URL
+}
+
+/// Removes scriptlet rules from settings imported from an untrusted `.bam`
+/// file: a key/snapshot could otherwise inject arbitrary JavaScript into every
+/// page via `##+js(...)` / AdGuard `#%#` rules.
+pub(crate) fn sanitize_imported_settings(mut settings: Settings) -> Settings {
+    let before = settings.custom_filters.clone();
+    let kept: Vec<&str> = before
+        .lines()
+        .filter(|line| {
+            let lower = line.to_ascii_lowercase();
+            !lower.contains("+js(") && !lower.contains("#%#")
+        })
+        .collect();
+    let cleaned = kept.join("\n");
+    if cleaned != before {
+        host::host_log("imported shield filters: scriptlet rules removed");
+        settings.custom_filters = cleaned;
+    }
     settings.ui = settings.ui.sanitized();
+    settings
+}
+
+pub fn apply_imported_settings(settings: Settings) -> Result<(), String> {
+    let settings = sanitize_imported_settings(settings);
     let (reloads, settings, windows) = {
         let mut guard = REGISTRY.lock().map_err(|_| "tabs state poisoned")?;
         let reg = guard.as_mut().ok_or("tabs not initialized")?;
@@ -839,6 +906,10 @@ pub fn import_tabs(session: &Session, replace: bool) -> Result<usize, String> {
         for saved in &saved_tabs {
             let url = saved.url.trim();
             if url.is_empty() {
+                continue;
+            }
+            if !allowed_restored_url(url) {
+                host::host_log("imported tab skipped: unsupported URL scheme");
                 continue;
             }
             let id = reg.fresh_tab_id();
@@ -931,6 +1002,10 @@ pub fn handle_command(window: WindowId, cmd: UiCommand) -> Result<(), String> {
         UiCommand::Stop => history(window, |b| b.stop_load()),
         UiCommand::ToggleShield => toggle_shield(window),
         UiCommand::SetShieldEnabled { enabled } => set_shield_enabled(enabled),
+        UiCommand::SetPrivacy {
+            third_party_cookies,
+            send_dnt,
+        } => set_privacy(third_party_cookies, send_dnt),
         UiCommand::UpdateUi { ui } => update_ui(ui),
         UiCommand::SetSearchEngine { engine } => set_search_engine(engine),
         UiCommand::SetOverlay { visible } => set_overlay(window, visible),
@@ -1446,6 +1521,25 @@ fn set_custom_lists(lists: Vec<CustomListInfo>) -> Result<(), String> {
     Ok(())
 }
 
+/// Custom filter lists may live on the public HTTPS web or on loopback (for
+/// locally hosted lists); plain HTTP and private-network hosts are rejected so
+/// an imported settings file cannot turn the list refresh into an SSRF probe.
+fn custom_list_url_allowed(url: &str) -> bool {
+    let trimmed = url.trim();
+    let https = trimmed.starts_with("https://");
+    if !https && !trimmed.starts_with("http://") {
+        return false;
+    }
+    let Some(host) = bam_core::url::host_of(trimmed) else {
+        return false;
+    };
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if bare == "localhost" || bare == "127.0.0.1" || bare == "::1" {
+        return true;
+    }
+    https && !super::library::host_is_local_or_private(&host)
+}
+
 /// Downloads all enabled custom filter lists in the background, then rebuilds
 /// the engine and pushes the updated configuration to the UI.
 pub fn refresh_custom_lists_async() {
@@ -1466,11 +1560,26 @@ pub fn refresh_custom_lists_async() {
     if urls.is_empty() {
         return;
     }
+    let urls: Vec<String> = urls
+        .into_iter()
+        .filter(|url| {
+            let ok = custom_list_url_allowed(url);
+            if !ok {
+                host::host_log("custom list skipped: URL must use https (plain http only for loopback)");
+            }
+            ok
+        })
+        .collect();
+    if urls.is_empty() {
+        return;
+    }
     let spawn = std::thread::Builder::new()
         .name("bam-lists".to_string())
         .spawn(move || {
             for url in urls {
-                match super::http::get(&url, 8 * 1024 * 1024) {
+                match super::http::get_checked(&url, 8 * 1024 * 1024, |target| {
+                    custom_list_url_allowed(target)
+                }) {
                     Ok(bytes) => {
                         let path = custom_list_cache_path(&url);
                         if let Some(parent) = path.parent() {
@@ -2752,4 +2861,54 @@ pub fn on_loading_state_change(
         window
     };
     emit_tabs(changed);
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn imported_settings_strip_scriptlet_rules() {
+        let mut settings = Settings::default();
+        settings.custom_filters = [
+            "||ads.example^",
+            "example.com##.banner",
+            "example.com##+js(set-constant, adsEnabled, false)",
+            "example.com#%#window.evil = 1",
+            "#@#example.com##.allowed-exception",
+        ]
+        .join("\n");
+        let clean = sanitize_imported_settings(settings);
+        assert!(clean.custom_filters.contains("||ads.example^"));
+        assert!(clean.custom_filters.contains("example.com##.banner"));
+        assert!(!clean.custom_filters.contains("+js("));
+        assert!(!clean.custom_filters.contains("#%#"));
+    }
+
+    #[test]
+    fn custom_list_urls_must_be_https_or_loopback() {
+        assert!(custom_list_url_allowed("https://filters.example.org/list.txt"));
+        assert!(custom_list_url_allowed("http://127.0.0.1:8080/list.txt"));
+        assert!(custom_list_url_allowed("http://localhost/list.txt"));
+        assert!(custom_list_url_allowed("http://[::1]:8080/list.txt"));
+        assert!(!custom_list_url_allowed("http://filters.example.org/list.txt"));
+        assert!(!custom_list_url_allowed("file:///C:/filters.txt"));
+        assert!(custom_list_url_allowed("https://127.0.0.1/list.txt"));
+        assert!(custom_list_url_allowed("https://localhost/list.txt"));
+        assert!(custom_list_url_allowed("https://[::1]/list.txt"));
+        assert!(!custom_list_url_allowed("https://192.168.1.1/list.txt"));
+        assert!(!custom_list_url_allowed("https://10.0.0.5/list.txt"));
+    }
+
+    #[test]
+    fn restored_tab_urls_are_limited_to_web_and_newtab() {
+        assert!(allowed_restored_url("https://example.com/a"));
+        assert!(allowed_restored_url("http://example.com/"));
+        assert!(allowed_restored_url(bam_core::url::NEWTAB_URL));
+        assert!(!allowed_restored_url("file:///C:/Windows/win.ini"));
+        assert!(!allowed_restored_url("javascript:alert(1)"));
+        assert!(!allowed_restored_url("data:text/html,x"));
+        assert!(!allowed_restored_url("bam://evil"));
+    }
 }

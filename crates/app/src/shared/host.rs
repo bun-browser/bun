@@ -248,7 +248,10 @@ fn on_context_initialized() {
             return;
         }
     };
-    host_log(&format!("ui server: {ui_url}"));
+    host_log(&format!(
+        "ui server: {}",
+        ui_url.split("/s/").next().unwrap_or("loopback")
+    ));
 
     let boots = tabs::init(start_url, session);
     for (index, boot) in boots.into_iter().enumerate() {
@@ -571,7 +574,7 @@ wrap_load_handler! {
             frame.execute_java_script(Some(&icon_code), None, 0);
             // Extensions: matching content scripts and the Chrome Web Store
             // "Install in Bam" helper.
-            extensions::inject_for_page(&frame, &page_url);
+            extensions::inject_for_page(browser.identifier(), frame, &page_url);
             if !tabs::shield_active_for_url(&page_url) {
                 return;
             }
@@ -598,12 +601,24 @@ wrap_request_handler! {
             &self,
             browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
-            _request: Option<&mut Request>,
+            request: Option<&mut Request>,
             _user_gesture: i32,
             _is_redirect: i32,
         ) -> i32 {
+            let browser_id = browser.as_ref().map(|b| b.identifier());
+            let target_url = request
+                .as_ref()
+                .map(|req| CefString::from(&req.url()).to_string());
             if let (Some(browser), Some(frame)) = (browser.cloned(), frame.cloned()) {
                 bridge::router_on_before_browse(browser, frame);
+            }
+            if let (Some(id), Some(url)) = (browser_id, target_url) {
+                if !extensions::allow_extension_navigation(id, &url) {
+                    host_log(&format!(
+                        "blocked external navigation from extension browser: {url}"
+                    ));
+                    return 1;
+                }
             }
             0
         }
@@ -672,7 +687,17 @@ wrap_resource_request_handler! {
                 return ReturnValue::CONTINUE;
             }
             let url = CefString::from(&request.url()).to_string();
-            let page_url = CefString::from(&frame.url()).to_string();
+            let frame_url = CefString::from(&frame.url()).to_string();
+            // For resources inside iframes CEF passes the subframe here; shield
+            // site rules and `$domain=` matching belong to the top document.
+            let page_url = if frame.is_main() != 0 {
+                frame_url
+            } else {
+                browser
+                    .main_frame()
+                    .map(|f| CefString::from(&f.url()).to_string())
+                    .unwrap_or(frame_url)
+            };
             if !tabs::shield_active_for_url(&page_url)
                 || is_internal_url(&page_url)
                 || is_internal_url(&url)
@@ -1036,6 +1061,10 @@ wrap_life_span_handler! {
         ) -> i32 {
             // target=_blank / window.open: open the URL in a new Bam tab of
             // the same window instead of letting CEF create a popup window.
+            // Script-initiated popups without a user gesture are ignored.
+            if _user_gesture == 0 {
+                return 1;
+            }
             if let Some(url) = target_url {
                 let url = url.to_string();
                 if bam_core::url::normalize_input(&url).is_some() {
@@ -1151,6 +1180,32 @@ pub fn is_ext_popup_browser(browser_id: i32) -> bool {
     })
 }
 
+/// Whether `browser_id` is a regular web-content browser (a tab).
+pub fn is_content_browser(browser_id: i32) -> bool {
+    let Ok(browsers) = BROWSERS.lock() else {
+        return false;
+    };
+    browsers
+        .iter()
+        .any(|entry| entry.browser.identifier() == browser_id && matches!(entry.role, Role::Content(_)))
+}
+
+/// `(extension id, is_popup)` for an extension popup/background browser.
+pub fn ext_browser_info(browser_id: i32) -> Option<(String, bool)> {
+    let (hash, is_popup) = {
+        let browsers = BROWSERS.lock().ok()?;
+        let entry = browsers
+            .iter()
+            .find(|entry| entry.browser.identifier() == browser_id)?;
+        match entry.role {
+            Role::ExtPopup(_, hash) => (hash, true),
+            Role::ExtBackground(_, hash) => (hash, false),
+            _ => return None,
+        }
+    };
+    extensions::ext_id_for_hash(hash).map(|ext_id| (ext_id, is_popup))
+}
+
 /// Whether `browser_id` is a content browser or an extension surface (popup
 /// or hidden background page) — the browsers allowed to send `extRpc`.
 pub fn is_ext_or_content_browser(browser_id: i32) -> bool {
@@ -1246,6 +1301,7 @@ fn on_browser_created(role: Role, browser: Browser) {
 }
 
 fn on_browser_closed(browser: &mut Browser) {
+    extensions::forget_browser(browser.identifier());
     bridge::router_on_before_close(browser.clone());
 
     let (remaining, role) = {
@@ -1328,12 +1384,13 @@ pub(crate) fn ui_prefix() -> Option<String> {
         .map(|server| server.base_url.replace("index.html", ""))
 }
 
-/// True for URLs served by our loopback UI server (the UI itself, popups,
-/// extension pages and background pages).
+/// True for URLs served by our loopback servers (the UI itself, its popups,
+/// and extension pages/background pages on the separate extension origin).
 pub(crate) fn is_internal_url(url: &str) -> bool {
     ui_prefix()
         .map(|prefix| url.starts_with(&prefix))
         .unwrap_or(false)
+        || extensions::is_extension_url(url)
 }
 
 /// Closes the extension popup whose native window is `hwnd` (called from the

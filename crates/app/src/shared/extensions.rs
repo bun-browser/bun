@@ -25,14 +25,20 @@ use std::collections::HashMap;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
 use cef::wrapper::message_router::BrowserSideCallback;
 use cef::*;
 use bam_ipc::{ExtensionInfo, ExtensionInstallPrompt, MenuAnchor, ShellEvent};
 
 use super::tabs::WindowId;
-use super::{bridge, host, tabs, window};
+use super::{bridge, host, tabs, ui_server, window};
+
+/// Maximum size of one extension's persisted storage JSON.
+const MAX_STORAGE_BYTES: usize = 5 * 1024 * 1024;
+/// Lifetime of a pending runtime/tabs message reply token.
+const REPLY_TTL_SECS: u64 = 45;
 
 const EXT_STATE_VERSION: u32 = 1;
 const MAX_EXTENSION_BYTES: usize = 64 * 1024 * 1024;
@@ -206,6 +212,7 @@ fn save_state(items: &[ExtEntry]) {
 
 /// Loads the extension registry from disk. Call once during startup.
 pub fn init() {
+    let _ = ensure_server();
     let mut guard = match REGISTRY.lock() {
         Ok(guard) => guard,
         Err(_) => return,
@@ -213,6 +220,138 @@ pub fn init() {
     if guard.is_none() {
         *guard = Some(load_registry());
     }
+}
+
+// ── Isolated loopback origin + per-extension capability secrets ─────────
+
+static EXT_SERVER_PREFIX: OnceLock<Option<String>> = OnceLock::new();
+/// `(ext_id, secret)` — unguessable per-launch path component that isolates
+/// extension files from other extensions and from the UI origin.
+static EXT_SECRETS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// A per-page-load capability for a content script of one extension.
+#[derive(Debug, Clone)]
+struct ContentCap {
+    ext_id: String,
+    cap: String,
+    recv_key: String,
+    recv_secret: String,
+}
+
+struct ContentCaps {
+    browser_id: i32,
+    page_url: String,
+    caps: Vec<ContentCap>,
+}
+
+/// Capabilities handed to content scripts of the current document, keyed by
+/// the browser that hosts them. A web page never sees these values: they
+/// live only inside the injected script closure and are required on every
+/// `extRpc` / receiver call.
+static CONTENT_CAPS: Mutex<Vec<ContentCaps>> = Mutex::new(Vec::new());
+
+fn ensure_server() -> Option<String> {
+    EXT_SERVER_PREFIX
+        .get_or_init(|| match ui_server::start_extensions() {
+            Ok(server) => {
+                host::host_log("extensions server ready");
+                Some(server.base_prefix)
+            }
+            Err(err) => {
+                host::host_log(&format!("extensions server failed: {err}"));
+                None
+            }
+        })
+        .clone()
+}
+
+/// Full URL prefix of the extension server, e.g.
+/// `http://127.0.0.2:<port>/s/<token>/`.
+pub(crate) fn ext_prefix() -> Option<String> {
+    ensure_server()
+}
+
+/// True for URLs served by the extension origin.
+pub(crate) fn is_extension_url(url: &str) -> bool {
+    ext_prefix()
+        .map(|prefix| url.starts_with(&prefix))
+        .unwrap_or(false)
+}
+
+fn secret_for(ext_id: &str) -> String {
+    if let Ok(mut guard) = EXT_SECRETS.lock() {
+        if let Some((_, secret)) = guard.iter().find(|(id, _)| id == ext_id) {
+            return secret.clone();
+        }
+        let secret = ui_server::random_hex(16);
+        guard.push((ext_id.to_string(), secret.clone()));
+        return secret;
+    }
+    ui_server::random_hex(16)
+}
+
+fn ext_id_for_secret(secret: &str) -> Option<String> {
+    if secret.is_empty() {
+        return None;
+    }
+    EXT_SECRETS
+        .lock()
+        .ok()
+        .and_then(|guard| guard.iter().find(|(_, sec)| sec == secret).map(|(id, _)| id.clone()))
+}
+
+fn forget_secret(ext_id: &str) {
+    if let Ok(mut guard) = EXT_SECRETS.lock() {
+        guard.retain(|(id, _)| id != ext_id);
+    }
+    if let Ok(mut guard) = CONTENT_CAPS.lock() {
+        for entry in guard.iter_mut() {
+            entry.caps.retain(|cap| cap.ext_id != ext_id);
+        }
+    }
+}
+
+/// Full URL of a file/page belonging to `ext_id` on the extension origin.
+fn ext_url(ext_id: &str, rel: &str) -> Option<String> {
+    let prefix = ext_prefix()?;
+    let secret = secret_for(ext_id);
+    Some(format!("{prefix}x/{secret}/{rel}"))
+}
+
+/// True when `url` belongs to `ext_id`'s own namespace on the extension origin.
+pub(crate) fn is_ext_page_url_for(url: &str, ext_id: &str) -> bool {
+    let Some(prefix) = ext_url(ext_id, "") else {
+        return false;
+    };
+    url.starts_with(&prefix)
+}
+
+/// Public id for a `Role::ExtPopup` / `Role::ExtBackground` hash.
+pub(crate) fn ext_id_for_hash(hash: u64) -> Option<String> {
+    with_registry(|items| {
+        items
+            .iter()
+            .find(|entry| fnv64(&entry.id) == hash)
+            .map(|entry| entry.id.clone())
+    })
+    .flatten()
+}
+
+/// Called when a content browser goes away: forget its per-document caps.
+pub(crate) fn forget_browser(browser_id: i32) {
+    if let Ok(mut guard) = CONTENT_CAPS.lock() {
+        guard.retain(|entry| entry.browser_id != browser_id);
+    }
+}
+
+/// Allows navigations only inside an extension's own loopback namespace for
+/// extension popup/background browsers (external pages can never inherit the
+/// extension's `extRpc` context).
+pub(crate) fn allow_extension_navigation(browser_id: i32, url: &str) -> bool {
+    let Some((ext_id, _is_popup)) = host::ext_browser_info(browser_id) else {
+        return true;
+    };
+    url == "about:blank" || is_ext_page_url_for(url, &ext_id)
 }
 
 // ── Crypto & encoding helpers ────────────────────────────────────────────
@@ -461,7 +600,14 @@ fn localized_value(
 }
 
 fn parse_manifest(dir: &Path) -> Result<ExtManifest, String> {
-    let text = std::fs::read_to_string(dir.join("manifest.json"))
+    let manifest_path = dir.join("manifest.json");
+    match std::fs::metadata(&manifest_path) {
+        Ok(meta) if meta.len() > 4 * 1024 * 1024 => {
+            return Err("manifest.json is too large (limit 4 MB)".into());
+        }
+        _ => {}
+    }
+    let text = std::fs::read_to_string(&manifest_path)
         .map_err(|err| format!("manifest.json: {err}"))?;
     let value: serde_json::Value =
         serde_json::from_str(&text).map_err(|err| format!("manifest.json: {err}"))?;
@@ -549,6 +695,10 @@ fn parse_manifest(dir: &Path) -> Result<ExtManifest, String> {
         }
     }
     permissions.retain(|p| !p.contains("://") && !p.contains('<'));
+    permissions.sort();
+    permissions.dedup();
+    host_permissions.sort();
+    host_permissions.dedup();
 
     Ok(ExtManifest {
         name,
@@ -647,16 +797,18 @@ fn extract_zip(zip_bytes: &[u8], dest: &Path) -> Result<(), String> {
             std::fs::create_dir_all(&out_path).map_err(|e| format!("mkdir: {e}"))?;
             continue;
         }
-        total = total.saturating_add(file.size());
-        if total > MAX_UNPACKED_BYTES as u64 {
-            return Err("archive too large".into());
-        }
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("mkdir: {e}"))?;
         }
         let mut out = std::fs::File::create(&out_path).map_err(|e| format!("create file: {e}"))?;
-        let mut limited = file.by_ref().take((MAX_UNPACKED_BYTES + 1) as u64);
-        std::io::copy(&mut limited, &mut out).map_err(|e| format!("extract: {e}"))?;
+        let remaining = MAX_UNPACKED_BYTES.saturating_sub(total);
+        let mut limited = file.by_ref().take(remaining + 1);
+        let copied = std::io::copy(&mut limited, &mut out).map_err(|e| format!("extract: {e}"))?;
+        total = total.saturating_add(copied);
+        if total > MAX_UNPACKED_BYTES {
+            let _ = std::fs::remove_file(&out_path);
+            return Err("archive too large".into());
+        }
     }
     Ok(())
 }
@@ -695,15 +847,221 @@ fn proto_bytes<'a>(data: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
     Some(slice)
 }
 
-/// Parses a CRX2 or CRX3 archive: verifies that the CRX id matches the
-/// embedded public key (and `expected_id` when given) and returns the zip
-/// payload.
+enum CrxPublicKey {
+    Rsa { n: Vec<u8>, e: Vec<u8> },
+    EcP256(Vec<u8>),
+}
+
+fn der_tlv<'a>(data: &'a [u8], pos: &mut usize) -> Option<(u8, &'a [u8])> {
+    let tag = *data.get(*pos)?;
+    *pos += 1;
+    let first = *data.get(*pos)?;
+    *pos += 1;
+    let len = if first & 0x80 == 0 {
+        first as usize
+    } else {
+        let count = (first & 0x7f) as usize;
+        if count == 0 || count > 4 || *pos + count > data.len() {
+            return None;
+        }
+        let mut value = 0usize;
+        for _ in 0..count {
+            value = (value << 8) | *data.get(*pos)? as usize;
+            *pos += 1;
+        }
+        value
+    };
+    if *pos + len > data.len() {
+        return None;
+    }
+    let value = &data[*pos..*pos + len];
+    *pos += len;
+    Some((tag, value))
+}
+
+fn strip_der_integer(value: &[u8]) -> Option<Vec<u8>> {
+    if value.is_empty() || value[0] & 0x80 != 0 {
+        return None;
+    }
+    let mut out = value;
+    while out.len() > 1 && out[0] == 0 {
+        out = &out[1..];
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out.to_vec())
+    }
+}
+
+/// Parses a SubjectPublicKeyInfo DER public key (RSA PKCS#1 or EC P-256).
+fn parse_spki_public_key(spki: &[u8], ecdsa: bool) -> Option<CrxPublicKey> {
+    const RSA_OID: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01];
+    const EC_OID: &[u8] = &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01];
+    const P256_OID: &[u8] = &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07];
+    let mut pos = 0usize;
+    let (tag, outer) = der_tlv(spki, &mut pos)?;
+    if tag != 0x30 || pos != spki.len() {
+        return None;
+    }
+    let mut outer_pos = 0usize;
+    let (tag, alg) = der_tlv(outer, &mut outer_pos)?;
+    if tag != 0x30 {
+        return None;
+    }
+    let mut alg_pos = 0usize;
+    let (tag, alg_oid) = der_tlv(alg, &mut alg_pos)?;
+    if tag != 0x06 {
+        return None;
+    }
+    let (tag, bits) = der_tlv(outer, &mut outer_pos)?;
+    if tag != 0x03 || outer_pos != outer.len() || bits.is_empty() || bits[0] != 0 {
+        return None;
+    }
+    let key_bytes = &bits[1..];
+    if !ecdsa {
+        if alg_oid != RSA_OID {
+            return None;
+        }
+        let mut seq_pos = 0usize;
+        let (tag, seq) = der_tlv(key_bytes, &mut seq_pos)?;
+        if tag != 0x30 || seq_pos != key_bytes.len() {
+            return None;
+        }
+        let mut inner = 0usize;
+        let (tag_n, n) = der_tlv(seq, &mut inner)?;
+        let (tag_e, e) = der_tlv(seq, &mut inner)?;
+        if tag_n != 0x02 || tag_e != 0x02 || inner != seq.len() {
+            return None;
+        }
+        Some(CrxPublicKey::Rsa {
+            n: strip_der_integer(n)?,
+            e: strip_der_integer(e)?,
+        })
+    } else {
+        if alg_oid != EC_OID {
+            return None;
+        }
+        let (tag, curve) = der_tlv(alg, &mut alg_pos)?;
+        if tag != 0x06 || curve != P256_OID || alg_pos != alg.len() {
+            return None;
+        }
+        if key_bytes.len() != 65 || key_bytes[0] != 0x04 {
+            return None;
+        }
+        Some(CrxPublicKey::EcP256(key_bytes.to_vec()))
+    }
+}
+
+fn verify_crx_signature(
+    public_key: &[u8],
+    signature: &[u8],
+    message: &[u8],
+    ecdsa: bool,
+) -> bool {
+    if signature.is_empty() {
+        return false;
+    }
+    match parse_spki_public_key(public_key, ecdsa) {
+        Some(CrxPublicKey::Rsa { n, e }) => {
+            let components = ring::signature::RsaPublicKeyComponents {
+                n: n.as_slice(),
+                e: e.as_slice(),
+            };
+            components
+                .verify(
+                    &ring::signature::RSA_PKCS1_2048_8192_SHA256,
+                    message,
+                    signature,
+                )
+                .is_ok()
+        }
+        Some(CrxPublicKey::EcP256(point)) => {
+            ring::signature::UnparsedPublicKey::new(
+                &ring::signature::ECDSA_P256_SHA256_ASN1,
+                &point,
+            )
+            .verify(message, signature)
+            .is_ok()
+        }
+        None => false,
+    }
+}
+
+fn parse_key_proof(payload: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let mut inner = 0usize;
+    let mut public_key = Vec::new();
+    let mut signature = Vec::new();
+    while inner < payload.len() {
+        let key = read_varint(payload, &mut inner).ok_or("bad CRX3 key proof")?;
+        let field = key >> 3;
+        let wire = key & 7;
+        match wire {
+            0 => {
+                read_varint(payload, &mut inner).ok_or("bad CRX3 key proof")?;
+            }
+            2 => {
+                let blob = proto_bytes(payload, &mut inner).ok_or("bad CRX3 key proof")?;
+                if field == 1 {
+                    public_key = blob.to_vec();
+                } else if field == 2 {
+                    signature = blob.to_vec();
+                }
+            }
+            1 => inner = inner.checked_add(8).ok_or("bad CRX3 key proof")?,
+            5 => inner = inner.checked_add(4).ok_or("bad CRX3 key proof")?,
+            _ => return Err("bad CRX3 key proof".into()),
+        }
+        if inner > payload.len() {
+            return Err("bad CRX3 key proof".into());
+        }
+    }
+    if public_key.is_empty() || signature.is_empty() {
+        return Err("incomplete CRX3 key proof".into());
+    }
+    Ok((public_key, signature))
+}
+
+fn parse_signed_data_crx_id(payload: &[u8]) -> Result<Vec<u8>, String> {
+    let mut inner = 0usize;
+    let mut crx_id = Vec::new();
+    while inner < payload.len() {
+        let key = read_varint(payload, &mut inner).ok_or("bad CRX3 signed data")?;
+        let field = key >> 3;
+        let wire = key & 7;
+        match wire {
+            0 => {
+                read_varint(payload, &mut inner).ok_or("bad CRX3 signed data")?;
+            }
+            2 => {
+                let blob = proto_bytes(payload, &mut inner).ok_or("bad CRX3 signed data")?;
+                if field == 1 {
+                    crx_id = blob.to_vec();
+                }
+            }
+            1 => inner = inner.checked_add(8).ok_or("bad CRX3 signed data")?,
+            5 => inner = inner.checked_add(4).ok_or("bad CRX3 signed data")?,
+            _ => return Err("bad CRX3 signed data".into()),
+        }
+        if inner > payload.len() {
+            return Err("bad CRX3 signed data".into());
+        }
+    }
+    if crx_id.len() != 16 {
+        return Err("CRX3 crx_id must be 16 bytes".into());
+    }
+    Ok(crx_id)
+}
+
+/// Parses a CRX2 or CRX3 archive, verifies its cryptographic signature
+/// against the embedded public key / signed header, verifies the CRX id
+/// (including `expected_id` when given) and returns the zip payload.
 fn parse_crx(bytes: &[u8], expected_id: Option<&str>) -> Result<CrxContent, String> {
     if bytes.len() < 16 || &bytes[0..4] != b"Cr24" {
         return Err("not a CRX file (bad magic)".into());
     }
     let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
-    let (pubkey, zip_offset) = match version {
+    let (id, zip_offset) = match version {
         2 => {
             let pk_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
             let sig_len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
@@ -712,21 +1070,27 @@ fn parse_crx(bytes: &[u8], expected_id: Option<&str>) -> Result<CrxContent, Stri
                 .checked_add(pk_len)
                 .and_then(|v| v.checked_add(sig_len))
                 .ok_or("bad CRX2 header")?;
-            if zip_offset > bytes.len() || pk_len == 0 {
+            if zip_offset > bytes.len() || pk_len == 0 || sig_len == 0 || pk_len > 64 * 1024 {
                 return Err("truncated CRX2 header".into());
             }
-            (bytes[start..start + pk_len].to_vec(), zip_offset)
+            let public_key = &bytes[start..start + pk_len];
+            let signature = &bytes[start + pk_len..start + pk_len + sig_len];
+            let zip = &bytes[zip_offset..];
+            if !verify_crx_signature(public_key, signature, zip, false) {
+                return Err("CRX2 signature verification failed".into());
+            }
+            (extension_id_from_pubkey(public_key), zip_offset)
         }
         3 => {
             let header_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
             let zip_offset = 12usize.checked_add(header_len).ok_or("bad CRX3 header")?;
-            if zip_offset > bytes.len() {
+            if zip_offset > bytes.len() || header_len == 0 {
                 return Err("truncated CRX3 header".into());
             }
             let header = &bytes[12..zip_offset];
             let mut pos = 0usize;
-            let mut pubkey: Vec<u8> = Vec::new();
-            let mut crx_id: Vec<u8> = Vec::new();
+            let mut proofs: Vec<(Vec<u8>, Vec<u8>, bool)> = Vec::new();
+            let mut signed_header: Option<&[u8]> = None;
             while pos < header.len() {
                 let key = read_varint(header, &mut pos).ok_or("bad CRX3 protobuf")?;
                 let field = key >> 3;
@@ -735,71 +1099,72 @@ fn parse_crx(bytes: &[u8], expected_id: Option<&str>) -> Result<CrxContent, Stri
                     0 => {
                         read_varint(header, &mut pos).ok_or("bad CRX3 protobuf")?;
                     }
+                    1 => {
+                        if pos + 8 > header.len() {
+                            return Err("bad CRX3 protobuf".into());
+                        }
+                        pos += 8;
+                    }
+                    5 => {
+                        if pos + 4 > header.len() {
+                            return Err("bad CRX3 protobuf".into());
+                        }
+                        pos += 4;
+                    }
                     2 => {
                         let payload = proto_bytes(header, &mut pos).ok_or("bad CRX3 protobuf")?;
-                        if field == 2 || field == 3 {
-                            // AsymmetricKeyProof { bytes public_key = 1; bytes signature = 2; }
-                            if pubkey.is_empty() {
-                                let mut inner = 0usize;
-                                while inner < payload.len() {
-                                    let k = read_varint(payload, &mut inner).ok_or("bad key proof")?;
-                                    let f = k >> 3;
-                                    let w = k & 7;
-                                    match w {
-                                        0 => {
-                                            read_varint(payload, &mut inner).ok_or("bad key proof")?;
-                                        }
-                                        2 => {
-                                            let blob = proto_bytes(payload, &mut inner)
-                                                .ok_or("bad key proof")?;
-                                            if f == 1 {
-                                                pubkey = blob.to_vec();
-                                            }
-                                        }
-                                        _ => break,
-                                    }
+                        match field {
+                            2 | 3 => {
+                                let (pk, sig) = parse_key_proof(payload)?;
+                                if pk.len() > 64 * 1024 || sig.len() > 64 * 1024 {
+                                    return Err("CRX3 key proof too large".into());
+                                }
+                                proofs.push((pk, sig, field == 3));
+                            }
+                            // Field 4 is `verified_contents` (optional signed
+                            // file-tree metadata); the signed header that
+                            // carries `crx_id` is field 10000.
+                            4 => {}
+                            10000 => {
+                                if payload.len() > 64 * 1024 {
+                                    return Err("CRX3 signed header too large".into());
+                                }
+                                if signed_header.replace(payload).is_some() {
+                                    return Err("duplicate CRX3 signed header".into());
                                 }
                             }
-                        } else if field == 4 {
-                            // SignedData { bytes crx_id = 1; }
-                            let mut inner = 0usize;
-                            while inner < payload.len() {
-                                let k = read_varint(payload, &mut inner).ok_or("bad signed data")?;
-                                let f = k >> 3;
-                                let w = k & 7;
-                                match w {
-                                    0 => {
-                                        read_varint(payload, &mut inner).ok_or("bad signed data")?;
-                                    }
-                                    2 => {
-                                        let blob = proto_bytes(payload, &mut inner)
-                                            .ok_or("bad signed data")?;
-                                        if f == 1 {
-                                            crx_id = blob.to_vec();
-                                        }
-                                    }
-                                    _ => break,
-                                }
-                            }
+                            _ => {}
                         }
                     }
-                    5 => pos += 4,
-                    1 => pos += 8,
-                    _ => break,
+                    _ => return Err("bad CRX3 protobuf".into()),
                 }
             }
-            if pubkey.is_empty() {
-                return Err("CRX3 has no public key".into());
+            let signed_header = signed_header.ok_or("CRX3 has no signed header")?;
+            let crx_id = parse_signed_data_crx_id(signed_header)?;
+            let zip = &bytes[zip_offset..];
+            let mut signed_message = Vec::with_capacity(16 + 4 + signed_header.len() + zip.len());
+            signed_message.extend_from_slice(b"CRX3 SignedData\0");
+            signed_message.extend_from_slice(&(signed_header.len() as u32).to_le_bytes());
+            signed_message.extend_from_slice(signed_header);
+            signed_message.extend_from_slice(zip);
+            let mut verified_key: Option<Vec<u8>> = None;
+            for (public_key, signature, ecdsa) in proofs {
+                let digest = sha256(&public_key);
+                if digest[..16] != crx_id[..] {
+                    continue;
+                }
+                if verify_crx_signature(&public_key, &signature, &signed_message, ecdsa) {
+                    verified_key = Some(public_key);
+                    break;
+                }
             }
-            let derived = sha256(&pubkey);
-            if crx_id.len() >= 16 && crx_id[..16] != derived[..16] {
-                return Err("CRX3 id does not match its public key".into());
-            }
-            (pubkey, zip_offset)
+            let Some(public_key) = verified_key else {
+                return Err("CRX3 signature verification failed".into());
+            };
+            (extension_id_from_pubkey(&public_key), zip_offset)
         }
         other => return Err(format!("unsupported CRX version {other}")),
     };
-    let id = extension_id_from_pubkey(&pubkey);
     if let Some(expected) = expected_id {
         if !expected.is_empty() && id != expected {
             return Err("CRX id does not match the requested extension".into());
@@ -883,21 +1248,25 @@ pub fn emit_extensions() {
 
 const EXT_SHIM_BODY: &str = r#"
   var EXT_ID = CFG.id;
-  var SHIM_GUARD = '__bamExtShim_' + EXT_ID;
-  if (window[SHIM_GUARD]) return;
-  window[SHIM_GUARD] = true;
+  var CAP = CFG.cap || '';
   var CTX = CFG.ctx;
+  if (CTX !== 'content') {
+    var SHIM_GUARD = '__bamExtShim_' + EXT_ID;
+    if (window[SHIM_GUARD]) return;
+    window[SHIM_GUARD] = true;
+  }
   var PREFIX = CFG.prefix;
   var BASE = CFG.base;
   var MANIFEST = CFG.manifest || {};
   var RPC_COUNTER = 1;
   var RPC_PENDING = {};
+  var __bamCefQuery = window.cefQuery;
   function rpc(method, params, cb) {
     var id = RPC_COUNTER++;
     if (cb) RPC_PENDING[id] = cb;
-    if (typeof window.cefQuery !== 'function') { if (cb) cb(null); return; }
-    window.cefQuery({
-      request: JSON.stringify({ type: 'extRpc', ext: EXT_ID, ctx: CTX, callId: id, method: method, params: params || {} }),
+    if (typeof __bamCefQuery !== 'function') { if (cb) cb(null); return; }
+    __bamCefQuery.call(window, {
+      request: JSON.stringify({ type: 'extRpc', ext: EXT_ID, ctx: CTX, cap: CAP, callId: id, method: method, params: params || {} }),
       onSuccess: function (response) {
         var value = null;
         try { value = JSON.parse(response); } catch (e) { value = response; }
@@ -1027,25 +1396,28 @@ const EXT_SHIM_BODY: &str = r#"
     contextMenus: { create: function () {}, removeAll: dual(function (args, done) { done(); }), onClicked: makeEvent() },
     scripting: { executeScript: dual(function (args, done) { done([]); }) }
   };
-  try { if (!window.chrome) window.chrome = {}; } catch (e) {}
-  try { if (!window.chrome) Object.defineProperty(window, 'chrome', { value: {}, configurable: true, writable: true }); } catch (e) {}
-  Object.keys(chromeObj).forEach(function (k) {
+  var __bamChrome = chromeObj;
+  if (CTX !== 'content') {
+    try { if (!window.chrome) window.chrome = {}; } catch (e) {}
+    try { if (!window.chrome) Object.defineProperty(window, 'chrome', { value: {}, configurable: true, writable: true }); } catch (e) {}
+    Object.keys(chromeObj).forEach(function (k) {
+      try {
+        if (!window.chrome[k]) window.chrome[k] = chromeObj[k];
+        else { Object.keys(chromeObj[k]).forEach(function (kk) { try { if (window.chrome[k][kk] === undefined) window.chrome[k][kk] = chromeObj[k][kk]; } catch (e) {} }); }
+      } catch (e) {}
+    });
     try {
-      if (!window.chrome[k]) window.chrome[k] = chromeObj[k];
-      else { Object.keys(chromeObj[k]).forEach(function (kk) { try { if (window.chrome[k][kk] === undefined) window.chrome[k][kk] = chromeObj[k][kk]; } catch (e) {} }); }
-    } catch (e) {}
-  });
-  try {
-    if (!window.chrome.runtime) {
-      window.chrome = chromeObj;
-      if (window.chrome.runtime) {} else Object.defineProperty(window, 'chrome', { value: chromeObj, configurable: true, writable: true });
+      if (!window.chrome.runtime) {
+        window.chrome = chromeObj;
+        if (window.chrome.runtime) {} else Object.defineProperty(window, 'chrome', { value: chromeObj, configurable: true, writable: true });
+      }
+    } catch (e) {
+      try { Object.defineProperty(window, 'chrome', { value: chromeObj, configurable: true, writable: true }); } catch (e2) {}
     }
-  } catch (e) {
-    try { Object.defineProperty(window, 'chrome', { value: chromeObj, configurable: true, writable: true }); } catch (e2) {}
+    if (typeof window.browser === 'undefined') { try { window.browser = window.chrome; } catch (e) {} }
   }
-  if (typeof window.browser === 'undefined') { try { window.browser = window.chrome; } catch (e) {} }
   if (CTX === 'background' && typeof self === 'undefined') { try { window.self = window; } catch (e) {} }
-  if (typeof window.importScripts !== 'function') {
+  if (CTX === 'background' && typeof window.importScripts !== 'function') {
     window.importScripts = function () {
       for (var i = 0; i < arguments.length; i++) {
         var url = String(arguments[i]);
@@ -1059,7 +1431,6 @@ const EXT_SHIM_BODY: &str = r#"
       }
     };
   }
-  var DISPATCH = window.__bamExtDispatch = window.__bamExtDispatch || {};
   function dispatchTo(list, replyMethod, message, token) {
     var responded = false;
     function reply(v) {
@@ -1078,20 +1449,30 @@ const EXT_SHIM_BODY: &str = r#"
     });
     if (!async) setTimeout(function () { reply(undefined); }, 25);
   }
-  DISPATCH['message:' + EXT_ID] = function (message, token) {
-    dispatchTo(listeners, 'runtime.reply', message, token);
-  };
-  DISPATCH['content:' + EXT_ID] = function (message, token) {
-    dispatchTo(listeners, 'runtime.replyContent', message, token);
-  };
-  window.__bamExtDispatchMessage = function (ext, message, token) {
-    var fn = window.__bamExtDispatch && window.__bamExtDispatch['message:' + ext];
-    if (fn) fn(message, token);
-  };
-  window.__bamExtContentMessage = function (ext, message, token) {
-    var fn = window.__bamExtDispatch && window.__bamExtDispatch['content:' + ext];
-    if (fn) fn(message, token);
-  };
+  if (CTX === 'content') {
+    var RECV_KEY = CFG.recvKey || '';
+    var RECV_SECRET = CFG.recvSecret || '';
+    if (RECV_KEY) {
+      try {
+        // Hidden, read-only receiver: page scripts cannot enumerate it or
+        // replace it with a wrapper to observe the per-document secret.
+        Object.defineProperty(window, RECV_KEY, {
+          value: function (secret, message, token) {
+            if (secret !== RECV_SECRET) return;
+            dispatchTo(listeners, 'runtime.replyContent', message, token);
+          },
+          writable: false,
+          configurable: false,
+          enumerable: false
+        });
+      } catch (e) {}
+    }
+  } else {
+    window.__bamExtDispatchMessage = function (ext, message, token) {
+      if (ext !== EXT_ID) return;
+      dispatchTo(listeners, 'runtime.reply', message, token);
+    };
+  }
   if (CTX === 'background') {
     setTimeout(function () { try { onInstalled._fire({ reason: 'install' }); onStartup._fire(); } catch (e) {} }, 0);
   }
@@ -1117,14 +1498,14 @@ fn shim_script() -> String {
   var s = document.currentScript; var src = s ? s.src : '';\n\
   var q = src.indexOf('?'); var params = {{}};\n\
   if (q >= 0) {{ src.slice(q + 1).split('&').forEach(function(p){{ var kv = p.split('='); params[decodeURIComponent(kv[0])] = decodeURIComponent(kv[1] || ''); }}); }}\n\
-  var ext = params.ext || ''; var ctx = params.ctx || 'popup';\n\
+  var ctx = params.ctx || 'popup';\n\
   var base = src.split('?')[0]; var idx = base.lastIndexOf('/ext-shim.js');\n\
   var prefixUrl = idx >= 0 ? base.slice(0, idx + 1) : '/';\n\
   var prefix = prefixUrl; var origin = location.origin;\n\
   if (prefix.indexOf(origin) === 0) prefix = prefix.slice(origin.length);\n\
   var meta = {{}};\n\
-  try {{ var xhr = new XMLHttpRequest(); xhr.open('GET', prefix + 'ext-meta/' + encodeURIComponent(ext), false); xhr.send(); if (xhr.status === 200) meta = JSON.parse(xhr.responseText); }} catch (e) {{}}\n\
-  var CFG = {{ id: ext, ctx: ctx, prefix: prefix, base: meta.base || (prefix + 'ext-asset/' + encodeURIComponent(ext) + '/'), manifest: meta.manifest || {{}} }};\n\
+  try {{ var xhr = new XMLHttpRequest(); xhr.open('GET', prefix + 'ext-meta/', false); xhr.send(); if (xhr.status === 200) meta = JSON.parse(xhr.responseText); }} catch (e) {{}}\n\
+  var CFG = {{ id: meta.id || '', ctx: ctx, cap: '', prefix: prefix, base: meta.base || (prefix + 'ext-asset/'), manifest: meta.manifest || {{}} }};\n\
 {EXT_SHIM_BODY}\n\
 }})();"
     )
@@ -1150,50 +1531,64 @@ fn manifest_json(entry: &ExtEntry) -> serde_json::Value {
     .unwrap_or(serde_json::Value::Null)
 }
 
-/// Serves a path under the UI server prefix that belongs to the extension
-/// subsystem: shim, metadata, background pages and extension files.
-pub fn serve(path_only: &str, prefix: &str) -> Option<(Vec<u8>, String)> {
-    let rel = path_only.strip_prefix(prefix)?;
-    if rel == "ext-shim.js" {
+/// Serves a request on the dedicated extension origin.
+///
+/// Every path lives under the per-launch server token *and* the per-extension
+/// secret: `/s/<token>/x/<secret>/{ext-page,ext-asset,ext-bg,ext-meta}/...`.
+/// Knowing one extension's secret never exposes another extension's files or
+/// the browser UI origin.
+pub fn serve(raw_path: &str, server_prefix: &str) -> Option<(Vec<u8>, String)> {
+    let (path_only, _query) = raw_path.split_once('?').unwrap_or((raw_path, ""));
+    let rel = path_only.strip_prefix(server_prefix)?;
+    let rest = rel.strip_prefix("x/")?;
+    let (secret, tail) = rest.split_once('/')?;
+    let ext_id = ext_id_for_secret(secret)?;
+    let enabled = with_registry(|items| {
+        items
+            .iter()
+            .any(|entry| entry.id == ext_id && entry.enabled)
+    })
+    .unwrap_or(false);
+    if !enabled {
+        return None;
+    }
+    let path_prefix = format!("{server_prefix}x/{secret}/");
+    if tail == "ext-shim.js" {
         return Some((shim_script().into_bytes(), "text/javascript".to_string()));
     }
-    if let Some(rest) = rel.strip_prefix("ext-meta/") {
-        let ext_id = rest.split('?').next().unwrap_or(rest);
+    if tail == "ext-meta/" || tail == "ext-meta" {
         let (manifest, base) = with_registry(|items| {
             let entry = items.iter().find(|e| e.id == ext_id)?;
             Some((
                 manifest_json(entry),
-                format!("{prefix}ext-asset/{ext_id}/"),
+                format!("{path_prefix}ext-asset/"),
             ))
         })??;
         let body = serde_json::json!({ "id": ext_id, "manifest": manifest, "base": base });
         return Some((body.to_string().into_bytes(), "application/json".to_string()));
     }
-    if let Some(rest) = rel.strip_prefix("ext-bg/") {
-        let ext_id = rest.strip_suffix(".html")?;
-        let html = background_html(ext_id, prefix)?;
+    if let Some(file) = tail.strip_prefix("ext-bg/") {
+        let html = background_html(&ext_id, &path_prefix, file)?;
         return Some((html.into_bytes(), "text/html".to_string()));
     }
-    if let Some(rest) = rel.strip_prefix("ext-page/") {
-        let (ext_id, file) = rest.split_once('/')?;
+    if let Some(file) = tail.strip_prefix("ext-page/") {
         let lower = file.to_ascii_lowercase();
         if lower.ends_with(".html") || lower.ends_with(".htm") || !lower.contains('.') {
-            let html = inject_shim_into_page(ext_id, file, prefix)?;
+            let html = inject_shim_into_page(&ext_id, file, &path_prefix)?;
             return Some((html.into_bytes(), "text/html".to_string()));
         }
         // Relative assets of a popup page (scripts, styles, images) resolve
         // under ext-page/ as well; serve them verbatim.
-        return read_extension_file(ext_id, file);
+        return read_extension_file(&ext_id, file);
     }
-    if let Some(rest) = rel.strip_prefix("ext-asset/") {
-        let (ext_id, file) = rest.split_once('/')?;
+    if let Some(file) = tail.strip_prefix("ext-asset/") {
         let lower = file.to_ascii_lowercase();
         if lower.ends_with(".html") || lower.ends_with(".htm") {
             // Extension pages reached through `chrome.runtime.getURL(...)`.
-            let html = inject_shim_into_page(ext_id, file, prefix)?;
+            let html = inject_shim_into_page(&ext_id, file, &path_prefix)?;
             return Some((html.into_bytes(), "text/html".to_string()));
         }
-        return read_extension_file(ext_id, file);
+        return read_extension_file(&ext_id, file);
     }
     None
 }
@@ -1229,11 +1624,11 @@ fn read_extension_file(ext_id: &str, file: &str) -> Option<(Vec<u8>, String)> {
     Some((bytes, bam_core::assets::mime_for(file).to_string()))
 }
 
-fn inject_shim_into_page(ext_id: &str, file: &str, prefix: &str) -> Option<String> {
+fn inject_shim_into_page(ext_id: &str, file: &str, path_prefix: &str) -> Option<String> {
     let (bytes, _) = read_extension_file(ext_id, file)?;
     let html = String::from_utf8_lossy(&bytes).to_string();
     let tag = format!(
-        "<script src=\"{prefix}ext-shim.js?ext={ext_id}&ctx=popup\"></script>"
+        "<script src=\"{path_prefix}ext-shim.js?ctx=popup\"></script>"
     );
     let lower = html.to_ascii_lowercase();
     if let Some(pos) = lower.find("<head") {
@@ -1259,34 +1654,33 @@ fn inject_shim_into_page(ext_id: &str, file: &str, prefix: &str) -> Option<Strin
     Some(format!("{tag}{html}"))
 }
 
-fn background_html(ext_id: &str, prefix: &str) -> Option<String> {
+fn background_html(ext_id: &str, path_prefix: &str, page_file: &str) -> Option<String> {
     let (name, bg) = with_registry(|items| {
         let entry = items.iter().find(|e| e.id == ext_id && e.enabled)?;
         let bg = entry.manifest.background.clone()?;
         Some((entry.manifest.name.clone(), bg))
     })??;
+    if let Some(page) = &bg.page {
+        // MV2 background.page: serve that page with the shim injected.
+        if page == page_file || page_file == format!("{ext_id}.html") {
+            return inject_shim_into_page(ext_id, page, path_prefix);
+        }
+    }
     let mut html = String::new();
     html.push_str("<!doctype html><html><head><meta charset=\"utf-8\"><title>");
     html.push_str(&escape_html(&name));
     html.push_str("</title><script src=\"");
-    html.push_str(prefix);
-    html.push_str("ext-shim.js?ext=");
-    html.push_str(ext_id);
-    html.push_str("&ctx=background\"></script></head><body>");
+    html.push_str(path_prefix);
+    html.push_str("ext-shim.js?ctx=background\"></script></head><body>");
     let mut scripts: Vec<String> = bg.scripts.clone();
     if let Some(worker) = &bg.service_worker {
         scripts.push(worker.clone());
     }
-    if let Some(page) = &bg.page {
-        scripts.push(page.clone());
-    }
     for script in scripts {
         let safe = script.trim_start_matches('/');
         html.push_str("<script src=\"");
-        html.push_str(prefix);
+        html.push_str(path_prefix);
         html.push_str("ext-asset/");
-        html.push_str(ext_id);
-        html.push('/');
         html.push_str(&escape_html(safe));
         html.push_str("\"></script>");
     }
@@ -1391,8 +1785,8 @@ fn read_ext_text(entry: &ExtEntry, rel: &str) -> Option<String> {
 
 /// Injects matching content scripts (and the store helper on Chrome Web
 /// Store pages) into the page's main frame. Called from `on_load_end`.
-pub fn inject_for_page(frame: &Frame, page_url: &str) {
-    let Some(prefix) = host::ui_prefix() else {
+pub fn inject_for_page(browser_id: i32, frame: &Frame, page_url: &str) {
+    let Some(prefix) = ext_prefix() else {
         return;
     };
     if page_url.starts_with("https://chromewebstore.google.com/") {
@@ -1438,8 +1832,35 @@ pub fn inject_for_page(frame: &Frame, page_url: &str) {
         out
     })
     .unwrap_or_default();
+    // A fresh per-document capability for every extension whose JS runs here.
+    let mut caps_map: HashMap<String, ContentCap> = HashMap::new();
+    for (ext_id, _, _, js) in &plans {
+        if js.is_empty() {
+            continue;
+        }
+        caps_map.insert(
+            ext_id.clone(),
+            ContentCap {
+                ext_id: ext_id.clone(),
+                cap: ui_server::random_hex(16),
+                recv_key: format!("__bamRecv_{}", ui_server::random_hex(8)),
+                recv_secret: ui_server::random_hex(16),
+            },
+        );
+    }
+    if let Ok(mut guard) = CONTENT_CAPS.lock() {
+        guard.retain(|entry| entry.browser_id != browser_id);
+        if !caps_map.is_empty() {
+            guard.push(ContentCaps {
+                browser_id,
+                page_url: page_url.to_string(),
+                caps: caps_map.values().cloned().collect(),
+            });
+        }
+    }
     for (ext_id, manifest_json, css, js) in plans {
-        let base = format!("{prefix}ext-asset/{ext_id}/");
+        let secret = secret_for(&ext_id);
+        let base = format!("{prefix}x/{secret}/ext-asset/");
         if !css.is_empty() {
             let css_js = format!(
                 "(function(){{var s=document.createElement('style');s.setAttribute('data-bam-ext','{ext_id}');s.textContent={};var h=document.head||document.documentElement;if(h)h.appendChild(s);}})();",
@@ -1449,12 +1870,21 @@ pub fn inject_for_page(frame: &Frame, page_url: &str) {
             frame.execute_java_script(Some(&code), None, 0);
         }
         if !js.is_empty() {
+            let cap = caps_map.get(&ext_id).cloned().unwrap_or_else(|| ContentCap {
+                ext_id: ext_id.clone(),
+                cap: String::new(),
+                recv_key: String::new(),
+                recv_secret: String::new(),
+            });
             let script = format!(
-                "(function(){{\nvar CFG = {{ id: {id}, ctx: 'content', prefix: {prefix}, base: {base}, manifest: {manifest} }};\n{body}\n}})();\n{code}",
+                "(function(){{\nvar CFG = {{ id: {id}, ctx: 'content', prefix: {prefix}, base: {base}, manifest: {manifest}, cap: {cap}, recvKey: {recv_key}, recvSecret: {recv_secret} }};\n{body}\n;(function(){{ var chrome = __bamChrome; var browser = __bamChrome; {code} }})();\n}})();",
                 id = serde_json::to_string(&ext_id).unwrap_or_default(),
                 prefix = serde_json::to_string(&prefix).unwrap_or_default(),
                 base = serde_json::to_string(&base).unwrap_or_default(),
                 manifest = manifest_json,
+                cap = serde_json::to_string(&cap.cap).unwrap_or_default(),
+                recv_key = serde_json::to_string(&cap.recv_key).unwrap_or_default(),
+                recv_secret = serde_json::to_string(&cap.recv_secret).unwrap_or_default(),
                 body = EXT_SHIM_BODY,
                 code = js,
             );
@@ -1557,9 +1987,9 @@ pub fn start_backgrounds(window: WindowId) {
     if hwnd == 0 {
         return;
     }
-    let Some(prefix) = host::ui_prefix() else {
+    if ext_prefix().is_none() {
         return;
-    };
+    }
     let ext_ids: Vec<String> = with_registry(|items| {
         items
             .iter()
@@ -1569,11 +1999,11 @@ pub fn start_backgrounds(window: WindowId) {
     })
     .unwrap_or_default();
     for ext_id in ext_ids {
-        spawn_background(window, hwnd, &ext_id, &prefix);
+        spawn_background(window, hwnd, &ext_id);
     }
 }
 
-fn spawn_background(window: WindowId, hwnd: isize, ext_id: &str, prefix: &str) {
+fn spawn_background(window: WindowId, hwnd: isize, ext_id: &str) {
     let already = BACKGROUNDS
         .lock()
         .map(|list| list.iter().any(|b| b.ext_id == ext_id))
@@ -1581,7 +2011,9 @@ fn spawn_background(window: WindowId, hwnd: isize, ext_id: &str, prefix: &str) {
     if already {
         return;
     }
-    let url = format!("{prefix}ext-bg/{ext_id}.html");
+    let Some(url) = ext_url(ext_id, &format!("ext-bg/{ext_id}.html")) else {
+        return;
+    };
     let bounds = Rect {
         x: 0,
         y: 0,
@@ -1699,15 +2131,14 @@ pub fn open_popup(window: WindowId, ext_id: &str, anchor: Option<MenuAnchor>) ->
     if owner == 0 {
         return Err("no window".into());
     }
-    let Some(prefix) = host::ui_prefix() else {
-        return Err("ui server not running".into());
-    };
     let popup_path = with_registry(|items| {
         let entry = items.iter().find(|e| e.id == ext_id && e.enabled)?;
         entry.manifest.action.as_ref().and_then(|a| a.popup.clone())
     })
     .flatten()
     .ok_or("extension has no popup")?;
+    let url = ext_url(ext_id, &format!("ext-page/{popup_path}"))
+        .ok_or("extension server not running")?;
     let scale = window::dpi_scale(owner);
     let px = |v: i32| (v as f32 * scale).round() as i32;
     let width = px(POPUP_WIDTH_CSS).max(120);
@@ -1742,7 +2173,6 @@ pub fn open_popup(window: WindowId, ext_id: &str, anchor: Option<MenuAnchor>) ->
             height,
         });
     }
-    let url = format!("{prefix}ext-page/{ext_id}/{popup_path}");
     let bounds = Rect {
         x: 0,
         y: 0,
@@ -1927,13 +2357,21 @@ pub fn on_all_windows_closing() {
 
 // ── RPC (popup / background / content scripts -> browser process) ───────
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ReplySource {
+    Background,
+    Content(i32),
+}
+
 struct PendingReply {
-    token: u64,
+    token: String,
+    ext_id: String,
+    source: ReplySource,
+    at: Instant,
     callback: Arc<Mutex<dyn BrowserSideCallback>>,
 }
 
 static PENDING_REPLIES: Mutex<Vec<PendingReply>> = Mutex::new(Vec::new());
-static REPLY_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 fn respond(callback: &Arc<Mutex<dyn BrowserSideCallback>>, value: &serde_json::Value) {
     let text = serde_json::to_string(value).unwrap_or_else(|_| "null".to_string());
@@ -1943,12 +2381,111 @@ fn respond(callback: &Arc<Mutex<dyn BrowserSideCallback>>, value: &serde_json::V
     guard.success_str(&text);
 }
 
+/// Denies an `extRpc` request (unknown extension, unauthorized caller, or a
+/// missing permission). The shim treats a failure like a `null` result.
+fn respond_denied(callback: &Arc<Mutex<dyn BrowserSideCallback>>) {
+    let guard = callback
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.failure(-1, "denied");
+}
+
+/// Checks whether the caller is allowed to use `ext_id`'s RPC surface.
+///
+/// * Popup/background browsers may only act for their own extension, only
+///   from the main frame, and only while showing that extension's own page
+///   on the extension origin.
+/// * Content browsers need a per-document capability token created when the
+///   content script was injected (kept in a closure, never on `window`).
+fn content_cap_matches(browser_id: i32, frame_url: &str, ext_id: &str, cap: &str) -> bool {
+    if cap.is_empty() {
+        return false;
+    }
+    let Ok(guard) = CONTENT_CAPS.lock() else {
+        return false;
+    };
+    let Some(entry) = guard.iter().find(|entry| entry.browser_id == browser_id) else {
+        return false;
+    };
+    if entry.page_url != frame_url {
+        return false;
+    }
+    entry
+        .caps
+        .iter()
+        .any(|c| c.ext_id == ext_id && c.cap == cap)
+}
+
+fn authorize_rpc(
+    browser_id: i32,
+    frame: Option<&Frame>,
+    ext_id: &str,
+    cap: &str,
+) -> Option<bool> {
+    // Returns Some(is_popup) for extension surfaces, Some(false) for an
+    // authorized content script, None when rejected.
+    let main = frame.map(|f| f.is_main() != 0).unwrap_or(false);
+    if let Some((role_ext, is_popup)) = host::ext_browser_info(browser_id) {
+        let frame_url = frame
+            .map(|f| CefString::from(&f.url()).to_string())
+            .unwrap_or_default();
+        if main && role_ext == ext_id && is_ext_page_url_for(&frame_url, &role_ext) {
+            return Some(is_popup);
+        }
+        return None;
+    }
+    if !host::is_content_browser(browser_id) || !main {
+        return None;
+    }
+    let frame_url = frame.map(|f| CefString::from(&f.url()).to_string())?;
+    if content_cap_matches(browser_id, &frame_url, ext_id, cap) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn content_cap_for(browser_id: i32, ext_id: &str) -> Option<ContentCap> {
+    CONTENT_CAPS.lock().ok().and_then(|guard| {
+        guard
+            .iter()
+            .find(|entry| entry.browser_id == browser_id)
+            .and_then(|entry| entry.caps.iter().find(|cap| cap.ext_id == ext_id).cloned())
+    })
+}
+
+fn has_permission(ext_id: &str, permission: &str) -> bool {
+    with_registry(|items| {
+        items
+            .iter()
+            .find(|e| e.id == ext_id && e.enabled)
+            .map(|e| {
+                e.manifest
+                    .permissions
+                    .iter()
+                    .any(|p| p.eq_ignore_ascii_case(permission))
+            })
+            .unwrap_or(false)
+    })
+    .unwrap_or(false)
+}
+
+fn prune_pending_replies(pending: &mut Vec<PendingReply>) {
+    pending.retain(|entry| entry.at.elapsed().as_secs() < REPLY_TTL_SECS);
+}
+
 fn storage_path(ext_id: &str) -> PathBuf {
     storage_dir().join(format!("{ext_id}.json"))
 }
 
 fn load_storage(ext_id: &str) -> serde_json::Value {
-    let text = std::fs::read_to_string(storage_path(ext_id)).unwrap_or_default();
+    let path = storage_path(ext_id);
+    let text = match std::fs::metadata(&path) {
+        Ok(meta) if meta.len() <= MAX_STORAGE_BYTES as u64 => {
+            std::fs::read_to_string(&path).unwrap_or_default()
+        }
+        _ => String::new(),
+    };
     let mut value: serde_json::Value =
         serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({}));
     if !value.is_object() {
@@ -1963,16 +2500,20 @@ fn load_storage(ext_id: &str) -> serde_json::Value {
 }
 
 fn save_storage(ext_id: &str, value: &serde_json::Value) {
+    let Ok(json) = serde_json::to_vec(value) else {
+        return;
+    };
+    if json.len() > MAX_STORAGE_BYTES {
+        return;
+    }
     let path = storage_path(ext_id);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
     let tmp = path.with_extension("json.tmp");
-    if let Ok(json) = serde_json::to_vec(value) {
-        if std::fs::write(&tmp, &json).is_ok() {
-            if std::fs::rename(&tmp, &path).is_err() {
-                let _ = std::fs::remove_file(&tmp);
-            }
+    if std::fs::write(&tmp, &json).is_ok() {
+        if std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
         }
     }
 }
@@ -1995,10 +2536,11 @@ fn eval_in_browser(browser: &Browser, js: &str) {
 /// Handles one `extRpc` query (already parsed) on the UI thread.
 pub fn handle_rpc(
     browser: Browser,
-    _frame: Option<Frame>,
+    frame: Option<Frame>,
     value: serde_json::Value,
     callback: Arc<Mutex<dyn BrowserSideCallback>>,
 ) {
+    let browser_id = browser.identifier();
     let ext_id = value
         .get("ext")
         .and_then(|v| v.as_str())
@@ -2013,9 +2555,22 @@ pub fn handle_rpc(
         .get("params")
         .cloned()
         .unwrap_or_else(|| serde_json::json!({}));
+    let cap = value
+        .get("cap")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let known = with_registry(|items| items.iter().any(|e| e.id == ext_id && e.enabled)).unwrap_or(false);
     if !valid_ext_id(&ext_id) || !known {
-        respond(&callback, &serde_json::Value::Null);
+        respond_denied(&callback);
+        return;
+    }
+    if authorize_rpc(browser_id, frame.as_ref(), &ext_id, cap).is_none() {
+        host::host_log("extRpc rejected: unauthorized caller");
+        respond_denied(&callback);
+        return;
+    }
+    if method.starts_with("storage.") && !has_permission(&ext_id, "storage") {
+        respond_denied(&callback);
         return;
     }
     match method.as_str() {
@@ -2107,24 +2662,55 @@ pub fn handle_rpc(
                 respond(&callback, &serde_json::Value::Null);
                 return;
             };
-            let token = REPLY_TOKEN.fetch_add(1, Ordering::SeqCst);
+            let token = ui_server::random_hex(16);
             if let Ok(mut pending) = PENDING_REPLIES.lock() {
-                pending.push(PendingReply { token, callback });
+                prune_pending_replies(&mut pending);
+                pending.push(PendingReply {
+                    token: token.clone(),
+                    ext_id: ext_id.clone(),
+                    source: ReplySource::Background,
+                    at: Instant::now(),
+                    callback,
+                });
             }
             let message = params.get("message").cloned().unwrap_or(serde_json::Value::Null);
             let js = format!(
                 "window.__bamExtDispatchMessage && window.__bamExtDispatchMessage({ext}, {message}, {token});",
                 ext = serde_json::to_string(&ext_id).unwrap_or_default(),
                 message = json_for_js(&message),
-                token = token
+                token = serde_json::to_string(&token).unwrap_or_default()
             );
             eval_in_browser(&bg, &js);
         }
         "runtime.reply" | "runtime.replyContent" => {
-            let token = params.get("token").and_then(|v| v.as_u64()).unwrap_or(0);
+            let expected_source = if method == "runtime.reply" {
+                match host::ext_browser_info(browser_id) {
+                    Some((role_ext, false)) if role_ext == ext_id => ReplySource::Background,
+                    _ => {
+                        respond(&callback, &serde_json::Value::Null);
+                        return;
+                    }
+                }
+            } else {
+                if !host::is_content_browser(browser_id) {
+                    respond(&callback, &serde_json::Value::Null);
+                    return;
+                }
+                ReplySource::Content(browser_id)
+            };
+            let token = params
+                .get("token")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let reply_cb = PENDING_REPLIES.lock().ok().and_then(|mut list| {
+                prune_pending_replies(&mut list);
                 list.iter()
-                    .position(|p| p.token == token)
+                    .position(|p| {
+                        p.token == token
+                            && p.ext_id == ext_id
+                            && p.source == expected_source
+                    })
                     .map(|pos| list.remove(pos).callback)
             });
             if let Some(cb) = reply_cb {
@@ -2134,50 +2720,76 @@ pub fn handle_rpc(
             respond(&callback, &serde_json::Value::Null);
         }
         "tabs.query" => {
-            let window = host::window_of_browser(browser.identifier());
+            let window = host::window_of_browser(browser_id);
             let active_only = params
                 .get("query")
                 .and_then(|q| q.get("active"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
+            let can_see_urls = has_permission(&ext_id, "tabs");
             let mut tabs_json = Vec::new();
             if let Some(window) = window {
                 for (id, url, title, active) in tabs::extension_tabs_snapshot(window) {
                     if active_only && !active {
                         continue;
                     }
-                    tabs_json.push(serde_json::json!({
-                        "id": id,
-                        "url": url,
-                        "title": title,
-                        "active": active,
-                        "windowId": window
-                    }));
+                    if can_see_urls {
+                        tabs_json.push(serde_json::json!({
+                            "id": id,
+                            "url": url,
+                            "title": title,
+                            "active": active,
+                            "windowId": window
+                        }));
+                    } else {
+                        tabs_json.push(serde_json::json!({
+                            "id": id,
+                            "active": active,
+                            "windowId": window
+                        }));
+                    }
                 }
             }
             respond(&callback, &serde_json::Value::Array(tabs_json));
         }
         "tabs.sendMessage" => {
+            if !has_permission(&ext_id, "tabs") {
+                respond(&callback, &serde_json::Value::Null);
+                return;
+            }
             let tab_id = params.get("tabId").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
             let Some(content) = tabs::extension_content_browser(tab_id) else {
                 respond(&callback, &serde_json::Value::Null);
                 return;
             };
-            let token = REPLY_TOKEN.fetch_add(1, Ordering::SeqCst);
+            let target_browser_id = content.identifier();
+            let Some(target_cap) = content_cap_for(target_browser_id, &ext_id) else {
+                respond(&callback, &serde_json::Value::Null);
+                return;
+            };
+            let token = ui_server::random_hex(16);
             if let Ok(mut pending) = PENDING_REPLIES.lock() {
-                pending.push(PendingReply { token, callback });
+                prune_pending_replies(&mut pending);
+                pending.push(PendingReply {
+                    token: token.clone(),
+                    ext_id: ext_id.clone(),
+                    source: ReplySource::Content(target_browser_id),
+                    at: Instant::now(),
+                    callback,
+                });
             }
             let message = params.get("message").cloned().unwrap_or(serde_json::Value::Null);
             let js = format!(
-                "window.__bamExtContentMessage && window.__bamExtContentMessage({ext}, {message}, {token});",
-                ext = serde_json::to_string(&ext_id).unwrap_or_default(),
+                "(function(){{var f=window[{key}];if(typeof f==='function')f({secret},{message},{token});}})();",
+                key = serde_json::to_string(&target_cap.recv_key).unwrap_or_default(),
+                secret = serde_json::to_string(&target_cap.recv_secret).unwrap_or_default(),
                 message = json_for_js(&message),
-                token = token
+                token = serde_json::to_string(&token).unwrap_or_default()
             );
             eval_in_browser(&content, &js);
         }
         "tabs.create" => {
-            let window = host::window_of_browser(browser.identifier()).unwrap_or_else(tabs::active_window);
+            let window = host::window_of_browser(browser_id).unwrap_or_else(tabs::active_window);
             let url = params.get("url").and_then(|v| v.as_str()).map(str::to_string);
             let tab = tabs::extension_new_tab(window, url.as_deref());
             let response = match tab {
@@ -2349,7 +2961,13 @@ pub fn install_from_store(
             let url = format!(
                 "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=156.0.0.0&acceptformat=crx2,crx3&x=id%3D{ext_id}%26uc"
             );
-            let result = match super::http::get(&url, MAX_EXTENSION_BYTES) {
+            let allowed = |target: &str| {
+                target.starts_with("https://")
+                    && bam_core::url::host_of(target)
+                        .map(|host| !super::library::host_is_local_or_private(&host))
+                        .unwrap_or(false)
+            };
+            let result = match super::http::get_checked(&url, MAX_EXTENSION_BYTES, allowed) {
                 Ok(bytes) => prepare_from_crx(&bytes, Some(&ext_id), "store"),
                 Err(err) => Err(format!("download failed: {err}")),
             };
@@ -2532,6 +3150,23 @@ pub fn load_unpacked_folder(window: WindowId, folder: &Path) {
                 .to_ascii_lowercase();
             internal_id(&format!("unpacked:{canon}:{}", manifest.name))
         });
+    let existing_source = with_registry(|items| {
+        items
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| entry.source.clone())
+    })
+    .flatten();
+    if let Some(source) = existing_source {
+        if source != "unpacked" {
+            push_error_prompt(
+                window,
+                "An extension with this ID is already installed from the Web Store or a file. Remove it first."
+                    .to_string(),
+            );
+            return;
+        }
+    }
     let dest = extensions_dir().join(&id);
     if let Some(parent) = dest.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -2586,6 +3221,19 @@ pub fn install_from_file_dialog(window: WindowId) {
 }
 
 pub fn install_from_file(window: WindowId, path: &Path) {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.len() > MAX_EXTENSION_BYTES as u64 => {
+            host::host_log("extension file too large");
+            push_error_prompt(window, "The extension file is too large (limit 64 MB).".into());
+            return;
+        }
+        Ok(_) => {}
+        Err(err) => {
+            host::host_log(&format!("extension file stat failed: {err}"));
+            push_error_prompt(window, format!("Cannot read the file: {err}"));
+            return;
+        }
+    }
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(err) => {
@@ -2735,6 +3383,7 @@ pub fn remove(ext_id: &str) {
             let _ = std::fs::remove_dir_all(dir);
         }
         let _ = std::fs::remove_file(storage_path(ext_id));
+        forget_secret(ext_id);
         emit_extensions();
     }
 }
@@ -2848,5 +3497,191 @@ mod tests {
         assert_eq!(manifest.content_scripts.len(), 1);
         assert_eq!(manifest.background.unwrap().scripts, vec!["bg.js"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn content_caps_are_scoped_to_browser_page_and_extension() {
+        if let Ok(mut guard) = CONTENT_CAPS.lock() {
+            guard.push(ContentCaps {
+                browser_id: 4242,
+                page_url: "https://example.com/page".into(),
+                caps: vec![ContentCap {
+                    ext_id: "ext-a".into(),
+                    cap: "secret-cap".into(),
+                    recv_key: "__bamRecv_test".into(),
+                    recv_secret: "recv-secret".into(),
+                }],
+            });
+        }
+        assert!(content_cap_matches(
+            4242,
+            "https://example.com/page",
+            "ext-a",
+            "secret-cap"
+        ));
+        assert!(!content_cap_matches(
+            4242,
+            "https://example.com/page",
+            "ext-a",
+            ""
+        ));
+        assert!(!content_cap_matches(
+            4242,
+            "https://example.com/page",
+            "ext-b",
+            "secret-cap"
+        ));
+        assert!(!content_cap_matches(
+            4242,
+            "https://example.com/other",
+            "ext-a",
+            "secret-cap"
+        ));
+        assert!(!content_cap_matches(
+            9999,
+            "https://example.com/page",
+            "ext-a",
+            "secret-cap"
+        ));
+        forget_browser(4242);
+        assert!(!content_cap_matches(
+            4242,
+            "https://example.com/page",
+            "ext-a",
+            "secret-cap"
+        ));
+    }
+
+    fn push_varint(out: &mut Vec<u8>, mut value: usize) {
+        while value >= 128 {
+            out.push((value & 0x7f) as u8 | 0x80);
+            value >>= 7;
+        }
+        out.push(value as u8);
+    }
+
+    fn push_field(out: &mut Vec<u8>, field: usize, data: &[u8]) {
+        push_varint(out, (field << 3) | 2);
+        push_varint(out, data.len());
+        out.extend_from_slice(data);
+    }
+
+    fn test_truthy(result: Result<CrxContent, String>) -> bool {
+        result.is_ok()
+    }
+
+    #[test]
+    fn crx3_ecdsa_signature_is_verified() {
+        use ring::signature::{
+            EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING,
+        };
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
+            .expect("generate key");
+        let key_pair = EcdsaKeyPair::from_pkcs8(
+            &ECDSA_P256_SHA256_ASN1_SIGNING,
+            pkcs8.as_ref(),
+            &rng,
+        )
+        .expect("load key");
+        let point = key_pair.public_key().as_ref().to_vec();
+        // SubjectPublicKeyInfo for an uncompressed P-256 point.
+        let alg = [
+            0x30, 0x13, 0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01, 0x06, 0x08,
+            0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07,
+        ];
+        let mut inner = Vec::new();
+        inner.extend_from_slice(&alg);
+        inner.push(0x03);
+        inner.push((point.len() + 1) as u8);
+        inner.push(0);
+        inner.extend_from_slice(&point);
+        let mut spki = vec![0x30, inner.len() as u8];
+        spki.extend_from_slice(&inner);
+
+        let zip = b"PK\x03\x04fake-zip-payload".to_vec();
+        let hash = sha256(&spki);
+        let crx_id = &hash[..16];
+        let mut signed_header = Vec::new();
+        push_field(&mut signed_header, 1, crx_id);
+        let mut signed_message = Vec::new();
+        signed_message.extend_from_slice(b"CRX3 SignedData\0");
+        signed_message.extend_from_slice(&(signed_header.len() as u32).to_le_bytes());
+        signed_message.extend_from_slice(&signed_header);
+        signed_message.extend_from_slice(&zip);
+        let signature = key_pair.sign(&rng, &signed_message).unwrap();
+        let mut key_proof = Vec::new();
+        push_field(&mut key_proof, 1, &spki);
+        push_field(&mut key_proof, 2, signature.as_ref());
+        let mut header = Vec::new();
+        push_field(&mut header, 3, &key_proof);
+        // Real Chrome Web Store archives also carry `verified_contents`
+        // (field 4, gzip); it must be ignored rather than mistaken for the
+        // signed header (field 10000).
+        push_field(&mut header, 4, &[0x1f, 0x8b, 0x08, 0x00, 0xde, 0xad]);
+        push_field(&mut header, 10000, &signed_header);
+        let mut crx = Vec::new();
+        crx.extend_from_slice(b"Cr24");
+        crx.extend_from_slice(&3u32.to_le_bytes());
+        crx.extend_from_slice(&(header.len() as u32).to_le_bytes());
+        crx.extend_from_slice(&header);
+        crx.extend_from_slice(&zip);
+        let expected = extension_id_from_pubkey(&spki);
+        let parsed = parse_crx(&crx, Some(&expected));
+        assert!(test_truthy(parsed));
+        assert!(parse_crx(&crx, Some("wrongidextension")).is_err());
+
+        // A modified zip payload must invalidate the signature.
+        let mut tampered = crx.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0xff;
+        assert!(parse_crx(&tampered, Some(&expected)).is_err());
+
+        // Removing the signed header must be rejected.
+        let mut header_no_signed = Vec::new();
+        push_field(&mut header_no_signed, 3, &key_proof);
+        let mut crx_no_signed = Vec::new();
+        crx_no_signed.extend_from_slice(b"Cr24");
+        crx_no_signed.extend_from_slice(&3u32.to_le_bytes());
+        crx_no_signed.extend_from_slice(&(header_no_signed.len() as u32).to_le_bytes());
+        crx_no_signed.extend_from_slice(&header_no_signed);
+        crx_no_signed.extend_from_slice(&zip);
+        assert!(parse_crx(&crx_no_signed, None).is_err());
+    }
+
+    #[test]
+    fn rsa_spki_parser_extracts_modulus_and_exponent() {
+        // Minimal structurally valid 2048-bit RSA SPKI DER.
+        let mut rsa_key = Vec::new();
+        rsa_key.push(0x30);
+        rsa_key.push(0x82);
+        rsa_key.push(0x01);
+        rsa_key.push(0x0a);
+        rsa_key.extend_from_slice(&[0x02, 0x82, 0x01, 0x01, 0x00]);
+        rsa_key.extend_from_slice(&[0x80; 256]);
+        rsa_key.extend_from_slice(&[0x02, 0x03, 0x01, 0x00, 0x01]);
+        let alg = [
+            0x30, 0x0d, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01,
+            0x05, 0x00,
+        ];
+        let mut inner = Vec::new();
+        inner.extend_from_slice(&alg);
+        inner.push(0x03);
+        inner.push(0x82);
+        inner.push(((rsa_key.len() + 1) >> 8) as u8);
+        inner.push((rsa_key.len() + 1) as u8);
+        inner.push(0);
+        inner.extend_from_slice(&rsa_key);
+        let mut spki = vec![0x30, 0x82];
+        spki.push((inner.len() >> 8) as u8);
+        spki.push(inner.len() as u8);
+        spki.extend_from_slice(&inner);
+        match parse_spki_public_key(&spki, false) {
+            Some(CrxPublicKey::Rsa { n, e }) => {
+                assert_eq!(n.len(), 256);
+                assert_eq!(e, vec![0x01, 0x00, 0x01]);
+            }
+            _ => panic!("RSA SPKI was not parsed"),
+        }
     }
 }

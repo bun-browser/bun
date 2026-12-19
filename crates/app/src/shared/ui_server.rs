@@ -18,7 +18,6 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -29,20 +28,29 @@ pub struct UiServer {
     pub base_url: String,
 }
 
+/// Handle of the separate loopback server that hosts extension pages on a
+/// different loopback address (different origin *and* different site, so
+/// `process-per-site` puts extension pages in their own renderer process).
+pub struct ExtServer {
+    /// URL prefix of extension pages, e.g. `http://127.0.0.2:51235/s/<token>/`.
+    pub base_prefix: String,
+}
+
 /// Starts the UI server on a background thread.
 pub fn start(ui_dir: PathBuf) -> Result<UiServer, String> {
     let listener =
         TcpListener::bind(("127.0.0.1", 0)).map_err(|err| format!("bind failed: {err}"))?;
-    let port = listener
+    let address = listener
         .local_addr()
-        .map_err(|err| format!("local_addr failed: {err}"))?
-        .port();
+        .map_err(|err| format!("local_addr failed: {err}"))?;
+    let port = address.port();
     let token = random_token();
     let prefix = format!("/s/{token}/");
     let base_url = format!("http://127.0.0.1:{port}{prefix}index.html");
 
     let dir = Arc::new(ui_dir);
     let prefix = Arc::new(prefix);
+    let host_header = Arc::new(format!("127.0.0.1:{port}"));
     thread::Builder::new()
         .name("bam-ui-server".to_string())
         .spawn(move || {
@@ -52,12 +60,13 @@ pub fn start(ui_dir: PathBuf) -> Result<UiServer, String> {
                 };
                 let dir = Arc::clone(&dir);
                 let prefix = Arc::clone(&prefix);
+                let host_header = Arc::clone(&host_header);
                 // One short-lived thread per request: the UI loads only a
                 // handful of assets, and this keeps the accept loop simple.
                 let _ = thread::Builder::new()
                     .name("bam-ui-conn".to_string())
                     .spawn(move || {
-                        let _ = handle_connection(stream, &dir, &prefix);
+                        let _ = handle_connection(stream, &dir, &prefix, &host_header);
                     });
             }
         })
@@ -66,15 +75,59 @@ pub fn start(ui_dir: PathBuf) -> Result<UiServer, String> {
     Ok(UiServer { base_url })
 }
 
-fn handle_connection(
-    mut stream: TcpStream,
-    ui_dir: &PathBuf,
-    prefix: &str,
-) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+/// Starts the extension server on its own loopback address/port.
+///
+/// Uses `127.0.0.2` (a different site from the UI's `127.0.0.1`) so that
+/// extension pages do not share an origin or a `process-per-site` renderer
+/// with the browser UI. Falls back to `127.0.0.1` only if the whole 127/8
+/// loopback range is unavailable.
+pub fn start_extensions() -> Result<ExtServer, String> {
+    let (listener, bind_ip) = match TcpListener::bind(("127.0.0.2", 0)) {
+        Ok(listener) => (listener, "127.0.0.2"),
+        Err(_) => (
+            TcpListener::bind(("127.0.0.1", 0))
+                .map_err(|err| format!("bind failed: {err}"))?,
+            "127.0.0.1",
+        ),
+    };
+    let address = listener
+        .local_addr()
+        .map_err(|err| format!("local_addr failed: {err}"))?;
+    let port = address.port();
+    let token = random_token();
+    let prefix = format!("/s/{token}/");
+    let base_prefix = format!("http://{bind_ip}:{port}{prefix}");
 
-    // Read the request head (we never need a body for GET/HEAD).
+    let prefix = Arc::new(prefix);
+    let host_header = Arc::new(format!("{bind_ip}:{port}"));
+    thread::Builder::new()
+        .name("bam-ext-server".to_string())
+        .spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else {
+                    continue;
+                };
+                let prefix = Arc::clone(&prefix);
+                let host_header = Arc::clone(&host_header);
+                let _ = thread::Builder::new()
+                    .name("bam-ext-conn".to_string())
+                    .spawn(move || {
+                        let _ = handle_extension_connection(stream, &prefix, &host_header);
+                    });
+            }
+        })
+        .map_err(|err| format!("failed to spawn extension server thread: {err}"))?;
+
+    Ok(ExtServer { base_prefix })
+}
+
+struct RequestHead {
+    method: String,
+    raw_path: String,
+    host: String,
+}
+
+fn read_request_head(stream: &mut TcpStream) -> std::io::Result<RequestHead> {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     loop {
@@ -87,34 +140,100 @@ fn handle_connection(
             break;
         }
     }
-
-    let head = String::from_utf8_lossy(&buf);
-    let mut parts = head.lines().next().unwrap_or("").split_whitespace();
-    let method = parts.next().unwrap_or("");
-    let raw_path = parts.next().unwrap_or("");
-
-    if method != "GET" && method != "HEAD" {
-        return respond(&mut stream, 405, "Method Not Allowed", "text/plain", b"Method Not Allowed", method == "HEAD");
+    let head = String::from_utf8_lossy(&buf).to_string();
+    let mut lines = head.lines();
+    let mut parts = lines.next().unwrap_or("").split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let raw_path = parts.next().unwrap_or("").to_string();
+    let mut host = String::new();
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("host") {
+                host = value.trim().to_string();
+                break;
+            }
+        }
     }
+    Ok(RequestHead {
+        method,
+        raw_path,
+        host,
+    })
+}
 
-    // Extension pages and assets (shim, metadata, popups, background pages,
-    // content script files) are served from the profile's extensions folder.
-    let path_only = raw_path.split('?').next().unwrap_or(raw_path);
-    if let Some((body, mime)) = super::extensions::serve(path_only, prefix) {
-        return respond(&mut stream, 200, "OK", &mime, &body, method == "HEAD");
+fn host_matches(host: &str, expected: &str) -> bool {
+    host.eq_ignore_ascii_case(expected)
+}
+
+fn handle_connection(
+    mut stream: TcpStream,
+    ui_dir: &PathBuf,
+    prefix: &str,
+    host_header: &str,
+) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+
+    let request = read_request_head(&mut stream)?;
+    let method = request.method.as_str();
+    let raw_path = request.raw_path.as_str();
+    let head_only = method == "HEAD";
+
+    if !host_matches(&request.host, host_header) {
+        return respond(&mut stream, 400, "Bad Request", "text/plain", b"Bad Request", head_only);
+    }
+    if method != "GET" && method != "HEAD" {
+        return respond(&mut stream, 405, "Method Not Allowed", "text/plain", b"Method Not Allowed", head_only);
     }
 
     let Some(asset) = bam_core::assets::resolve_request_path(raw_path, prefix) else {
-        return respond(&mut stream, 404, "Not Found", "text/plain", b"Not found", method == "HEAD");
+        return respond(&mut stream, 404, "Not Found", "text/plain", b"Not found", head_only);
     };
 
     match std::fs::read(ui_dir.join(&asset)) {
         Ok(bytes) => {
             let mime = bam_core::assets::mime_for(&asset);
-            respond(&mut stream, 200, "OK", mime, &bytes, method == "HEAD")
+            respond_ui(&mut stream, 200, "OK", mime, &bytes, head_only)
         }
-        Err(_) => respond(&mut stream, 404, "Not Found", "text/plain", b"Not found", method == "HEAD"),
+        Err(_) => respond(&mut stream, 404, "Not Found", "text/plain", b"Not found", head_only),
     }
+}
+
+fn handle_extension_connection(
+    mut stream: TcpStream,
+    prefix: &str,
+    host_header: &str,
+) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+
+    let request = read_request_head(&mut stream)?;
+    let method = request.method.as_str();
+    let head_only = method == "HEAD";
+    if !host_matches(&request.host, host_header) {
+        return respond(&mut stream, 400, "Bad Request", "text/plain", b"Bad Request", head_only);
+    }
+    if method != "GET" && method != "HEAD" {
+        return respond(&mut stream, 405, "Method Not Allowed", "text/plain", b"Method Not Allowed", head_only);
+    }
+    if let Some((body, mime)) = super::extensions::serve(&request.raw_path, prefix) {
+        return respond(&mut stream, 200, "OK", &mime, &body, head_only);
+    }
+    respond(&mut stream, 404, "Not Found", "text/plain", b"Not found", head_only)
+}
+
+/// Defense-in-depth for the trusted UI document on the loopback origin.
+const UI_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+
+fn respond_ui(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    mime: &str,
+    body: &[u8],
+    head_only: bool,
+) -> std::io::Result<()> {
+    respond_inner(stream, status, reason, mime, body, head_only, Some(UI_CSP))
 }
 
 fn respond(
@@ -125,17 +244,33 @@ fn respond(
     body: &[u8],
     head_only: bool,
 ) -> std::io::Result<()> {
+    respond_inner(stream, status, reason, mime, body, head_only, None)
+}
+
+fn respond_inner(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    mime: &str,
+    body: &[u8],
+    head_only: bool,
+    csp: Option<&str>,
+) -> std::io::Result<()> {
     let content_type = if bam_core::assets::is_textual(mime) {
         format!("{mime}; charset=utf-8")
     } else {
         mime.to_string()
     };
+    let csp_header = csp
+        .map(|value| format!("Content-Security-Policy: {value}\r\n"))
+        .unwrap_or_default();
     let header = format!(
         "HTTP/1.1 {status} {reason}\r\n\
          Content-Type: {content_type}\r\n\
          Content-Length: {}\r\n\
          Cache-Control: no-cache\r\n\
          X-Content-Type-Options: nosniff\r\n\
+         {csp_header}\
          Connection: close\r\n\r\n",
         body.len()
     );
@@ -148,31 +283,43 @@ fn respond(
     Ok(())
 }
 
-/// 128 random-ish bits from the per-process `RandomState` keys plus a
-/// time/pid/counter mix. Good enough to keep other local processes from
-/// guessing the UI URL (it is not a cryptographic secret).
-fn random_token() -> String {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
-    let pid = std::process::id() as u64;
-    let seq = COUNTER.fetch_add(1, Ordering::SeqCst);
-
+/// 128-bit cryptographically random token for per-launch URL prefixes.
+pub(crate) fn random_token() -> String {
+    let mut bytes = [0u8; 16];
+    if getrandom::getrandom(&mut bytes).is_err() {
+        // Extremely unlikely; retain a non-zero fallback based on time/pid.
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pid = std::process::id() as u128;
+        let mix = nanos ^ (pid << 64) ^ (pid.rotate_left(37));
+        bytes.copy_from_slice(&mix.to_le_bytes());
+    }
     let mut out = String::with_capacity(32);
-    for round in 0u64..2 {
-        let state = RandomState::new();
-        let mut hasher = state.build_hasher();
-        hasher.write_u64(nanos ^ round.rotate_left(19));
-        hasher.write_u64(pid.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ seq);
-        hasher.write_u128(std::time::UNIX_EPOCH.elapsed().map(|d| d.as_nanos()).unwrap_or(0));
-        out.push_str(&format!("{:016x}", hasher.finish()));
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+/// Public helper for other modules that need a random hex capability token.
+pub(crate) fn random_hex(bytes_len: usize) -> String {
+    let mut bytes = vec![0u8; bytes_len];
+    if getrandom::getrandom(&mut bytes).is_err() {
+        // Fallback to the non-crypto mix generator.
+        let joined = random_token();
+        let mut out = String::new();
+        while out.len() < bytes_len * 2 {
+            out.push_str(&joined);
+        }
+        out.truncate(bytes_len * 2);
+        return out;
+    }
+    let mut out = String::with_capacity(bytes_len * 2);
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
     }
     out
 }
@@ -188,5 +335,16 @@ mod tests {
         assert_eq!(a.len(), 32);
         assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, b);
+        let c = random_hex(16);
+        assert_eq!(c.len(), 32);
+        assert!(c.bytes().all(|x| x.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn host_header_matching_is_case_insensitive() {
+        assert!(host_matches("127.0.0.1:51234", "127.0.0.1:51234"));
+        assert!(!host_matches("localhost:51234", "127.0.0.1:51234"));
+        assert!(!host_matches("evil.example", "127.0.0.1:51234"));
+        assert!(!host_matches("", "127.0.0.1:51234"));
     }
 }

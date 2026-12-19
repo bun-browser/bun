@@ -174,6 +174,8 @@ export type ShellEvent =
       adblockEnabled: boolean
       searchEngine: SearchEngine
       downloadsAsk: boolean
+      thirdPartyCookies: boolean
+      sendDnt: boolean
     }
   | { type: 'bookmarksChanged'; bookmarks: BookmarkInfo[] }
   | { type: 'historyChanged'; entries: HistoryEntryInfo[] }
@@ -213,6 +215,7 @@ export type UiCommand =
   | { type: 'stop' }
   | { type: 'toggleShield' }
   | { type: 'setShieldEnabled'; enabled: boolean }
+  | { type: 'setPrivacy'; thirdPartyCookies: boolean; sendDnt: boolean }
   | { type: 'updateUi'; ui: UiState }
   | { type: 'setSearchEngine'; engine: SearchEngine }
   | { type: 'setOverlay'; visible: boolean }

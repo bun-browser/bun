@@ -24,6 +24,24 @@ use super::{bridge, host, tabs, window};
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CEF_UNIX_EPOCH_OFFSET: i64 = bam_transfer::CEF_UNIX_EPOCH_OFFSET;
 const MAX_KEPT_BACKUPS: usize = 3;
+/// Refuse absurdly large user-selected `.bam` files before reading them into
+/// memory (the archive reader itself caps uncompressed data at 1 GiB).
+const MAX_TRANSFER_FILE_BYTES: u64 = 1024 * 1024 * 1024 + 32 * 1024 * 1024;
+const MAX_PENDING_COOKIES_BYTES: u64 = 64 * 1024 * 1024;
+
+fn read_limited_file(path: &Path, limit: u64, what: &str) -> Result<Vec<u8>, String> {
+    let meta = std::fs::metadata(path).map_err(|err| format!("{what}: {err}"))?;
+    if !meta.is_file() {
+        return Err(format!("{what}: not a regular file"));
+    }
+    if meta.len() > limit {
+        return Err(format!(
+            "{what}: file is too large ({} MB limit)",
+            limit / (1024 * 1024)
+        ));
+    }
+    std::fs::read(path).map_err(|err| format!("{what}: {err}"))
+}
 
 struct PendingExport {
     path: PathBuf,
@@ -370,9 +388,18 @@ fn pending_cookies_path() -> PathBuf {
 /// first and only then continue with `next`.
 pub fn process_pending_cookies_then(next: impl FnOnce() + Send + 'static) {
     let path = pending_cookies_path();
-    let Ok(bytes) = std::fs::read(&path) else {
+    if !path.exists() {
         next();
         return;
+    }
+    let bytes = match read_limited_file(&path, MAX_PENDING_COOKIES_BYTES, "pending cookies") {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            host::host_log(&format!("transfer: bad pending cookies file: {err}"));
+            let _ = std::fs::remove_file(&path);
+            next();
+            return;
+        }
     };
     match serde_json::from_slice::<Vec<StoredCookie>>(&bytes) {
         Ok(cookies) => {
@@ -535,10 +562,10 @@ pub fn pick_import_key() {
     ) else {
         return;
     };
-    let bytes = match std::fs::read(&path) {
+    let bytes = match read_limited_file(&path, MAX_TRANSFER_FILE_BYTES, "Could not read the file") {
         Ok(bytes) => bytes,
         Err(err) => {
-            emit_status(false, &format!("Could not read the file: {err}"), Some(&path), false);
+            emit_status(false, &err, Some(&path), false);
             return;
         }
     };
@@ -685,10 +712,10 @@ pub fn pick_import_snapshot() {
     ) else {
         return;
     };
-    let bytes = match std::fs::read(&path) {
+    let bytes = match read_limited_file(&path, MAX_TRANSFER_FILE_BYTES, "Could not read the file") {
         Ok(bytes) => bytes,
         Err(err) => {
-            emit_status(false, &format!("Could not read the file: {err}"), Some(&path), false);
+            emit_status(false, &err, Some(&path), false);
             return;
         }
     };
@@ -919,8 +946,7 @@ fn finish_import(job: PendingImport) {
         let backup_dir = backups_dir.join(backup_dir_name(bam_transfer::unix_now()));
         write_backup_dir(&backup_dir, &profile, &job.backup_cookies)?;
 
-        let mut settings = job.payload.settings.clone();
-        settings.ui = settings.ui.sanitized();
+        let settings = tabs::sanitize_imported_settings(job.payload.settings.clone());
         let settings_json =
             serde_json::to_vec_pretty(&settings).map_err(|e| format!("settings: {e}"))?;
         bam_transfer::write_file_atomic(&profile.settings_file(), &settings_json)?;
@@ -935,7 +961,11 @@ fn finish_import(job: PendingImport) {
             .cloned()
             .partition(|file| file.path.starts_with(&format!("{}/", bam_transfer::LIBRARY_DIR)));
         bam_transfer::apply_profile_data(&default_dir, &data_files)?;
-        if job.payload.manifest.contents.iter().any(|c| c == "library") {
+        // Do not trust the unauthenticated manifest flag here: apply library
+        // files only when the (authenticated, when encrypted) storage section
+        // actually contains them. A tampered manifest can no longer clear the
+        // user's bookmarks/history/downloads.
+        if !library_files.is_empty() {
             bam_transfer::apply_library_files(&profile.root, &library_files)?;
         }
         let cookies_json = serde_json::to_vec_pretty(&job.payload.cookies)

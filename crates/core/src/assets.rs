@@ -19,7 +19,15 @@ pub fn resolve_request_path(request_path: &str, prefix: &str) -> Option<String> 
     }
     let valid = decoded
         .split('/')
-        .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+        .all(|seg| {
+            !seg.is_empty()
+                && seg != "."
+                && seg != ".."
+                // Windows strips trailing dots/spaces from path components;
+                // reject them so `.. ` can never be normalised into `..`.
+                && !seg.ends_with('.')
+                && !seg.ends_with(' ')
+        })
         && !decoded.contains(['\\', ':', '\0']);
     if !valid {
         return None;
@@ -133,6 +141,9 @@ mod tests {
         assert_eq!(resolve_request_path("/s/secret-token/a//b.js", PREFIX), None);
         assert_eq!(resolve_request_path("/s/secret-token/C:/Windows/win.ini", PREFIX), None);
         assert_eq!(resolve_request_path("/s/secret-token/a\\b.js", PREFIX), None);
+        assert_eq!(resolve_request_path("/s/secret-token/..%20/x", PREFIX), None);
+        assert_eq!(resolve_request_path("/s/secret-token/.../x", PREFIX), None);
+        assert_eq!(resolve_request_path("/s/secret-token/a./x", PREFIX), None);
     }
 
     #[test]

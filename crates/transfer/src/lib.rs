@@ -353,6 +353,13 @@ fn parse_json<T: for<'de> Deserialize<'de>>(bytes: &[u8], what: &str) -> Res<T> 
     serde_json::from_slice(bytes).map_err(|e| format!("bad {what}: {e}"))
 }
 
+fn allowed_session_url(url: &str) -> bool {
+    let url = url.trim();
+    url == bam_core::url::NEWTAB_URL
+        || url.starts_with("http://")
+        || url.starts_with("https://")
+}
+
 fn validate_session(session: &Session) -> Res<()> {
     if session.version != Session::VERSION {
         return Err(format!(
@@ -360,6 +367,20 @@ fn validate_session(session: &Session) -> Res<()> {
             session.version,
             Session::VERSION
         ));
+    }
+    let total_tabs: usize = session.windows.iter().map(|w| w.tabs.len()).sum();
+    if total_tabs > 10_000 {
+        return Err("too many tabs in session".into());
+    }
+    for window in &session.windows {
+        for tab in &window.tabs {
+            let url = tab.url.trim();
+            if !url.is_empty() && !allowed_session_url(url) {
+                return Err(format!(
+                    "unsupported URL scheme in session tab: {url}"
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -1190,6 +1211,28 @@ mod tests {
         outer.push(("payload.bin".to_string(), blob));
         let tampered = build_zip(&outer, false).unwrap();
         assert!(read_snapshot(&tampered, Some("pw")).is_err());
+    }
+
+    #[test]
+    fn imported_sessions_may_only_contain_web_or_newtab_urls() {
+        assert!(validate_session(&sample_session()).is_ok());
+        let mut session = sample_session();
+        session.windows[0].tabs.push(SessionTab {
+            title: "new".into(),
+            url: bam_core::url::NEWTAB_URL.into(),
+        });
+        assert!(validate_session(&session).is_ok());
+        for bad in [
+            "file:///C:/Windows/win.ini",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "bam://evil",
+            "ftp://example.com/x",
+        ] {
+            let mut bad_session = sample_session();
+            bad_session.windows[0].tabs[0].url = bad.into();
+            assert!(validate_session(&bad_session).is_err(), "{bad}");
+        }
     }
 
     #[test]

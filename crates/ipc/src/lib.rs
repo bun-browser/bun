@@ -197,6 +197,14 @@ pub enum UiCommand {
     ToggleShield,
     /// Master switch for the shield (all sites).
     SetShieldEnabled { enabled: bool },
+    /// Privacy protections: block third-party cookies and send opt-out
+    /// headers (DNT + Sec-GPC). Both are persisted in `settings.json`.
+    SetPrivacy {
+        #[serde(rename = "thirdPartyCookies")]
+        third_party_cookies: bool,
+        #[serde(rename = "sendDnt")]
+        send_dnt: bool,
+    },
     /// Apply new layout preferences (clamped by the shell and persisted).
     UpdateUi { ui: UiState },
     /// Choose the omnibox search engine (persisted in `settings.json`).
@@ -424,6 +432,10 @@ pub enum ShellEvent {
         search_engine: SearchEngine,
         #[serde(rename = "downloadsAsk")]
         downloads_ask: bool,
+        #[serde(rename = "thirdPartyCookies")]
+        third_party_cookies: bool,
+        #[serde(rename = "sendDnt")]
+        send_dnt: bool,
     },
     /// The bookmark list changed (toggle / rename / delete / sync).
     BookmarksChanged { bookmarks: Vec<BookmarkInfo> },
@@ -513,17 +525,29 @@ mod tests {
         assert!(json.contains("\"pastelMode\":\"light\""), "{json}");
         assert_eq!(serde_json::from_str::<UiCommand>(&json).unwrap(), update);
 
+        assert_eq!(
+            serde_json::to_string(&UiCommand::SetPrivacy {
+                third_party_cookies: true,
+                send_dnt: false,
+            })
+            .unwrap(),
+            r#"{"type":"setPrivacy","thirdPartyCookies":true,"sendDnt":false}"#
+        );
         let ev = ShellEvent::UiChanged {
             ui: UiState::default(),
             adblock_enabled: true,
             search_engine: SearchEngine::DuckDuckGo,
             downloads_ask: true,
+            third_party_cookies: true,
+            send_dnt: false,
         };
         let json = serde_json::to_string(&ev).unwrap();
         assert!(json.starts_with(r#"{"type":"uiChanged""#), "{json}");
         assert!(json.contains("\"adblockEnabled\":true"), "{json}");
         assert!(json.contains("\"searchEngine\":\"duckDuckGo\""), "{json}");
         assert!(json.contains("\"downloadsAsk\":true"), "{json}");
+        assert!(json.contains("\"thirdPartyCookies\":true"), "{json}");
+        assert!(json.contains("\"sendDnt\":false"), "{json}");
         assert_eq!(serde_json::from_str::<ShellEvent>(&json).unwrap(), ev);
 
         let bookmarks = ShellEvent::BookmarksChanged {
@@ -754,6 +778,10 @@ mod tests {
             UiCommand::Stop,
             UiCommand::ToggleShield,
             UiCommand::SetShieldEnabled { enabled: false },
+            UiCommand::SetPrivacy {
+                third_party_cookies: false,
+                send_dnt: true,
+            },
             UiCommand::SetOverlay { visible: true },
             UiCommand::SetSearchEngine {
                 engine: SearchEngine::Perplexity,

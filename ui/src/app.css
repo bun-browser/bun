@@ -18,7 +18,11 @@
   --accent: #9db8ff;
   --accent-soft: color-mix(in srgb, var(--accent) 15%, transparent);
   --accent-hover: color-mix(in srgb, var(--accent) 80%, #ffffff);
+  /* Set at runtime by `lib/theme.ts`; these defaults match the stock accent. */
+  --accent-text: #9db8ff;
+  --accent-ink: #10121a;
   --danger: #ff8a8a;
+  --success: #7fe0a5;
 
   /* Finish tokens, overridden per data-surface below. */
   --window-border: rgba(255, 255, 255, 0.09);
@@ -122,7 +126,9 @@
   --border-strong: rgba(64, 44, 92, 0.24);
   --text: #2f2642;
   --text-soft: #574d6f;
-  --muted: #8c81a6;
+  --muted: #675c80;
+  --danger: #b32636;
+  --success: #1c7246;
   --window-border: rgba(64, 44, 92, 0.16);
   --panel-grad:
     radial-gradient(900px 420px at 50% 0%, color-mix(in srgb, var(--accent) 24%, transparent), transparent 70%),
@@ -162,8 +168,7 @@
 :root[data-surface='glass'] .shell.side-left,
 :root[data-surface='glass'] .shell.side-right,
 :root[data-surface='glass'] .settings-window,
-:root[data-surface='glass'] .menu,
-:root[data-surface='glass'] .sheet {
+:root[data-surface='glass'] .menu {
   backdrop-filter: var(--chrome-blur);
   -webkit-backdrop-filter: var(--chrome-blur);
 }
@@ -174,8 +179,7 @@
 :root[data-surface='ribbed'] .shell.top .toolbar,
 :root[data-surface='ribbed'] .settings-window,
 :root[data-surface='ribbed'] .set-card,
-:root[data-surface='ribbed'] .menu,
-:root[data-surface='ribbed'] .sheet {
+:root[data-surface='ribbed'] .menu {
   background-image: var(--grain), var(--ribs);
 }
 

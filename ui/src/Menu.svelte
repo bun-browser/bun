@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { send, type MenuAction } from './lib/bridge'
+  import { applyThemeFromParams } from './lib/theme'
 
   type MenuEntry = { action: MenuAction; label: string; shortcut?: string; icon: string }
 
@@ -63,16 +64,7 @@
   onMount(() => {
     // The popup is a separate document: the shell passes the active theme in
     // the URL (?accent=%23rrggbb&style=...&pastel=...).
-    const params = new URLSearchParams(location.search)
-    const root = document.documentElement
-    root.dataset.surface = params.get('style') || 'matte'
-    root.dataset.pastel = params.get('pastel') || 'light'
-    const accent = params.get('accent') || '#9db8ff'
-    const mixed =
-      root.dataset.surface === 'pastel' && root.dataset.pastel === 'light'
-        ? `color-mix(in srgb, ${accent} 72%, #1d1830)`
-        : accent
-    root.style.setProperty('--accent', mixed)
+    applyThemeFromParams(document.documentElement)
     window.addEventListener('keydown', onKeydown)
 
     const report = () => {
@@ -217,7 +209,7 @@
 
   .menu-item:hover .menu-icon,
   .menu-item:focus-visible .menu-icon {
-    color: var(--accent);
+    color: var(--accent-text);
   }
 
   .menu-label {

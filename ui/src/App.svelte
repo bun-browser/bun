@@ -23,6 +23,7 @@
     type UiState,
     type WindowAction,
   } from './lib/bridge'
+  import { applyTheme } from './lib/theme'
 
   // In-UI overlay pages: the Settings dialog and the internal library pages
   // (History / Downloads / Extensions). Only one is open at a time.
@@ -35,6 +36,8 @@
   let omniboxEl: HTMLInputElement | undefined = $state()
   let ui = $state<UiState>({ ...DEFAULT_UI })
   let adblockEnabled = $state(true)
+  let thirdPartyCookies = $state(true)
+  let sendDnt = $state(true)
   let searchEngine = $state<SearchEngine>(DEFAULT_SEARCH_ENGINE)
   let panel = $state<Panel>('none')
   let fullscreen = $state(false)
@@ -195,6 +198,8 @@
     | 'tabHeight'
     | 'sidebarShieldWidget'
     | 'adblockEnabled'
+    | 'thirdPartyCookies'
+    | 'sendDnt'
     | 'showNewTabButton'
     | 'newTabButtonBottom'
     | 'alwaysShowTabClose'
@@ -370,21 +375,19 @@
     {
       cat: 'privacy',
       group: 'Protections',
-      kind: 'status',
-      label: 'Third-party cookies',
+      kind: 'toggle',
+      id: 'thirdPartyCookies',
+      label: 'Block third-party cookies',
       hint: 'Cookies from another site are neither sent nor saved',
-      status: 'Blocked',
-      tone: 'ok',
       keywords: 'cookies tracking',
     },
     {
       cat: 'privacy',
       group: 'Protections',
-      kind: 'status',
-      label: 'Tracking signals',
+      kind: 'toggle',
+      id: 'sendDnt',
+      label: 'Send tracking opt-out signals',
       hint: 'Every request carries DNT: 1 and Sec-GPC: 1',
-      status: 'DNT + GPC',
-      tone: 'ok',
       keywords: 'do not track gpc',
     },
     {
@@ -578,18 +581,10 @@
     void send({ type: 'setSearchEngine', engine })
   }
 
-  // Applies the chosen theme to the document: finish, pastel base and accent.
+  // Applies the chosen theme to the document: finish, pastel base and accent
+  // tokens (fill, ink on fill, contrast-corrected accent text/icon colour).
   $effect(() => {
-    const root = document.documentElement
-    root.dataset.surface = ui.surfaceStyle
-    root.dataset.pastel = ui.pastelMode
-    // On the light pastel base the accent is slightly deepened so text/icons
-    // drawn with it keep enough contrast; fills still read as the same hue.
-    const accent =
-      ui.surfaceStyle === 'pastel' && ui.pastelMode === 'light'
-        ? `color-mix(in srgb, ${ui.accentColor} 72%, #1d1830)`
-        : ui.accentColor
-    root.style.setProperty('--accent', accent)
+    applyTheme(document.documentElement, ui.accentColor, ui.surfaceStyle, ui.pastelMode)
   })
 
   let settingsTab = $state<SettingsTab>('general')
@@ -989,6 +984,8 @@
           ? { ...event.ui, sidebarWidth: ui.sidebarWidth }
           : event.ui
       adblockEnabled = event.adblockEnabled
+      thirdPartyCookies = event.thirdPartyCookies
+      sendDnt = event.sendDnt
       searchEngine = event.searchEngine
       downloadsAsk = event.downloadsAsk
       return
@@ -1256,6 +1253,12 @@
     void send({ type: 'setShieldEnabled', enabled })
   }
 
+  function setPrivacy(cookies: boolean, dnt: boolean) {
+    thirdPartyCookies = cookies
+    sendDnt = dnt
+    void send({ type: 'setPrivacy', thirdPartyCookies: cookies, sendDnt: dnt })
+  }
+
   function updateUi(patch: Partial<UiState>) {
     ui = { ...ui, ...patch }
     void send({ type: 'updateUi', ui })
@@ -1313,6 +1316,8 @@
 
   function toggleOn(id: SettingId | undefined): boolean {
     if (id === 'adblockEnabled') return adblockEnabled
+    if (id === 'thirdPartyCookies') return thirdPartyCookies
+    if (id === 'sendDnt') return sendDnt
     if (id === 'sidebarShieldWidget') return ui.sidebarShieldWidget
     if (id === 'showNewTabButton') return ui.showNewTabButton
     if (id === 'newTabButtonBottom') return ui.newTabButtonBottom
@@ -1322,6 +1327,8 @@
 
   function toggleSetting(id: SettingId | undefined) {
     if (id === 'adblockEnabled') setShieldEnabled(!adblockEnabled)
+    else if (id === 'thirdPartyCookies') setPrivacy(!thirdPartyCookies, sendDnt)
+    else if (id === 'sendDnt') setPrivacy(thirdPartyCookies, !sendDnt)
     else if (id === 'sidebarShieldWidget') updateUi({ sidebarShieldWidget: !ui.sidebarShieldWidget })
     else if (id === 'showNewTabButton') updateUi({ showNewTabButton: !ui.showNewTabButton })
     else if (id === 'newTabButtonBottom') updateUi({ newTabButtonBottom: !ui.newTabButtonBottom })
@@ -2208,7 +2215,7 @@
                               <span class="set-row-hint">No custom lists. Add the URL of a filter list (.txt) to load extra rules.</span>
                             {:else}
                               <div class="shield-lists" role="group" aria-label="Custom filter lists">
-                                {#each shieldConfig.customLists as list (list.url)}
+                                {#each shieldConfig.customLists as list, index (`${list.url}:${index}`)}
                                   <div class="shield-list-row">
                                     <div class="set-row-text">
                                       <span class="shield-list-title shield-list-url" title={list.url}>{list.url}</span>
@@ -2331,7 +2338,7 @@
                 {:else}
                   {#each groupedHistory as group (group.day)}
                     <div class="lib-group">{group.label}</div>
-                    {#each group.items as entry (`${entry.visitedAt}:${entry.url}`)}
+                    {#each group.items as entry, index (`${entry.visitedAt}:${entry.url}:${index}`)}
                       <div class="lib-row compact">
                         <span class="lib-time">{clockOf(entry.visitedAt)}</span>
                         <button class="lib-main" title={entry.url} onclick={() => openUrl(entry.url)}>
@@ -2540,10 +2547,10 @@
             <div class="install-perms">
               <span class="install-perms-title">Permissions</span>
               <div class="install-chips">
-                {#each installPrompt.permissions as perm (perm)}
+                {#each installPrompt.permissions as perm, index (`${perm}:${index}`)}
                   <span class="install-chip">{perm}</span>
                 {/each}
-                {#each installPrompt.hosts as host (host)}
+                {#each installPrompt.hosts as host, index (`${host}:${index}`)}
                   <span class="install-chip host">{host}</span>
                 {/each}
               </div>
@@ -3041,7 +3048,7 @@
 
   .tab.active .tab-glyph {
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--accent-text);
   }
 
   .tab-glyph.spinning {
@@ -3145,7 +3152,7 @@
     height: 28px;
     border-radius: 9px;
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--accent-text);
   }
 
   .shield-text {
@@ -3257,7 +3264,7 @@
   }
 
   .tool-btn.on {
-    color: var(--accent);
+    color: var(--accent-text);
   }
 
   .tool-btn.off {
@@ -3266,7 +3273,7 @@
 
   .tool-btn.active {
     background: var(--surface-active);
-    color: var(--accent);
+    color: var(--accent-text);
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent);
   }
 
@@ -3281,7 +3288,7 @@
     padding: 0 3px;
     border-radius: 7px;
     background: var(--accent);
-    color: #0f1220;
+    color: var(--accent-ink, #0f1220);
     font-size: 9px;
     font-weight: 700;
     line-height: 1;
@@ -3548,7 +3555,7 @@
     height: 36px;
     border-radius: 11px;
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--accent-text);
   }
 
   .shield-widget.off .widget-icon {
@@ -3569,7 +3576,7 @@
 
   .pill.ok {
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--accent-text);
   }
 
   .widget-actions {
@@ -3824,14 +3831,14 @@
   .btn.primary {
     background: var(--accent);
     border-color: var(--accent);
-    color: #10121a;
+    color: var(--accent-ink, #10121a);
     font-weight: 600;
   }
 
   .btn.primary:hover:not(:disabled) {
-    background: #afc6ff;
-    border-color: #afc6ff;
-    color: #10121a;
+    background: color-mix(in srgb, var(--accent) 86%, #ffffff);
+    border-color: color-mix(in srgb, var(--accent) 86%, #ffffff);
+    color: var(--accent-ink, #10121a);
   }
 
   .btn.danger {
@@ -4141,7 +4148,7 @@
 
   .engine-card.active .engine-badge {
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--accent-text);
   }
 
   .engine-text {
@@ -4436,7 +4443,7 @@
   }
 
   .set-nav-item.active svg {
-    color: var(--accent);
+    color: var(--accent-text);
   }
 
   .set-nav-sep {
@@ -4558,7 +4565,7 @@
 
   .set-status.ok {
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--accent-text);
   }
 
   .set-empty {
@@ -4752,7 +4759,7 @@
     height: 32px;
     border-radius: 9px;
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--accent-text);
     font-size: 13px;
     font-weight: 700;
   }
@@ -4787,7 +4794,7 @@
   }
 
   .lib-main:hover .lib-title {
-    color: var(--accent);
+    color: var(--accent-text);
   }
 
   .lib-url {
@@ -4832,7 +4839,7 @@
 
   .lib-btn.primary {
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--accent-text);
   }
 
   .lib-btn.danger:hover {
@@ -5111,7 +5118,7 @@
     height: 16px;
     border-radius: 5px;
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--accent-text);
     font-size: 9px;
     font-weight: 700;
   }
@@ -5371,6 +5378,7 @@
     text-overflow: ellipsis;
     display: -webkit-box;
     -webkit-line-clamp: 2;
+    line-clamp: 2;
     -webkit-box-orient: vertical;
   }
 
@@ -5540,12 +5548,12 @@
   .bookmarks-corner-btn.active {
     background: var(--accent-soft);
     border-color: color-mix(in srgb, var(--accent) 35%, transparent);
-    color: var(--accent);
+    color: var(--accent-text);
   }
 
   .bookmarks-top-btn.active {
     background: var(--surface-active);
-    color: var(--accent);
+    color: var(--accent-text);
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent);
   }
 </style>

@@ -120,8 +120,10 @@
       тумблеры 6 встроенных списков (`disabled_lists`), textarea «My filters»
       (`custom_filters`, uBlock-совместимые правила: сетевые, `$redirect`,
       `$removeparam`, косметика, процедурные, скриплеты), **Custom filter
-      lists** (URL списка `.txt`, скачивание через WinHTTP с лимитом 8 МБ,
-      кэш в `profile/lists-cache/<fnv>.txt`, тумблер/удаление/Refresh lists),
+      lists** (URL списка `.txt`: только `https://` или loopback, приватные
+      хосты и HTTPS→HTTP редиректы блокируются; скачивание через WinHTTP с
+      лимитом 8 МБ, кэш в `profile/lists-cache/<fnv>.txt`,
+      тумблер/удаление/Refresh lists),
       **Block element…** (элемент-пикер/zapper: Ctrl+Shift+E или кнопка; правило
       `<host>##<селектор>` с одноразовым токеном добавляется в My filters и
       применяется сразу);
@@ -141,11 +143,13 @@
     в этот момент ещё указывает на предыдущий документ — иначе first-party
     cookies нового сайта блокировались бы при каждом переходе), для
     подресурсов и подфреймов — URL верхнего документа. Свои cookies работают,
-    чужие не отправляются и не сохраняются. Выключатель —
-    `block_third_party_cookies` в `settings.json`;
+    чужие не отправляются и не сохраняются. Выключатель — тумблер **Block
+    third-party cookies** в Settings → Privacy & Security
+    (`block_third_party_cookies` в `settings.json`); переключение сохраняет
+    настройку и перезагружает активные страницы;
   - **DNT / Sec-GPC:** каждый запрос контент-браузера получает `DNT: 1` и
-    `Sec-GPC: 1` (`on_before_resource_load`, тумблер `send_dnt` в
-    `settings.json`);
+    `Sec-GPC: 1` (`on_before_resource_load`, тумблер **Send tracking opt-out
+    signals** в Privacy & Security / `send_dnt` в `settings.json`);
   - **WebRTC IP leak protection:** `--webrtc-ip-handling-policy=disable_non_proxied_udp`
     добавляется в browser-процесс и в каждый дочерний процесс
     (`on_before_child_process_launch`). В Chromium 156 старое имя
@@ -158,8 +162,9 @@
     геолокация, уведомления и остальные промпты (`on_show_permission_prompt`
     → `DENY`); отказы пишутся в `host.log`;
   - **`--ephemeral` (алиас `--private`):** временный профиль
-    `%TEMP%\bam-ephemeral-<pid>`, постоянный профиль не читается и не пишется;
-    после shutdown временный каталог удаляется;
+    `%TEMP%\bam-ephemeral-<pid>-<random>`, постоянный профиль не читается и не
+    пишется; после shutdown временный каталог удаляется, а при старте
+    подчищаются `bam-ephemeral-*` старше недели (от упавших запусков);
   - **DNS-over-HTTPS:** в CEF 156 нет ни свитчей, ни API для DoH
     (chrome-свитчи `dns-over-https-*` отсутствуют в `libcef.dll`, DoH
     настраивается prefs chrome-слоя) — поэтому DoH не заявляется, см.
@@ -249,7 +254,14 @@
   - защита при чтении чужих файлов: проверка `format`/`formatVersion`, запрет
     абсолютных путей, `..`, дисков и управляющих символов в именах, лимит
     записей (20 000) и распаковки (1 ГиБ), проверка параметров KDF, whitelist
-    каталогов профиля; ошибки не применяют частично;
+    каталогов профиля; ошибки не применяют частично; размер `.bam` и
+    `pending-cookies.json` ограничивается до чтения; при импорте сессии/вкладок
+    допускаются только URL схем `http`/`https` и new-tab; scriptlet-правила
+    (`##+js(`, `#%#`) из импортируемых `custom_filters` вырезаются; файлы
+    `Bam Library` применяются только если они реально присутствуют в
+    (аутентифицированной при шифровании) секции `storage`, а не по флагу
+    манифеста; WinHTTP-загрузки (иконки, списки, CRX) не допускают
+    HTTPS→HTTP-редиректов;
   - `--ephemeral`: полные снимки отключены (лёгкий ключ работает); для
     тестов/автоматизации диалогов есть dev-хук `BAM_DIALOG_PATH=<файл>` —
     Save/Open-диалоги сразу возвращают этот путь.
@@ -258,9 +270,16 @@
   совместимый слой для простых расширений (блокировщики по-прежнему делает
   встроенный Shield, CRX uBlock Origin не ставится):
   - **форматы:** unpacked-папка (`Load unpacked…`), `.zip`, `.crx` (CRX2 и
-    CRX3: заголовок, protobuf-парсер, id расширения проверяется по SHA-256
-    встроенного публичного ключа, безопасная распаковка zip с лимитами
-    64 МБ/100 МБ/5000 файлов);
+    CRX3: заголовок, protobuf-парсер, **криптографическая проверка подписи**
+    через `ring` — RSA PKCS#1 SHA-256 и ECDSA P-256 ASN.1 DER; в CRX3
+    проверяется `signed_header_data` и подпись `"CRX3 SignedData\0" + len +
+    signed_header_data + zip`, в CRX2 — подпись над zip; id расширения =
+    первые 16 байт SHA-256 встроенного публичного ключа, для CRX — с
+    проверкой совпадения с запрошенным id; подменённый/неподписанный CRX
+    отклоняется; безопасная распаковка zip с лимитами 64 МБ/100 МБ/5000
+    файлов и ограничением фактически записанных байт; `Install from file`
+    проверяет размер файла до чтения; `Load unpacked` не перезаписывает
+    расширение с тем же id, установленное из store/файла;
   - **Chrome Web Store:** на `https://chromewebstore.google.com/*` в main-frame
     инжектится helper-скрипт с кнопкой **Install in Bam**: id берётся из URL,
     CRX скачивается с официального update-сервиса Google
@@ -268,28 +287,52 @@
     показывается модалка подтверждения (иконка, версия, описание, разрешения
     и хосты) → `ConfirmExtensionInstall`; расширение кладётся в
     `profile/extensions/<id>/`, состояние — `extensions.json`, storage —
-    `ext-storage/<id>.json`;
+    `ext-storage/<id>.json`; запрос `storeInstall` принимается только от
+    main-frame на `https://chromewebstore.google.com/`;
   - **манифест (MV2/MV3-подмножество):** `content_scripts` (`matches`/
     `exclude_matches`, `js`, `css`; порт в host-паттерне игнорируется),
     `action`/`browser_action` (`default_popup`, `default_icon`, `default_title`),
     `background` (`scripts`/`service_worker`/`page`), `icons`, `permissions`,
     `host_permissions`, локализация `__MSG_*__` через `_locales`;
-  - **content scripts:** инжектятся в main frame на `on_load_end` с шимом
-    `chrome.*` (per-extension изоляция шима и диспетчеров сообщений):
-    `runtime` (sendMessage/onMessage/getManifest/getURL/id), `storage`
-    (local/sync/session get/set/remove/clear + onChanged), `tabs`
-    (query/sendMessage/create), `action`/`browserAction` (setBadgeText и др.),
-    `i18n`, `extension`, `alarms`/`notifications`/`contextMenus` (заглушки);
+  - **изоляция origin:** UI-бандл и страницы расширений отдаются **разными**
+    loopback-серверами: UI — `127.0.0.1:<port>/s/<token>/`, расширения —
+    отдельный сервер на `127.0.0.2:<port>/s/<server-token>/x/<extSecret>/...`
+    (fallback `127.0.0.1` только если 127/8 недоступен), у каждого расширения
+    свой случайный секрет в пути; UI-сервер больше не обслуживает `ext-*`;
+    разные origin/site → отдельный renderer-процесс; оба сервера проверяют
+    заголовок `Host`, отдают CSP (UI) и не принимают методы кроме GET/HEAD;
+    токены генерируются через `getrandom`;
+  - **content scripts:** инжектятся в main frame на `on_load_end`; код
+    расширения оборачивается в IIFE с локальными `chrome`/`browser`, поэтому
+    на странице не появляются `window.chrome`, `window.browser` и
+    `window.__bamExtDispatchMessage`; `runtime` (sendMessage/onMessage/
+    getManifest/getURL/id), `storage` (local/sync/session get/set/remove/clear
+    + onChanged; требуется разрешение `storage`, квота 5 МиБ на расширение),
+    `tabs` (query/sendMessage/create; `tabs.query` без разрешения `tabs` не
+    отдаёт URL/title, `tabs.sendMessage` требует `tabs`), `action`/
+    `browserAction` (setBadgeText и др.), `i18n`, `extension`,
+    `alarms`/`notifications`/`contextMenus` (заглушки); приём сообщений из
+    background идёт через скрытый read-only приёмник со случайным именем и
+    секретом (per-document capability, привязанный к browser id + URL
+    страницы; закрывается при уходе со страницы/закрытии браузера);
+  - **авторизация RPC:** для content-скриптов — capability из
+    `CONTENT_CAPS` (ext id + cap + URL документа + browser id); для
+    popup/background — проверка роли, ext id, main-frame и URL собственной
+    страницы расширения; `ExtRpc` от страницы/чужого расширения/с неверным
+    cap отклоняется (`denied`, запись в `host.log`); ответы на
+    `tabs.sendMessage` используют случайные reply-токены с TTL 45 с и
+    проверкой отправителя; навигация extension-браузеров на внешние URL
+    блокируется в `on_before_browse`;
   - **popup:** отдельное frameless WS_POPUP-окно `BamExtPopupWindow`
-    (роль `ExtPopup`), страница `ext-page/<id>/<popup>` отдаётся loopback-
-    сервером с инжектом `ext-shim.js`; popup сам подгоняет размер под контент
-    (`popup.resize`), закрывается при потере активации/смене вкладки/навигации/
-    открытии меню или overlay;
+    (роль `ExtPopup`), страница `ext-page/<id>/<popup>` отдаётся
+    extension-сервером под секретным префиксом с инжектом `ext-shim.js`;
+    popup сам подгоняет размер под контент (`popup.resize`), закрывается при
+    потере активации/смене вкладки/навигации/открытии меню или overlay;
   - **фон:** скрытый дочерний CEF-браузер (`Role::ExtBackground`) с
     `ext-bg/<id>.html` (шим + background scripts/service worker как page
-    script); один background на расширение, переезжает в другое окно при
-    закрытии окна-родителя; `chrome.runtime.sendMessage` из popup/content
-    ходит в background и возвращает ответ (callback/Promise),
+    script) на extension-origin; один background на расширение, переезжает в
+    другое окно при закрытии окна-родителя; `chrome.runtime.sendMessage` из
+    popup/content ходит в background и возвращает ответ (callback/Promise),
     `chrome.tabs.sendMessage` — обратно в content;
   - **UI:** иконки включённых расширений в тулбаре (иконка или буква, бейдж из
     `action.setBadgeText`; клик открывает popup у иконки, без popup — страницу
@@ -306,26 +349,30 @@
     только доверенным UI-браузерам, `extRpc`/`storeInstall` — только
     контент-браузерам и поверхностям расширений (`ExtRpcHandler`);
   - **ограничения:** нет isolated worlds (content scripts и шим работают в
-    main world страницы, как и косметика Shield), нет полноценного Chrome API
-    (webRequest, declarativeNetRequest, identity, offscreen, nativeMessaging и
-    т.п. отсутствуют или заглушены), background — страница, а не ServiceWorker
+    main world страницы, как и косметика Shield; страница теоретически может
+    перехватить `cefQuery`/встроенные функции до инъекции шима — остаточный
+    риск main-world подхода), нет полноценного Chrome API (webRequest,
+    declarativeNetRequest, identity, offscreen, nativeMessaging и т.п.
+    отсутствуют или заглушены), background — страница, а не ServiceWorker
     (MV3 service worker запускается как обычный скрипт), content scripts не
-    инжектятся в подфреймы, `on_load_end` вместо `document_start`;
-    криптографическая подпись CRX не проверяется (проверяется только
-    соответствие id публичному ключу — store-загрузка идёт по HTTPS с
-    официального сервиса Google); в `--ephemeral` расширения отключены,
-    Transfer их не переносит.
+    инжектятся в подфреймы, `on_load_end` вместо `document_start`; в
+    `--ephemeral` расширения отключены, Transfer их не переносит.
 - **Темы и акцентный цвет — готово:** Settings → Appearance → «Color & finish»:
   выбор акцентного цвета (8 свотчей + `<input type=color>` + hex-поле; значение
   нормализуется в `#rrggbb` и хранится в `ui.accentColor`) и 4 стиля поверхности
   `ui.surfaceStyle`: **Matte** (по умолчанию), **Glass** (полупрозрачные панели с
   blur), **Pastel** (светлая/тёмная база, `ui.pastelMode` = `light`/`dark`;
-  на светлой пастели акцент слегка затемняется для контраста), **Ribbed**
-  (ребристая текстура). Токены темы — в `ui/src/app.css` (`--panel-grad`,
-  `--sidebar-grad`, `--backdrop-grad`, `--chrome-blur`, `--ribs`, `--grain`,
-  `--accent` и производные через `color-mix`); popup-страницы (`menu.html`,
-  `findbar.html`) — отдельные документы и получают тему через query-параметры
-  URL. Кнопка «Reset to defaults» возвращает тему и раскладку.
+  на светлой пастели акцент затемняется, приглушённый текст и danger/success
+  имеют контраст ≥ 4.5:1), **Ribbed** (ребристая текстура). Токены темы — в
+  `ui/src/app.css` (`--panel-grad`, `--sidebar-grad`, `--backdrop-grad`,
+  `--chrome-blur`, `--ribs`, `--grain`, `--accent` и производные через
+  `color-mix`); общий `ui/src/lib/theme.ts` вычисляет `--accent`,
+  `--accent-text` (контрастный акцент для текста/иконок на выбранной
+  поверхности) и `--accent-ink` (цвет текста на заливке акцентом), поэтому
+  светлые/тёмные акценты остаются читаемыми в любой теме. Popup-страницы
+  (`menu.html`, `findbar.html`, `bookmarks.html`) — отдельные документы и
+  получают тему через query-параметры URL. Кнопка «Reset to defaults»
+  возвращает тему и раскладку.
 - **Поисковики — готово:** Settings → **Search** (отдельный раздел): карточки
   Google (по умолчанию), DuckDuckGo, Startpage, Swisscows, Perplexity,
   Yahoo! JAPAN. Выбор сохраняется в `settings.json` (`search_engine`), shell
@@ -561,8 +608,9 @@ cargo test -p bam --lib            # adblock (Shield) + extensions
 ```
 
 `bam-core`: профили, нормализация URL (поиск/URL/localhost/IP, опасные схемы),
-извлечение хоста и ключ сайта (`example.co.uk` и т.п.), разбор путей UI, сессия
-сессия v2 (несколько окон, миграция v1, битый/чужой файл, атомарная замена),
+извлечение хоста и ключ сайта (`example.co.uk` и т.п.), разбор путей UI
+(включая отказ от `..`/`...`/хвостовых пробелов и точек), сессия
+v2 (несколько окон, миграция v1, битый/чужой файл, атомарная замена),
 настройки профиля (дефолты и приватность, частичный/битый файл, тумблер
 сайтов, поисковики, `UiState` и его клампы 180–480 / 36–64 / 28–48,
 `sidebarSide` top/left/right, темы/акцент, camelCase),
@@ -575,21 +623,30 @@ cargo test -p bam --lib            # adblock (Shield) + extensions
 `setShieldEnabled`, `updateUi`, `setOverlay`, `setSearchEngine`, `toggleMenu`,
 `closeMenu`, `menuAction`, `resizeMenu`, `toggleBookmarksPanel`,
 `closeBookmarksPanel`, `resizeBookmarksPanel`, `requestBookmarks`,
-`pickExportKey`, `applyKey`,
+`pickExportKey`, `applyKey`, `setPrivacy`,
 `pickExportSnapshot`, `decryptSnapshot`, `find`/`closeFind`, `newWindow`,
 `splitTab`/`unsplitTab`/`setSplitRatio`/`unsplit`/`moveTab`, библиотечные
-команды), события `tabsChanged` (со `split`), `uiChanged`,
+команды), события `tabsChanged` (со `split`), `uiChanged` (включая
+`thirdPartyCookies`/`sendDnt`),
 `bookmarksChanged`/`historyChanged`/`downloadsChanged`, `transferPreview`,
 `transferStatus`; `bam-shell`: геометрия раскладки (классическая полоса
 вкладок сверху, sidebar слева/справа, кастомные sidebar/toolbar/tab, DPI);
 `bam-transfer`: формат `.bam` (round-trip ключа, ключа с закладками и снимка,
 `Bam Library` в снимке, шифрование/неверный пароль/подмена шифртекста,
-вредоносные KDF-параметры, zip-slip, лимиты, сбор/применение данных профиля с
-исключением кэшей, идемпотентная замена данных). `bam` lib: Shield-движок
-(блокировка/`$redirect`/`$removeparam`, скриплеты и процедурные фильтры) и
-Bam Extensions (match-паттерны, SHA-256/base64, id, парсинг манифеста) и
-вспомогательные функции иконок закладок (sniff/data URL, origin, кэш pageIcon).
-Всего 47 + 10 + 13 + 16 = 86 + 9 = 95 тестов.
+вредоносные KDF-параметры, допустимые схемы URL в импортируемой сессии,
+zip-slip, лимиты, сбор/применение данных профиля с исключением кэшей,
+идемпотентная замена данных). `bam` lib: Shield-движок
+(блокировка/`$redirect`/`$removeparam`, скриплеты и процедурные фильтры),
+Bam Extensions (match-паттерны, SHA-256/base64, id, парсинг манифеста,
+проверка ECDSA-подписи CRX3 и отказ при подмене zip/отсутствии
+`signed_header_data`, привязка content-capability к browser/URL/расширению),
+фильтр URL для иконок закладок (SSRF), фильтр URL custom lists, санитизация
+импортируемых настроек (scriptlet-правила) и URL вкладок, redaction
+shell-логов, проверка заголовка Host, отказ HTTPS→HTTP-редиректов, CSPRNG
+токены; вспомогательные функции иконок закладок (sniff/data URL, origin, кэш
+pageIcon).
+Всего 47 + 10 + 13 + 17 + 19 = 106 тестов (bam lib запускается дважды как
+lib и bin-таргет с одинаковым набором).
 
 ## Известные ограничения
 
@@ -603,8 +660,9 @@ Bam Extensions (match-паттерны, SHA-256/base64, id, парсинг ма�
   (`bam_core::url::site_key_from_host`: registrable-домен, для IP — сам IP).
   Это надмножество «third-party» по eTLD+1, но не Public Suffix List целиком;
   для `example.co.uk`-подобных доменов сайт определяется по последним двум
-  меткам. Выключатель `block_third_party_cookies` есть только в
-  `settings.json` (в UI-панели — информационная строка).
+  меткам. Выключатель — тумблер **Block third-party cookies** в Settings →
+  Privacy & Security (хранится в `settings.json` как
+  `block_third_party_cookies`).
 - **WebRTC:** политика `disable_non_proxied_udp` блокирует host/srflx-кандидаты
   и утечку IP, но заодно отключает прямой P2P по UDP (остаются relay/TURN и
   TCP при наличии прокси) — это осознанный компромисс приватности.
@@ -657,5 +715,8 @@ Bam Extensions (match-паттерны, SHA-256/base64, id, парсинг ма�
   наше засыпание вкладок (8 живых контент-браузеров).
 - Drag-регион: перетаскивание начинается с движения мыши по brand-row /
   toolbar / пустому месту сайдбара; на элементах управления — обычные клики.
-- UI-сервер слушает loopback с токеном в пути; это не криптографическая защита,
-  а защита от случайного доступа соседних процессов.
+- UI-сервер и сервер расширений слушают loopback с 128-битными случайными
+  токенами в пути (`getrandom`) и проверкой `Host`; это не криптографическая
+  граница против процессов того же пользователя, а защита от случайного
+  доступа/угадывания URL соседними процессами и веб-страницами (плюс CSP и
+  разные origin для UI и расширений).

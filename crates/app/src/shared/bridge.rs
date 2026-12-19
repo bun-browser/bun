@@ -115,6 +115,50 @@ pub fn broadcast(event: ShellEvent) {
     super::host::broadcast_eval(&js);
 }
 
+/// Safe log summary of a UI command: only the command type and a few
+/// non-sensitive enumerated fields. Never includes URLs, search/find text,
+/// filter rules, bookmark titles or passwords.
+fn safe_query_summary(request: &str) -> String {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(request) else {
+        return "<malformed>".to_string();
+    };
+    let kind = value
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("<unknown>");
+    let detail = |key: &str| {
+        value
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(|v| v.chars().take(40).collect::<String>())
+    };
+    match kind {
+        "menuAction" => format!("menuAction({})", detail("action").unwrap_or_default()),
+        "windowControl" => format!("windowControl({})", detail("action").unwrap_or_default()),
+        "setSearchEngine" => format!("setSearchEngine({})", detail("engine").unwrap_or_default()),
+        "setShieldEnabled" | "setExtensionEnabled" | "setDownloadsAsk" => {
+            let flag = value
+                .get("enabled")
+                .or_else(|| value.get("ask"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            format!("{kind}({flag})")
+        }
+        "setPrivacy" => {
+            let cookies = value
+                .get("thirdPartyCookies")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let dnt = value
+                .get("sendDnt")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            format!("setPrivacy(cookies={cookies},dnt={dnt})")
+        }
+        other => other.to_string(),
+    }
+}
+
 struct ShellHandler;
 
 impl BrowserSideHandler for ShellHandler {
@@ -136,7 +180,7 @@ impl BrowserSideHandler for ShellHandler {
             return false;
         };
 
-        super::host::host_log(&format!("query: {request}"));
+        super::host::host_log(&format!("query: {}", safe_query_summary(request)));
         // Execute outside the router callback (see `RunQuery`).
         let mut task = RunQuery::new(callback, request.to_string(), window);
         post_task(ThreadId::UI, Some(&mut task));
@@ -366,6 +410,21 @@ impl BrowserSideHandler for ExtRpcHandler {
                 true
             }
             "storeInstall" => {
+                // Only the main frame of the real Chrome Web Store may ask to
+                // download/install an extension.
+                if !super::host::is_content_browser(browser.identifier()) {
+                    return false;
+                }
+                let Some(frame) = frame.as_ref() else {
+                    return false;
+                };
+                if frame.is_main() == 0 {
+                    return false;
+                }
+                let url = CefString::from(&frame.url()).to_string();
+                if !url.starts_with("https://chromewebstore.google.com/") {
+                    return false;
+                }
                 let Some(window) = super::host::window_of_browser(browser.identifier()) else {
                     return false;
                 };
@@ -382,5 +441,42 @@ impl BrowserSideHandler for ExtRpcHandler {
             }
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_query_summary;
+
+    #[test]
+    fn query_log_summary_never_contains_secrets_or_urls() {
+        let cases = [
+            r#"{"type":"decryptSnapshot","password":"hunter2-secret"}"#,
+            r#"{"type":"pickExportSnapshot","password":"snapshot-password"}"#,
+            r#"{"type":"navigate","url":"https://example.com/private?q=token"}"#,
+            r#"{"type":"find","text":"bank account","forward":true,"matchCase":false,"findNext":false}"#,
+            r#"{"type":"setCustomFilters","filters":"example.com##+js(steal)"}"#,
+        ];
+        for case in cases {
+            let summary = safe_query_summary(case);
+            for needle in [
+                "hunter2",
+                "snapshot-password",
+                "example.com/private",
+                "bank account",
+                "steal",
+            ] {
+                assert!(!summary.contains(needle), "{summary}");
+            }
+        }
+        assert_eq!(
+            safe_query_summary(r#"{"type":"menuAction","action":"settings"}"#),
+            "menuAction(settings)"
+        );
+        assert_eq!(safe_query_summary("not json"), "<malformed>");
+        assert_eq!(
+            safe_query_summary(r#"{"type":"setPrivacy","thirdPartyCookies":true,"sendDnt":false}"#),
+            "setPrivacy(cookies=true,dnt=false)"
+        );
     }
 }

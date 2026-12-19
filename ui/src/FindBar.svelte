@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { send } from './lib/bridge'
+  import { applyThemeFromParams } from './lib/theme'
 
   let inputEl: HTMLInputElement | undefined = $state()
   let query = $state('')
@@ -67,16 +68,7 @@
 
   onMount(() => {
     // The popup is a separate document: pick up the theme from the URL.
-    const params = new URLSearchParams(location.search)
-    const root = document.documentElement
-    root.dataset.surface = params.get('style') || 'matte'
-    root.dataset.pastel = params.get('pastel') || 'light'
-    const accent = params.get('accent') || '#9db8ff'
-    const mixed =
-      root.dataset.surface === 'pastel' && root.dataset.pastel === 'light'
-        ? `color-mix(in srgb, ${accent} 72%, #1d1830)`
-        : accent
-    root.style.setProperty('--accent', mixed)
+    applyThemeFromParams(document.documentElement)
 
     window.__bamFindFocus = () => {
       inputEl?.focus()
@@ -224,7 +216,7 @@
 
   .find-btn.on {
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--accent-text);
   }
 
   .find-btn:focus-visible {

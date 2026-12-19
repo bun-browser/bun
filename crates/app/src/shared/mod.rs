@@ -99,6 +99,38 @@ fn start_url(cmd: &CommandLine) -> Option<String> {
     }
 }
 
+/// Removes `bam-ephemeral-*` directories left behind by crashed runs older
+/// than a week (recent ones might belong to another running Bam instance).
+fn cleanup_stale_ephemeral_dirs() {
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("bam-ephemeral-") {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_dir() {
+            continue;
+        }
+        let old = meta
+            .modified()
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .map(|age| age.as_secs() > 7 * 24 * 3600)
+            .unwrap_or(false);
+        if old {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
 pub fn run_main(main_args: &MainArgs, cmd_line: &CommandLine, sandbox_info: *mut u8) {
     let switch = CefString::from("type");
     let is_browser_process = cmd_line.has_switch(Some(&switch)) != 1;
@@ -125,8 +157,15 @@ pub fn run_main(main_args: &MainArgs, cmd_line: &CommandLine, sandbox_info: *mut
     let ephemeral =
         cmd_line.has_switch(Some(&CefString::from("ephemeral"))) == 1
             || cmd_line.has_switch(Some(&CefString::from("private"))) == 1;
+    if ephemeral {
+        cleanup_stale_ephemeral_dirs();
+    }
     let ephemeral_root = ephemeral.then(|| {
-        std::env::temp_dir().join(format!("bam-ephemeral-{}", std::process::id()))
+        std::env::temp_dir().join(format!(
+            "bam-ephemeral-{}-{}",
+            std::process::id(),
+            ui_server::random_hex(4)
+        ))
     });
     let profile = match &ephemeral_root {
         Some(root) => bam_core::ProfilePaths::under(root, "default"),

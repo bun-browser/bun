@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import { send, type BookmarkInfo, type ShellEvent } from './lib/bridge'
+  import { applyThemeFromParams } from './lib/theme'
 
   let bookmarks = $state<BookmarkInfo[]>([])
   let renamingId = $state<number | null>(null)
@@ -31,6 +32,17 @@
     node.select()
   }
 
+  function focusMenu(node: HTMLElement) {
+    const first = node.querySelector<HTMLButtonElement>('.bm-context-item')
+    ;(first ?? node).focus()
+  }
+
+  function focusTile(id: number) {
+    void tick().then(() => {
+      panelEl?.querySelector<HTMLElement>(`[data-bm-id="${id}"]`)?.focus()
+    })
+  }
+
   function openBookmark(bookmark: BookmarkInfo) {
     if (renamingId === bookmark.id) return
     menu = null
@@ -43,15 +55,56 @@
     const rect = panelEl?.getBoundingClientRect()
     const maxX = rect ? Math.max(4, rect.width - 132) : 200
     const maxY = rect ? Math.max(4, rect.height - 78) : 200
-    const x = rect ? Math.min(Math.max(4, event.clientX - rect.left), maxX) : 8
-    const y = rect ? Math.min(Math.max(4, event.clientY - rect.top), maxY) : 8
+    let clientX = event.clientX
+    let clientY = event.clientY
+    // Keyboard-invoked context menu (Shift+F10 / Menu key) has no pointer
+    // coordinates: anchor the menu to the focused tile instead.
+    if (clientX === 0 && clientY === 0 && event.currentTarget instanceof HTMLElement) {
+      const tile = event.currentTarget.getBoundingClientRect()
+      clientX = tile.left + tile.width / 2
+      clientY = tile.bottom - 6
+    }
+    const x = rect ? Math.min(Math.max(4, clientX - rect.left), maxX) : 8
+    const y = rect ? Math.min(Math.max(4, clientY - rect.top), maxY) : 8
     menu = { id: bookmark.id, x, y }
+  }
+
+  function onMenuKeydown(event: KeyboardEvent) {
+    if (!menu) return
+    const handled = ['ArrowDown', 'ArrowUp', 'Home', 'End', 'Escape', 'Tab']
+    if (handled.includes(event.key)) event.stopPropagation()
+    const items = Array.from(
+      panelEl?.querySelectorAll<HTMLButtonElement>('.bm-context-item') ?? [],
+    )
+    if (items.length === 0) return
+    const index = items.indexOf(document.activeElement as HTMLButtonElement)
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      const step = event.key === 'ArrowDown' ? 1 : -1
+      const next = (index + step + items.length) % items.length
+      items[next].focus()
+    } else if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault()
+      items[event.key === 'Home' ? 0 : items.length - 1].focus()
+    } else if (event.key === 'Escape' || event.key === 'Tab') {
+      event.preventDefault()
+      const id = menu.id
+      menu = null
+      focusTile(id)
+    }
   }
 
   function startRename(bookmark: BookmarkInfo) {
     menu = null
     renamingId = bookmark.id
     renameValue = bookmark.title
+  }
+
+  function closeMenu(restoreFocus: boolean) {
+    if (!menu) return
+    const id = menu.id
+    menu = null
+    if (restoreFocus) focusTile(id)
   }
 
   function renameFromMenu() {
@@ -65,6 +118,7 @@
     const id = menu?.id
     menu = null
     if (id !== undefined) void send({ type: 'removeBookmark', id })
+    void tick().then(() => panelEl?.focus())
   }
 
   function saveRename(id: number) {
@@ -96,7 +150,7 @@
       return
     }
     if (menu) {
-      menu = null
+      closeMenu(true)
       return
     }
     close()
@@ -111,16 +165,7 @@
   onMount(() => {
     // The popup is a separate document: the shell passes the active theme in
     // the URL (?accent=%23rrggbb&style=...&pastel=...).
-    const params = new URLSearchParams(location.search)
-    const root = document.documentElement
-    root.dataset.surface = params.get('style') || 'matte'
-    root.dataset.pastel = params.get('pastel') || 'light'
-    const accent = params.get('accent') || '#9db8ff'
-    const mixed =
-      root.dataset.surface === 'pastel' && root.dataset.pastel === 'light'
-        ? `color-mix(in srgb, ${accent} 72%, #1d1830)`
-        : accent
-    root.style.setProperty('--accent', mixed)
+    applyThemeFromParams(document.documentElement)
     window.__bamEmit = (event: ShellEvent) => {
       if (event.type === 'bookmarksChanged') bookmarks = event.bookmarks
     }
@@ -135,7 +180,12 @@
     }
     requestAnimationFrame(report)
     const observer = new ResizeObserver(report)
-    if (panelEl) observer.observe(panelEl)
+    if (panelEl) {
+      observer.observe(panelEl)
+      // The popup is its own window: move keyboard focus into it so Tab and
+      // arrow keys work immediately instead of staying on the hidden shell.
+      panelEl.focus()
+    }
     return () => {
       window.removeEventListener('keydown', onKeydown)
       window.removeEventListener('pointerdown', onWindowPointerDown)
@@ -178,55 +228,63 @@
   {:else}
     <div class="bm-grid" role="list">
       {#each sorted as bookmark (bookmark.id)}
-        <div
-          class="bm-tile"
-          class:renaming={renamingId === bookmark.id}
-          role="button"
-          tabindex="0"
-          title={`${bookmark.title}\n${bookmark.url}`}
-          onclick={() => openBookmark(bookmark)}
-          onkeydown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault()
-              openBookmark(bookmark)
-            }
-          }}
-          oncontextmenu={(e) => openMenu(e, bookmark)}
-        >
-          <span
-            class="bm-icon"
-            class:has-icon={!!bookmark.icon}
-            style={`--tile-hue:${hueOf(bookmark.url)}`}
-          >
-            {#if bookmark.icon}
-              <img src={bookmark.icon} alt="" draggable="false" />
-            {:else}
-              <span class="bm-letter">{letterOf(bookmark.title, bookmark.url)}</span>
-            {/if}
-          </span>
+        <div class="bm-cell" role="listitem">
           {#if renamingId === bookmark.id}
-            <input
-              class="bm-rename"
-              aria-label="Bookmark name"
-              spellcheck="false"
-              autocomplete="off"
-              bind:value={renameValue}
-              use:focusRename
-              onclick={(e) => e.stopPropagation()}
-              onkeydown={(e) => {
-                e.stopPropagation()
-                if (e.key === 'Enter') {
-                  e.preventDefault()
-                  saveRename(bookmark.id)
-                } else if (e.key === 'Escape') {
-                  e.preventDefault()
-                  cancelRename()
-                }
-              }}
-              onblur={() => saveRename(bookmark.id)}
-            />
+            <div class="bm-tile renaming" data-bm-id={bookmark.id}>
+              <span
+                class="bm-icon"
+                class:has-icon={!!bookmark.icon}
+                style={`--tile-hue:${hueOf(bookmark.url)}`}
+              >
+                {#if bookmark.icon}
+                  <img src={bookmark.icon} alt="" draggable="false" />
+                {:else}
+                  <span class="bm-letter">{letterOf(bookmark.title, bookmark.url)}</span>
+                {/if}
+              </span>
+              <input
+                class="bm-rename"
+                aria-label="Bookmark name"
+                spellcheck="false"
+                autocomplete="off"
+                bind:value={renameValue}
+                use:focusRename
+                onkeydown={(e) => {
+                  e.stopPropagation()
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    saveRename(bookmark.id)
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault()
+                    cancelRename()
+                  }
+                }}
+                onblur={() => saveRename(bookmark.id)}
+              />
+            </div>
           {:else}
-            <span class="bm-name">{bookmark.title}</span>
+            <button
+              type="button"
+              class="bm-tile"
+              data-bm-id={bookmark.id}
+              title={`${bookmark.title}\n${bookmark.url}`}
+              aria-label={`Open ${bookmark.title} — ${bookmark.url}`}
+              onclick={() => openBookmark(bookmark)}
+              oncontextmenu={(e) => openMenu(e, bookmark)}
+            >
+              <span
+                class="bm-icon"
+                class:has-icon={!!bookmark.icon}
+                style={`--tile-hue:${hueOf(bookmark.url)}`}
+              >
+                {#if bookmark.icon}
+                  <img src={bookmark.icon} alt="" draggable="false" />
+                {:else}
+                  <span class="bm-letter">{letterOf(bookmark.title, bookmark.url)}</span>
+                {/if}
+              </span>
+              <span class="bm-name">{bookmark.title}</span>
+            </button>
           {/if}
         </div>
       {/each}
@@ -237,8 +295,11 @@
     <div
       class="bm-context"
       role="menu"
+      aria-label="Bookmark actions"
       tabindex="-1"
       style={`left:${menu.x}px; top:${menu.y}px`}
+      use:focusMenu
+      onkeydown={onMenuKeydown}
     >
       <button type="button" class="bm-context-item" role="menuitem" onclick={renameFromMenu}>Rename</button>
       <button type="button" class="bm-context-item danger" role="menuitem" onclick={deleteFromMenu}>Delete</button>
@@ -291,7 +352,7 @@
 
   .bm-add:hover {
     background: var(--surface-hover);
-    color: var(--accent);
+    color: var(--accent-text);
   }
 
   .bm-grid {
@@ -306,11 +367,17 @@
     scrollbar-color: color-mix(in srgb, var(--text) 18%, transparent) transparent;
   }
 
+  .bm-cell {
+    display: flex;
+    min-width: 0;
+  }
+
   .bm-tile {
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 5px;
+    width: 100%;
     min-width: 0;
     padding: 6px 2px 5px;
     border-radius: 12px;
@@ -441,8 +508,10 @@
     transition: background 100ms ease, color 100ms ease;
   }
 
-  .bm-context-item:hover {
+  .bm-context-item:hover,
+  .bm-context-item:focus-visible {
     background: var(--surface-hover);
+    outline: none;
   }
 
   .bm-context-item.danger:hover {

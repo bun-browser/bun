@@ -248,9 +248,47 @@ mod imp {
         }
     }
 
-    /// Fetches `url` with GET, following up to 8 redirects.
-    pub fn get(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    /// Resolves a redirect target. Never allows an HTTPS request to downgrade
+    /// to plain HTTP (a MITM could otherwise tamper favicons, filter lists or
+    /// extension downloads).
+    pub(super) fn resolve_redirect(
+        secure: bool,
+        host: &str,
+        port: u16,
+        loc: &str,
+    ) -> Result<String, String> {
+        let loc = loc.trim();
+        if loc.starts_with("https://") {
+            Ok(loc.to_string())
+        } else if loc.starts_with("http://") {
+            if secure {
+                Err("insecure redirect (https -> http) rejected".into())
+            } else {
+                Ok(loc.to_string())
+            }
+        } else if loc.starts_with('/') && !loc.starts_with("//") {
+            Ok(format!(
+                "{}://{}{}",
+                if secure { "https" } else { "http" },
+                host_port(host, port, secure),
+                loc
+            ))
+        } else {
+            Err(format!("unsupported redirect location: {loc}"))
+        }
+    }
+
+    /// Fetches `url` with GET, following up to 8 redirects. Every URL
+    /// (initial and redirected) must satisfy `allow`.
+    pub fn get_checked<F: Fn(&str) -> bool>(
+        url: &str,
+        max_bytes: usize,
+        allow: F,
+    ) -> Result<Vec<u8>, String> {
         let mut current = url.trim().to_string();
+        if !allow(&current) {
+            return Err("URL blocked by fetch policy".into());
+        }
         for _ in 0..8 {
             let (secure, host, port, path) = parse_url(&current)?;
             let (status, location, body) = request_once(secure, &host, port, &path, max_bytes)?;
@@ -258,18 +296,10 @@ mod imp {
                 let Some(loc) = location else {
                     return Err(format!("HTTP {status} without Location header"));
                 };
-                current = if loc.starts_with("http://") || loc.starts_with("https://") {
-                    loc
-                } else if loc.starts_with('/') {
-                    format!(
-                        "{}://{}{}",
-                        if secure { "https" } else { "http" },
-                        host_port(&host, port, secure),
-                        loc
-                    )
-                } else {
-                    return Err(format!("unsupported redirect location: {loc}"));
-                };
+                current = resolve_redirect(secure, &host, port, &loc)?;
+                if !allow(&current) {
+                    return Err("redirect blocked by fetch policy".into());
+                }
                 continue;
             }
             if !(200..300).contains(&status) {
@@ -279,13 +309,27 @@ mod imp {
         }
         Err("too many redirects".into())
     }
+
+    /// Fetches `url` with GET, following up to 8 redirects.
+    pub fn get(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+        get_checked(url, max_bytes, |_| true)
+    }
 }
 
 #[cfg(target_os = "windows")]
-pub use imp::get;
+pub use imp::{get, get_checked};
 
 #[cfg(not(target_os = "windows"))]
 pub fn get(_url: &str, _max_bytes: usize) -> Result<Vec<u8>, String> {
+    Err("HTTP client is only implemented on Windows".into())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn get_checked<F: Fn(&str) -> bool>(
+    _url: &str,
+    _max_bytes: usize,
+    _allow: F,
+) -> Result<Vec<u8>, String> {
     Err("HTTP client is only implemented on Windows".into())
 }
 
@@ -309,5 +353,28 @@ mod tests {
         assert_eq!(path, "/");
         assert!(imp::parse_url("ftp://example.com").is_err());
         assert!(imp::parse_url("not a url").is_err());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn redirects_never_downgrade_https() {
+        assert!(imp::resolve_redirect(true, "example.com", 443, "http://example.com/x").is_err());
+        assert_eq!(
+            imp::resolve_redirect(true, "example.com", 443, "https://cdn.example.com/x").unwrap(),
+            "https://cdn.example.com/x"
+        );
+        assert_eq!(
+            imp::resolve_redirect(true, "example.com", 443, "/relative").unwrap(),
+            "https://example.com/relative"
+        );
+        assert_eq!(
+            imp::resolve_redirect(false, "127.0.0.1", 8765, "http://127.0.0.1:8765/x").unwrap(),
+            "http://127.0.0.1:8765/x"
+        );
+        assert_eq!(
+            imp::resolve_redirect(false, "127.0.0.1", 8765, "https://example.com/x").unwrap(),
+            "https://example.com/x"
+        );
+        assert!(imp::resolve_redirect(true, "example.com", 443, "//evil.com/x").is_err());
     }
 }

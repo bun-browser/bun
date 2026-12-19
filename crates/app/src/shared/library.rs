@@ -178,6 +178,99 @@ fn icon_data_url(bytes: &[u8]) -> Option<String> {
     Some(format!("data:{mime};base64,{}", base64_encode(bytes)))
 }
 
+fn url_authority(url: &str) -> Option<(String, String, String)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let (host, port) = if let Some(stripped) = authority.strip_prefix('[') {
+        let end = stripped.find(']')?;
+        let host = format!("[{}]", &stripped[..end]);
+        let port = stripped[end + 1..]
+            .strip_prefix(':')
+            .unwrap_or("")
+            .to_string();
+        (host, port)
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) {
+            (h.to_string(), p.to_string())
+        } else {
+            (authority.to_string(), String::new())
+        }
+    } else {
+        (authority.to_string(), String::new())
+    };
+    Some((scheme, host.to_ascii_lowercase(), port))
+}
+
+fn is_private_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                || o[0] == 0
+                || (o[0] == 100 && (o[1] & 0xc0) == 64) // 100.64.0.0/10 CGNAT
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_private_ip(std::net::IpAddr::V4(v4));
+            }
+            let seg = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg[0] & 0xfe00) == 0xfc00 // ULA fc00::/7
+                || (seg[0] & 0xffc0) == 0xfe80 // link-local fe80::/10
+        }
+    }
+}
+
+/// True if `host` is a local/private target (literal IP, common local name,
+/// or a hostname resolving to a private address).
+pub(crate) fn host_is_local_or_private(host: &str) -> bool {
+    let bare = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    if bare == "localhost"
+        || bare.ends_with(".localhost")
+        || bare.ends_with(".local")
+        || bare.ends_with(".internal")
+    {
+        return true;
+    }
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        return is_private_ip(ip);
+    }
+    use std::net::ToSocketAddrs;
+    if let Ok(addrs) = (bare.as_str(), 0u16).to_socket_addrs() {
+        return addrs.into_iter().any(|addr| is_private_ip(addr.ip()));
+    }
+    false
+}
+
+/// A page may point its favicon to a third-party CDN, but a public site must
+/// not be able to make Bam issue requests to localhost/private-network hosts.
+fn icon_url_allowed(page_url: &str, icon_url: &str) -> bool {
+    let Some((_, icon_host, _)) = url_authority(icon_url) else {
+        return false;
+    };
+    if let Some((_, page_host, _)) = url_authority(page_url) {
+        if icon_host == page_host {
+            return true;
+        }
+    }
+    !host_is_local_or_private(&icon_host)
+}
+
 /// Resolves the icon for `page_url`: remembered page icon first, then
 /// `<origin>/favicon.ico`. Runs on a background worker thread.
 fn fetch_icon(page_url: &str) -> Option<String> {
@@ -188,17 +281,21 @@ fn fetch_icon(page_url: &str) -> Option<String> {
                 return Some(icon);
             }
         } else if icon.starts_with("http://") || icon.starts_with("https://") {
-            candidates.push(icon);
+            if icon_url_allowed(page_url, &icon) {
+                candidates.push(icon);
+            }
         }
     }
     if let Some(origin) = icon_origin(page_url) {
         let fallback = format!("{origin}favicon.ico");
-        if !candidates.contains(&fallback) {
+        if !candidates.contains(&fallback) && icon_url_allowed(page_url, &fallback) {
             candidates.push(fallback);
         }
     }
     for candidate in candidates {
-        if let Ok(bytes) = super::http::get(&candidate, MAX_ICON_BYTES) {
+        if let Ok(bytes) = super::http::get_checked(&candidate, MAX_ICON_BYTES, |target| {
+            icon_url_allowed(page_url, target)
+        }) {
             if let Some(url) = icon_data_url(&bytes) {
                 return Some(url);
             }
@@ -232,7 +329,7 @@ wrap_task! {
                     host::host_log(&format!("bookmarks save failed: {err}"));
                     return;
                 }
-                host::host_log(&format!("bookmark icon cached: {}", self.url));
+                host::host_log("bookmark icon cached");
                 emit_bookmarks();
             }
         }
@@ -306,9 +403,8 @@ pub fn toggle_bookmark_active(window: WindowId) {
         return;
     }
     host::host_log(&format!(
-        "bookmark {} {}",
-        if added { "added" } else { "removed" },
-        url
+        "bookmark {}",
+        if added { "added" } else { "removed" }
     ));
     emit_bookmarks();
     if added {
@@ -669,20 +765,28 @@ pub fn retry_download(id: u64) {
     }
 }
 
-fn explorer_open(args_raw: String) {
+fn explorer_open(arg: String) {
     use std::os::windows::process::CommandExt;
     let mut command = Command::new("explorer.exe");
-    command.raw_arg(args_raw);
+    command.arg(arg);
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     if let Err(err) = command.spawn() {
         host::host_log(&format!("explorer failed: {err}"));
     }
 }
 
+fn safe_shell_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains('"')
+        && !path.contains('\r')
+        && !path.contains('\n')
+        && !path.contains('\0')
+}
+
 pub fn open_download(id: u64) {
     let path = with_downloads(|downloads| downloads.get_mut(id).map(|record| record.path.clone()));
     if let Some(path) = path {
-        if Path::new(&path).is_file() {
+        if safe_shell_path(&path) && Path::new(&path).is_file() {
             explorer_open(format!("\"{path}\""));
         }
     }
@@ -691,7 +795,7 @@ pub fn open_download(id: u64) {
 pub fn show_download_in_folder(id: u64) {
     let path = with_downloads(|downloads| downloads.get_mut(id).map(|record| record.path.clone()));
     if let Some(path) = path {
-        if Path::new(&path).exists() {
+        if safe_shell_path(&path) && Path::new(&path).exists() {
             explorer_open(format!("/select,\"{path}\""));
         }
     }
@@ -759,5 +863,37 @@ mod tests {
         );
         remember_page_icon("https://icons-test.example/bad", "javascript:alert(1)");
         assert_eq!(page_icon_for("https://icons-test.example/bad"), None);
+    }
+
+    #[test]
+    fn icon_url_policy_blocks_private_targets_for_public_pages() {
+        assert!(icon_url_allowed(
+            "https://example.com/page",
+            "https://example.com/favicon.ico"
+        ));
+        assert!(!icon_url_allowed(
+            "https://example.com/page",
+            "http://127.0.0.1:8765/favicon.ico"
+        ));
+        assert!(!icon_url_allowed(
+            "https://example.com/page",
+            "http://localhost:8765/favicon.ico"
+        ));
+        assert!(!icon_url_allowed(
+            "https://example.com/page",
+            "http://192.168.1.1/favicon.ico"
+        ));
+        assert!(!icon_url_allowed(
+            "https://example.com/page",
+            "http://[::1]/favicon.ico"
+        ));
+        assert!(icon_url_allowed(
+            "http://127.0.0.1:8765/page",
+            "http://127.0.0.1:8765/favicon.ico"
+        ));
+        assert!(!icon_url_allowed(
+            "https://example.com/page",
+            "javascript:alert(1)"
+        ));
     }
 }
