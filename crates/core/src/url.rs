@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 /// Internal URL of the new-tab page (rendered by the UI browser, no content
 /// browser is attached to such a tab).
-pub const NEWTAB_URL: &str = "kaze://newtab";
+pub const NEWTAB_URL: &str = "bam://newtab";
 
 /// Privacy-oriented default search engine. Kept here so it is trivial to make
 /// configurable later.
@@ -12,8 +12,8 @@ pub const SEARCH_URL: &str = "https://duckduckgo.com/?q=";
 
 /// Turns whatever the user typed in the omnibox into a URL to load.
 ///
-/// * `kaze://newtab` (and a few spellings) maps to [`NEWTAB_URL`].
-/// * Explicit `http`, `https`, `kaze` and `file` schemes are kept (scheme is
+/// * `bam://newtab` (and a few spellings) maps to [`NEWTAB_URL`].
+/// * Explicit `http`, `https`, `bam` and `file` schemes are kept (scheme is
 ///   lower-cased). Any other scheme is treated as a search query, so
 ///   `javascript:...` never reaches the network stack as a URL.
 /// * `localhost`, loopback / IPv4 hosts get `http://`.
@@ -28,7 +28,7 @@ pub fn normalize_input(input: &str) -> Option<String> {
     }
 
     let lower = s.to_ascii_lowercase();
-    if matches!(lower.as_str(), "kaze://newtab" | "kaze://new-tab" | "kaze://newtab/" | "kaze://") {
+    if matches!(lower.as_str(), "bam://newtab" | "bam://new-tab" | "bam://newtab/" | "bam://") {
         return Some(NEWTAB_URL.to_string());
     }
 
@@ -36,7 +36,7 @@ pub fn normalize_input(input: &str) -> Option<String> {
         let scheme = &lower[..pos];
         if is_valid_scheme(scheme) {
             return Some(match scheme {
-                "http" | "https" | "kaze" | "file" => format!("{scheme}{}", &s[pos..]),
+                "http" | "https" | "bam" | "file" => format!("{scheme}{}", &s[pos..]),
                 _ => search_url(s),
             });
         }
@@ -128,7 +128,7 @@ mod tests {
 
     #[test]
     fn newtab_spellings() {
-        for input in ["kaze://newtab", "  KAZE://NewTab ", "kaze://new-tab", "kaze://"] {
+        for input in ["bam://newtab", "  BAM://NewTab ", "bam://new-tab", "bam://"] {
             assert_eq!(normalize_input(input).as_deref(), Some(NEWTAB_URL), "{input}");
         }
     }

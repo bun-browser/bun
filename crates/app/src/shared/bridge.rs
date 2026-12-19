@@ -2,7 +2,7 @@
 //!
 //! * UI -> shell: `window.cefQuery({ request: JSON(UiCommand) })`. Only the
 //!   UI browser may drive the shell; queries from web content are ignored.
-//! * shell -> UI: [`push_event`] executes `window.__kazeEmit(JSON(ShellEvent))`
+//! * shell -> UI: [`push_event`] executes `window.__bamEmit(JSON(ShellEvent))`
 //!   in the UI browser.
 
 use std::sync::{Arc, Mutex, OnceLock};
@@ -12,7 +12,7 @@ use cef::wrapper::message_router::{
     MessageRouterBrowserSideHandlerCallbacks, MessageRouterConfig,
 };
 use cef::*;
-use kaze_ipc::{ShellEvent, UiCommand};
+use bam_ipc::{ShellEvent, UiCommand};
 
 // Runs a `cefQuery` command outside of the router callback.
 //
@@ -97,7 +97,7 @@ pub fn push_event(event: ShellEvent) {
     let Ok(json) = serde_json::to_string(&event) else {
         return;
     };
-    let js = format!("window.__kazeEmit && window.__kazeEmit({json});");
+    let js = format!("window.__bamEmit && window.__bamEmit({json});");
     super::host::ui_eval(&js);
 }
 

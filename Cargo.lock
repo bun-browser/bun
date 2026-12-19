@@ -102,6 +102,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "bam"
+version = "0.1.0"
+dependencies = [
+ "bam-core",
+ "bam-ipc",
+ "bam-shell",
+ "cef",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "bam-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "bam-ipc"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "bam-shell"
+version = "0.1.0"
+
+[[package]]
+name = "bam-xtask"
+version = "0.1.0"
+dependencies = [
+ "cef",
+]
+
+[[package]]
 name = "base64"
 version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -674,45 +713,6 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "kaze"
-version = "0.1.0"
-dependencies = [
- "cef",
- "kaze-core",
- "kaze-ipc",
- "kaze-shell",
- "serde_json",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "kaze-core"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "kaze-ipc"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "kaze-shell"
-version = "0.1.0"
-
-[[package]]
-name = "kaze-xtask"
-version = "0.1.0"
-dependencies = [
- "cef",
 ]
 
 [[package]]

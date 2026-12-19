@@ -1,4 +1,4 @@
-//! Core domain logic for Kaze: profile locations, settings, and (from M1 on)
+//! Core domain logic for Bam: profile locations, settings, and (from M1 on)
 //! the tab/session model and privacy policy types.
 //!
 //! This crate is deliberately free of CEF and Win32 dependencies so it can be
@@ -11,10 +11,10 @@ pub mod session;
 pub mod url;
 
 /// Human-readable application name (window titles, profile directory).
-pub const APP_NAME: &str = "Kaze";
+pub const APP_NAME: &str = "Bam";
 
 /// Prefix for every profile directory on disk.
-pub const APP_DIR: &str = "Kaze";
+pub const APP_DIR: &str = "Bam";
 
 /// Directories belonging to a single profile.
 ///
@@ -33,7 +33,7 @@ impl ProfilePaths {
     /// Builds the layout for a named profile below `base`.
     ///
     /// Example: `base = C:\Users\x\AppData\Local`, `profile = "default"` gives
-    /// `...\AppData\Local\Kaze\profiles\default\{cache,data,logs}`.
+    /// `...\AppData\Local\Bam\profiles\default\{cache,data,logs}`.
     pub fn under(base: impl AsRef<Path>, profile: &str) -> Self {
         let root = base
             .as_ref()
@@ -89,7 +89,7 @@ mod tests {
     fn layout_is_nested_under_base() {
         let base = PathBuf::from(r"C:\Users\test\AppData\Local");
         let p = ProfilePaths::under(&base, "default");
-        assert_eq!(p.root, base.join("Kaze").join("profiles").join("default"));
+        assert_eq!(p.root, base.join("Bam").join("profiles").join("default"));
         assert_eq!(p.cache, p.root.join("cache"));
         assert_eq!(p.data, p.root.join("data"));
         assert_eq!(p.logs, p.root.join("logs"));
@@ -107,7 +107,7 @@ mod tests {
     #[test]
     fn ensure_creates_every_directory() {
         let base = std::env::temp_dir().join(format!(
-            "kaze-core-test-{}-{}",
+            "bam-core-test-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

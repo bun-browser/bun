@@ -1,6 +1,6 @@
 //! Serves the Svelte UI bundle over loopback HTTP.
 //!
-//! Why not a `kaze://` custom scheme: in CEF 156/158 (tried both, sandbox and
+//! Why not a `bam://` custom scheme: in CEF 156/158 (tried both, sandbox and
 //! non-sandbox builds) registering *any* custom scheme makes the network
 //! service reject `NetworkContext` creation with
 //! `VALIDATION_ERROR_DESERIALIZATION_FAILED`, which breaks every page load.
@@ -13,7 +13,7 @@
 //! * every asset lives under a random per-launch token prefix `/s/<token>/`,
 //!   so other local processes cannot guess the URL;
 //! * only `GET`/`HEAD` are answered and paths are validated in
-//!   [`kaze_core::assets::resolve_request_path`] (no traversal escapes).
+//!   [`bam_core::assets::resolve_request_path`] (no traversal escapes).
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -44,7 +44,7 @@ pub fn start(ui_dir: PathBuf) -> Result<UiServer, String> {
     let dir = Arc::new(ui_dir);
     let prefix = Arc::new(prefix);
     thread::Builder::new()
-        .name("kaze-ui-server".to_string())
+        .name("bam-ui-server".to_string())
         .spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else {
@@ -55,7 +55,7 @@ pub fn start(ui_dir: PathBuf) -> Result<UiServer, String> {
                 // One short-lived thread per request: the UI loads only a
                 // handful of assets, and this keeps the accept loop simple.
                 let _ = thread::Builder::new()
-                    .name("kaze-ui-conn".to_string())
+                    .name("bam-ui-conn".to_string())
                     .spawn(move || {
                         let _ = handle_connection(stream, &dir, &prefix);
                     });
@@ -97,13 +97,13 @@ fn handle_connection(
         return respond(&mut stream, 405, "Method Not Allowed", "text/plain", b"Method Not Allowed", method == "HEAD");
     }
 
-    let Some(asset) = kaze_core::assets::resolve_request_path(raw_path, prefix) else {
+    let Some(asset) = bam_core::assets::resolve_request_path(raw_path, prefix) else {
         return respond(&mut stream, 404, "Not Found", "text/plain", b"Not found", method == "HEAD");
     };
 
     match std::fs::read(ui_dir.join(&asset)) {
         Ok(bytes) => {
-            let mime = kaze_core::assets::mime_for(&asset);
+            let mime = bam_core::assets::mime_for(&asset);
             respond(&mut stream, 200, "OK", mime, &bytes, method == "HEAD")
         }
         Err(_) => respond(&mut stream, 404, "Not Found", "text/plain", b"Not found", method == "HEAD"),
@@ -118,7 +118,7 @@ fn respond(
     body: &[u8],
     head_only: bool,
 ) -> std::io::Result<()> {
-    let content_type = if kaze_core::assets::is_textual(mime) {
+    let content_type = if bam_core::assets::is_textual(mime) {
         format!("{mime}; charset=utf-8")
     } else {
         mime.to_string()

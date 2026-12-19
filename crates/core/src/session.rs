@@ -79,7 +79,7 @@ mod tests {
 
     fn temp_path(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "kaze-session-test-{}-{}-{}",
+            "bam-session-test-{}-{}-{}",
             std::process::id(),
             name,
             std::time::SystemTime::now()

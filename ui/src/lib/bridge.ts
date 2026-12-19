@@ -2,7 +2,7 @@
 //
 // * UI -> shell: `window.cefQuery` (injected by CEF's message router in the
 //   browser's render process) carrying JSON `UiCommand`.
-// * shell -> UI: the shell calls `window.__kazeEmit(event)` with JSON
+// * shell -> UI: the shell calls `window.__bamEmit(event)` with JSON
 //   `ShellEvent` via ExecuteJavaScript.
 //
 // The types below mirror `crates/ipc/src/lib.rs` one-to-one.
@@ -45,12 +45,12 @@ type CefQueryOptions = {
 declare global {
   interface Window {
     cefQuery?: (options: CefQueryOptions) => void
-    __kazeEmit?: (event: ShellEvent) => void
-    __kazeFocusOmnibox?: () => void
+    __bamEmit?: (event: ShellEvent) => void
+    __bamFocusOmnibox?: () => void
   }
 }
 
-export const NEWTAB_URL = 'kaze://newtab'
+export const NEWTAB_URL = 'bam://newtab'
 
 /** Sends a command to the shell. Resolves even on failure: the UI is a view
  * and must never hang because of a rejected command. */
@@ -67,12 +67,12 @@ export function send(command: UiCommand): Promise<void> {
         request: JSON.stringify(command),
         onSuccess: () => resolve(),
         onFailure: (_code, message) => {
-          console.error('[kaze] command failed', command, message)
+          console.error('[bam] command failed', command, message)
           resolve()
         },
       })
     } catch (err) {
-      console.error('[kaze] bridge error', err)
+      console.error('[bam] bridge error', err)
       resolve()
     }
   })

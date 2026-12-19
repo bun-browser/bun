@@ -6,7 +6,7 @@
 //! module (e.g. DestroyWindow -> `on_before_close` -> `detach_browser`).
 //!
 //! A tab is one of:
-//! * a **new-tab page** (`url == kaze://newtab`, no browser);
+//! * a **new-tab page** (`url == bam://newtab`, no browser);
 //! * a **live tab** owning exactly one content browser;
 //! * a **sleeping tab** (restored from the previous session, or unloaded after
 //!   being idle): title/url are known, no browser exists, and the browser is
@@ -16,15 +16,15 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use cef::*;
-use kaze_core::session::{Session, SessionTab, WindowState};
-use kaze_ipc::{ShellEvent, TabId, TabInfo, UiCommand, WindowAction};
+use bam_core::session::{Session, SessionTab, WindowState};
+use bam_ipc::{ShellEvent, TabId, TabInfo, UiCommand, WindowAction};
 
 use super::{bridge, host, window};
 
 pub const NEWTAB_TITLE: &str = "New tab";
 
 /// Inactive tabs are unloaded after this many seconds (overridable through
-/// `KAZE_TAB_IDLE_SECS`, handy for manual testing).
+/// `BAM_TAB_IDLE_SECS`, handy for manual testing).
 const TAB_IDLE_SUSPEND_SECS: u64 = 300;
 
 /// Upper bound on simultaneously live content browsers; beyond this the
@@ -53,7 +53,7 @@ impl Tab {
         Self {
             id,
             title: NEWTAB_TITLE.to_string(),
-            url: kaze_core::url::NEWTAB_URL.to_string(),
+            url: bam_core::url::NEWTAB_URL.to_string(),
             loading: false,
             can_go_back: false,
             can_go_forward: false,
@@ -86,7 +86,7 @@ static START_URL: Mutex<Option<String>> = Mutex::new(None);
 
 /// Location of the persisted session (`session.json` in the profile dir).
 pub fn session_file() -> std::path::PathBuf {
-    kaze_core::ProfilePaths::default_profile().session_file()
+    bam_core::ProfilePaths::default_profile().session_file()
 }
 
 fn session_path() -> std::path::PathBuf {
@@ -107,7 +107,7 @@ pub fn init(start_url: Option<String>, session: Option<Session>) {
         for (index, saved) in session.tabs.iter().enumerate() {
             let id = (index + 1) as TabId;
             let mut tab = Tab::new_tab(id);
-            if saved.url != kaze_core::url::NEWTAB_URL && !saved.url.is_empty() {
+            if saved.url != bam_core::url::NEWTAB_URL && !saved.url.is_empty() {
                 tab.title = if saved.title.is_empty() {
                     saved.url.clone()
                 } else {
@@ -144,7 +144,7 @@ pub fn init(start_url: Option<String>, session: Option<Session>) {
 pub fn open_start_url() {
     let start = START_URL.lock().ok().and_then(|mut slot| slot.take());
     if let Some(url) = start {
-        if kaze_core::url::normalize_input(&url).is_some() {
+        if bam_core::url::normalize_input(&url).is_some() {
             let _ = navigate_active(&url);
             return;
         }
@@ -234,9 +234,9 @@ fn update_window_title(title: &str) {
         return;
     }
     let full = if title.is_empty() || title == NEWTAB_TITLE {
-        kaze_core::APP_NAME.to_string()
+        bam_core::APP_NAME.to_string()
     } else {
-        format!("{title} — {}", kaze_core::APP_NAME)
+        format!("{title} — {}", bam_core::APP_NAME)
     };
     window::set_title(hwnd, &full);
 }
@@ -326,11 +326,11 @@ fn resume_active_if_suspended() -> bool {
 
 /// Navigates the active tab to `input` (URL or search query).
 pub fn navigate_active(input: &str) -> Result<(), String> {
-    let Some(url) = kaze_core::url::normalize_input(input) else {
+    let Some(url) = bam_core::url::normalize_input(input) else {
         return Err("empty address".to_string());
     };
 
-    if url == kaze_core::url::NEWTAB_URL {
+    if url == bam_core::url::NEWTAB_URL {
         // Turn the active tab back into a new-tab page.
         let old_browser = {
             let mut guard = STATE.lock().map_err(|_| "tabs state poisoned")?;
@@ -345,7 +345,7 @@ pub fn navigate_active(input: &str) -> Result<(), String> {
             tab.browser_id = None;
             tab.suspended = false;
             tab.title = NEWTAB_TITLE.to_string();
-            tab.url = kaze_core::url::NEWTAB_URL.to_string();
+            tab.url = bam_core::url::NEWTAB_URL.to_string();
             tab.loading = false;
             tab.can_go_back = false;
             tab.can_go_forward = false;
@@ -529,7 +529,7 @@ pub fn close_tab(tab_id: TabId) {
 // ── Sleeping tabs (memory optimization) ─────────────────────────────────
 
 fn idle_suspend_secs() -> u64 {
-    std::env::var("KAZE_TAB_IDLE_SECS")
+    std::env::var("BAM_TAB_IDLE_SECS")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|secs| *secs > 0)
@@ -669,7 +669,7 @@ pub fn activate_index(index: i32) {
 /// Focuses the UI and asks it to put the cursor into the omnibox.
 pub fn focus_omnibox() {
     host::focus_ui();
-    host::ui_eval("window.__kazeFocusOmnibox && window.__kazeFocusOmnibox();");
+    host::ui_eval("window.__bamFocusOmnibox && window.__bamFocusOmnibox();");
 }
 
 fn window_control(action: WindowAction) {

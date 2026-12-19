@@ -9,7 +9,7 @@ use cef::wrapper::message_router::{
     RendererSideRouter,
 };
 use cef::*;
-use kaze_ipc::TabId;
+use bam_ipc::TabId;
 
 use super::{bridge, tabs, ui_server, window};
 
@@ -66,15 +66,15 @@ struct Entry {
 // ── CEF application object ──────────────────────────────────────────────
 
 wrap_app! {
-    pub struct KazeApp;
+    pub struct BamApp;
 
     impl App {
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
-            Some(KazeBrowserProcessHandler::new())
+            Some(BamBrowserProcessHandler::new())
         }
 
         fn render_process_handler(&self) -> Option<RenderProcessHandler> {
-            Some(KazeRenderProcessHandler::new())
+            Some(BamRenderProcessHandler::new())
         }
 
         fn on_before_command_line_processing(
@@ -124,7 +124,7 @@ wrap_app! {
 }
 
 wrap_browser_process_handler! {
-    struct KazeBrowserProcessHandler;
+    struct BamBrowserProcessHandler;
 
     impl BrowserProcessHandler {
         fn on_context_initialized(&self) {
@@ -142,7 +142,7 @@ fn on_context_initialized() {
     // Session restore: skipped when `--url=` asks for an explicit start page.
     let start_url = super::start_url(&cmd);
     let session = if start_url.is_none() {
-        kaze_core::session::Session::load(&tabs::session_file())
+        bam_core::session::Session::load(&tabs::session_file())
     } else {
         None
     };
@@ -151,7 +151,9 @@ fn on_context_initialized() {
     let start_maximized = saved_window.map(|w| w.maximized).unwrap_or(false);
     tabs::init(start_url, session);
 
-    let ui_url = match ui_server::start(super::resolve_ui_dir(&cmd)) {
+    let ui_dir = super::resolve_ui_dir(&cmd);
+    let window_icon = ui_dir.join("bam.ico");
+    let ui_url = match ui_server::start(ui_dir) {
         Ok(server) => {
             let url = server.base_url.clone();
             let _ = UI_SERVER.set(server);
@@ -167,16 +169,17 @@ fn on_context_initialized() {
 
     let width = 1280;
     let height = 800;
-    let hwnd = match window::create_main_window(kaze_core::APP_NAME, width, height, placement) {
+    let hwnd = match window::create_main_window(bam_core::APP_NAME, width, height, placement) {
         Ok(hwnd) => hwnd,
         Err(err) => {
-            eprintln!("[kaze] cannot create main window: {err}");
+            eprintln!("[bam] cannot create main window: {err}");
             host_log(&format!("cannot create main window: {err}"));
             quit_message_loop();
             return;
         }
     };
     MAIN_HWND.store(hwnd, Ordering::SeqCst);
+    window::set_window_icon(hwnd, &window_icon);
 
     let (client_w, client_h) = window::client_size(hwnd);
     host_log(&format!(
@@ -202,7 +205,7 @@ fn on_context_initialized() {
 
     let browser_settings = BrowserSettings::default();
     let url = CefString::from(ui_url.as_str());
-    let mut client = KazeClient::new(Role::Ui);
+    let mut client = BamClient::new(Role::Ui);
     browser_host_create_browser(
         Some(&window_info),
         Some(&mut client),
@@ -225,8 +228,8 @@ fn on_context_initialized() {
 }
 
 fn ticker_interval_ms() -> i64 {
-    // Tests shorten the idle timeout with KAZE_TAB_IDLE_SECS; poll faster too.
-    if std::env::var_os("KAZE_TAB_IDLE_SECS").is_some() {
+    // Tests shorten the idle timeout with BAM_TAB_IDLE_SECS; poll faster too.
+    if std::env::var_os("BAM_TAB_IDLE_SECS").is_some() {
         2_000
     } else {
         30_000
@@ -244,7 +247,7 @@ fn renderer_router() -> &'static Arc<RendererSideRouter> {
 }
 
 wrap_render_process_handler! {
-    struct KazeRenderProcessHandler;
+    struct BamRenderProcessHandler;
 
     impl RenderProcessHandler {
         fn on_context_created(
@@ -285,29 +288,29 @@ wrap_render_process_handler! {
 // ── Browser client & handlers ───────────────────────────────────────────
 
 wrap_client! {
-    struct KazeClient {
+    struct BamClient {
         role: Role,
     }
 
     impl Client {
         fn display_handler(&self) -> Option<DisplayHandler> {
-            Some(KazeDisplayHandler::new())
+            Some(BamDisplayHandler::new())
         }
 
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
-            Some(KazeLifeSpanHandler::new(self.role))
+            Some(BamLifeSpanHandler::new(self.role))
         }
 
         fn load_handler(&self) -> Option<LoadHandler> {
-            Some(KazeLoadHandler::new())
+            Some(BamLoadHandler::new())
         }
 
         fn request_handler(&self) -> Option<RequestHandler> {
-            Some(KazeRequestHandler::new())
+            Some(BamRequestHandler::new())
         }
 
         fn keyboard_handler(&self) -> Option<KeyboardHandler> {
-            Some(KazeKeyboardHandler::new())
+            Some(BamKeyboardHandler::new())
         }
 
         fn on_process_message_received(
@@ -328,7 +331,7 @@ wrap_client! {
 }
 
 wrap_display_handler! {
-    struct KazeDisplayHandler;
+    struct BamDisplayHandler;
 
     impl DisplayHandler {
         fn on_title_change(&self, browser: Option<&mut Browser>, title: Option<&CefString>) {
@@ -355,7 +358,7 @@ wrap_display_handler! {
 }
 
 wrap_load_handler! {
-    struct KazeLoadHandler;
+    struct BamLoadHandler;
 
     impl LoadHandler {
         fn on_loading_state_change(
@@ -379,7 +382,7 @@ wrap_load_handler! {
 }
 
 wrap_request_handler! {
-    struct KazeRequestHandler;
+    struct BamRequestHandler;
 
     impl RequestHandler {
         fn on_before_browse(
@@ -405,7 +408,7 @@ const KEY_ALT: u32 = 0x8;
 
 // Global browser shortcuts (work no matter which browser has focus).
 wrap_keyboard_handler! {
-    struct KazeKeyboardHandler;
+    struct BamKeyboardHandler;
 
     impl KeyboardHandler {
         fn on_pre_key_event(
@@ -496,7 +499,7 @@ wrap_keyboard_handler! {
 }
 
 wrap_life_span_handler! {
-    struct KazeLifeSpanHandler {
+    struct BamLifeSpanHandler {
         role: Role,
     }
 
@@ -534,11 +537,11 @@ wrap_life_span_handler! {
             _extra_info: Option<&mut Option<DictionaryValue>>,
             _no_javascript_access: Option<&mut i32>,
         ) -> i32 {
-            // target=_blank / window.open: open the URL in a new Kaze tab
+            // target=_blank / window.open: open the URL in a new Bam tab
             // instead of letting CEF create its own popup window.
             if let Some(url) = target_url {
                 let url = url.to_string();
-                if kaze_core::url::normalize_input(&url).is_some() {
+                if bam_core::url::normalize_input(&url).is_some() {
                     tabs::new_tab(Some(&url));
                 }
             }
@@ -656,7 +659,7 @@ fn elapsed_ms() -> u128 {
 /// events.
 pub fn host_log(msg: &str) {
     use std::io::Write;
-    let path = kaze_core::ProfilePaths::default_profile()
+    let path = bam_core::ProfilePaths::default_profile()
         .logs
         .join("host.log");
     if let Ok(mut file) = std::fs::OpenOptions::new()
@@ -706,13 +709,13 @@ pub fn ui_eval(js: &str) {
 }
 
 /// Content rectangle of the main window in physical pixels.
-fn content_rect() -> kaze_shell::Rect {
+fn content_rect() -> bam_shell::Rect {
     let hwnd = main_hwnd();
     if hwnd == 0 {
-        return kaze_shell::Rect::default();
+        return bam_shell::Rect::default();
     }
     let (width, height) = window::client_size(hwnd);
-    kaze_shell::Layout::for_window(width, height, window::dpi_scale()).content
+    bam_shell::Layout::for_window(width, height, window::dpi_scale()).content
 }
 
 /// Creates the content browser of `tab_id` and loads `url` into it.
@@ -736,7 +739,7 @@ pub fn create_content_browser(tab_id: TabId, url: &str) {
 
     let browser_settings = BrowserSettings::default();
     let url = CefString::from(url);
-    let mut client = KazeClient::new(Role::Content(tab_id));
+    let mut client = BamClient::new(Role::Content(tab_id));
     browser_host_create_browser(
         Some(&window_info),
         Some(&mut client),
@@ -788,8 +791,8 @@ pub fn on_main_window_resized(width: i32, height: i32) {
 }
 
 fn layout_browsers(width: i32, height: i32) {
-    let layout = kaze_shell::Layout::for_window(width, height, window::dpi_scale());
-    let moves: Vec<(isize, kaze_shell::Rect)> = {
+    let layout = bam_shell::Layout::for_window(width, height, window::dpi_scale());
+    let moves: Vec<(isize, bam_shell::Rect)> = {
         let Ok(browsers) = BROWSERS.lock() else {
             return;
         };

@@ -28,22 +28,23 @@ mod imp {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetSystemMetrics,
-        GetWindowRect, IsZoomed, LoadCursorW, PostQuitMessage, RegisterClassExW, SendMessageW,
-        SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, CS_HREDRAW, CS_VREDRAW,
-        HTCAPTION, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
-        HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, NCCALCSIZE_PARAMS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-        SW_SHOWMAXIMIZED, SW_SHOWNA, WNDCLASSEXW, WM_CLOSE, WM_DESTROY, WM_NCCALCSIZE, WM_NCHITTEST,
-        WM_NCLBUTTONDOWN, WM_SIZE, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
-        WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+        GetWindowRect, IsZoomed, LoadCursorW, LoadImageW, PostQuitMessage, RegisterClassExW,
+        SendMessageW, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, CS_HREDRAW,
+        CS_VREDRAW, HTCAPTION, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT,
+        HTTOP, HTTOPLEFT, HTTOPRIGHT, ICON_BIG, ICON_SMALL, IDC_ARROW, IMAGE_ICON, LR_DEFAULTSIZE,
+        LR_LOADFROMFILE, NCCALCSIZE_PARAMS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNA,
+        WNDCLASSEXW, WM_CLOSE, WM_DESTROY, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SETICON,
+        WM_SIZE, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
+        WS_SYSMENU, WS_THICKFRAME,
     };
 
-    use kaze_shell::Rect;
+    use bam_shell::Rect;
 
     use super::super::host;
 
-    const CLASS_NAME: &str = "KazeMainWindow";
+    const CLASS_NAME: &str = "BamMainWindow";
 
     /// Resize grip in logical pixels (scaled by the window DPI).
     const RESIZE_GRIP: i32 = 6;
@@ -327,6 +328,41 @@ mod imp {
     pub fn show_main_window_maximized(hwnd: isize) {
         unsafe {
             ShowWindow(hwnd as HWND, SW_SHOWMAXIMIZED);
+        }
+    }
+
+    /// Loads the application icon from an `.ico` file and assigns it to the
+    /// window: `WM_SETICON` drives the taskbar button and Alt+Tab icon.
+    /// The window class itself has no icon resource because the executable is
+    /// CEF's generic `bootstrap.exe` (its resources cannot carry our icon).
+    pub fn set_window_icon(hwnd: isize, ico_path: &std::path::Path) {
+        let Some(path) = ico_path.to_str() else {
+            return;
+        };
+        let wide_path = wide(path);
+        unsafe {
+            let big = LoadImageW(
+                std::ptr::null_mut(),
+                wide_path.as_ptr(),
+                IMAGE_ICON,
+                0,
+                0,
+                LR_LOADFROMFILE | LR_DEFAULTSIZE,
+            );
+            let small = LoadImageW(
+                std::ptr::null_mut(),
+                wide_path.as_ptr(),
+                IMAGE_ICON,
+                16,
+                16,
+                LR_LOADFROMFILE,
+            );
+            if !big.is_null() {
+                SendMessageW(hwnd as HWND, WM_SETICON, ICON_BIG as WPARAM, big as LPARAM);
+            }
+            if !small.is_null() {
+                SendMessageW(hwnd as HWND, WM_SETICON, ICON_SMALL as WPARAM, small as LPARAM);
+            }
         }
     }
 

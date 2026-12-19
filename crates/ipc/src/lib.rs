@@ -2,7 +2,7 @@
 //! and the Rust shell.
 //!
 //! * UI -> shell: [`UiCommand`], sent as JSON over `window.cefQuery`.
-//! * shell -> UI: [`ShellEvent`], pushed with `window.__kazeEmit(event)` via
+//! * shell -> UI: [`ShellEvent`], pushed with `window.__bamEmit(event)` via
 //!   `Frame::execute_java_script`.
 //!
 //! Both are serialised with a `"type"` tag in camelCase, so the TypeScript

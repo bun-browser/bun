@@ -1,5 +1,5 @@
 [package]
-name = "kaze-ipc"
+name = "bam-ipc"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -24,14 +24,14 @@ fn switch_value(cmd: &CommandLine, name: &str) -> String {
 
 /// Directory with the built Svelte UI (contains `index.html`).
 ///
-/// Priority: `--ui=<dir|index.html>`, `KAZE_UI_DIR`, `<exe dir>/ui` (written
+/// Priority: `--ui=<dir|index.html>`, `BAM_UI_DIR`, `<exe dir>/ui` (written
 /// by `xtask bundle`), then the dev build output `ui/dist` in the source tree.
 fn resolve_ui_dir(cmd: &CommandLine) -> PathBuf {
     let from_switch = PathBuf::from(switch_value(cmd, "ui"));
     if !from_switch.as_os_str().is_empty() {
         return normalize_ui_dir(from_switch);
     }
-    if let Some(dir) = std::env::var_os("KAZE_UI_DIR").filter(|v| !v.is_empty()) {
+    if let Some(dir) = std::env::var_os("BAM_UI_DIR").filter(|v| !v.is_empty()) {
         return normalize_ui_dir(PathBuf::from(dir));
     }
     if let Ok(exe) = std::env::current_exe() {
@@ -72,9 +72,9 @@ pub fn run_main(main_args: &MainArgs, cmd_line: &CommandLine, sandbox_info: *mut
     let is_browser_process = cmd_line.has_switch(Some(&switch)) != 1;
 
     // The application object must be handed to `execute_process` as well:
-    // renderer subprocesses need `KazeApp::render_process_handler` to install
+    // renderer subprocesses need `BamApp::render_process_handler` to install
     // the renderer side of the message router (the JS `window.cefQuery`).
-    let mut app = host::KazeApp::new();
+    let mut app = host::BamApp::new();
     let ret = execute_process(Some(main_args), Some(&mut app), sandbox_info);
 
     if is_browser_process {
@@ -82,14 +82,14 @@ pub fn run_main(main_args: &MainArgs, cmd_line: &CommandLine, sandbox_info: *mut
     } else {
         // Subprocess (renderer, GPU, utility): CEF takes over and exits.
         let process_type = CefString::from(&cmd_line.switch_value(Some(&switch)));
-        eprintln!("[kaze] helper process: {process_type}");
+        eprintln!("[bam] helper process: {process_type}");
         assert!(ret >= 0, "cannot execute non-browser process");
         return;
     }
 
-    let profile = kaze_core::ProfilePaths::default_profile();
+    let profile = bam_core::ProfilePaths::default_profile();
     if let Err(err) = profile.ensure() {
-        eprintln!("[kaze] failed to create profile directories: {err}");
+        eprintln!("[bam] failed to create profile directories: {err}");
     }
 
     let mut settings = Settings {

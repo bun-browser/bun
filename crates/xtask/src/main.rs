@@ -1,12 +1,14 @@
 //! Small workspace task runner.
 //!
 //! Usage:
-//!   cargo run -p kaze-xtask -- bundle [--release]
+//!   cargo run -p bam-xtask -- bundle [--release]
 //!
-//! `bundle` mirrors what `bundle-cef-app kaze -o target/bundle` does from the
+//! `bundle` mirrors what `bundle-cef-app bam -o target/bundle` does from the
 //! upstream cef-rs repo: build the cdylib target, then assemble CEF runtime
-//! files, `kaze.dll`, `kaze.exe` (the sandbox bootstrap launcher) and the
-//! executable manifest under `target/bundle`.
+//! files, `bam.dll`, `bam.exe` (the sandbox bootstrap launcher) and the
+//! executable manifest under `target/bundle`. The built UI (`ui/dist`,
+//! including the icons) is copied to `target/bundle/ui`, where the loopback
+//! UI server and the window icon loader pick it up.
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -35,7 +37,7 @@ fn bundle(release: bool) {
         .join("bundle");
     std::fs::create_dir_all(&out).expect("failed to create target/bundle");
 
-    let exe = match cef::build_util::win::build_bundle(&out, "kaze", release) {
+    let exe = match cef::build_util::win::build_bundle(&out, "bam", release) {
         Ok(exe) => exe,
         Err(err) => {
             eprintln!("bundle failed: {err}");
@@ -43,8 +45,9 @@ fn bundle(release: bool) {
         }
     };
 
-    // The UI bundle (`ui/dist`) is served by the kaze:// scheme handler from
-    // `<bundle>/ui`.
+    // The UI bundle (`ui/dist`) is served by the loopback UI server from
+    // `<bundle>/ui`; `bam.ico` from the same directory becomes the window
+    // (taskbar) icon.
     let ui_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")

@@ -1,13 +1,13 @@
-# Kaze
+# Bam
 
 Минималистичный браузер на CEF (Chromium) с оболочкой на Rust и UI на Svelte.
 Цели v1: вкладки, адблок, приватность. Платформа v1: Windows x64.
 
 ## Статус
 
-- **M0 — готово:** Win32-окно + CEF в sandbox-режиме (bootstrap → `kaze.dll`),
+- **M0 — готово:** Win32-окно + CEF в sandbox-режиме (bootstrap → `bam.dll`),
   Svelte-UI, sandbox-процессы (renderer/GPU/storage), чистое закрытие, профиль в
-  `%LOCALAPPDATA%\Kaze\profiles\default`, лог хоста `logs/host.log`.
+  `%LOCALAPPDATA%\Bam\profiles\default`, лог хоста `logs/host.log`.
 - **M1 — готово (базовый браузер):**
   - frameless-окно (перетаскивание за UI, изменение размера, maximize/restore по
     рабочей области монитора, DPI awareness Per-Monitor-V2, центрирование);
@@ -20,14 +20,14 @@
   - омнибокс: нормализация ввода (URL / localhost / IPv4 / поиск DuckDuckGo,
     `javascript:`/`data:` не проходят как URL);
   - IPC UI ↔ shell через `CefMessageRouter` (`cefQuery` + JSON-протокол
-    `kaze-ipc`, push событий через `__kazeEmit`);
+    `bam-ipc`, push событий через `__bamEmit`);
   - горячие клавиши (глобально, через `CefKeyboardHandler`): Ctrl+T, Ctrl+W,
     Ctrl+L, Ctrl+R/F5, Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+1…9, Alt+←/→;
   - закрытие приложения по ✕ из UI / Alt+F4 с чистым shutdown.
 - **M1.5 — готово (restore + оптимизации):**
   - session restore: вкладки (title + url), активная вкладка и геометрия окна
     (нормальный прямоугольник + `maximized`) пишутся в
-    `%LOCALAPPDATA%\Kaze\profiles\default\session.json` атомарно (tmp + rename)
+    `%LOCALAPPDATA%\Bam\profiles\default\session.json` атомарно (tmp + rename)
     после каждого изменения и при закрытии; `--url=` при старте отключает
     восстановление (открывается только указанный адрес);
   - ленивое восстановление: после запуска грузится только активная вкладка,
@@ -35,7 +35,7 @@
     создаётся при первом клике;
   - авто-засыпание: неактивные вкладки выгружаются после 5 минут простоя или
     когда живых контент-браузеров больше 8 (LRU); при активации страница
-    перезагружается. Порог для тестов: `KAZE_TAB_IDLE_SECS=<сек>`;
+    перезагружается. Порог для тестов: `BAM_TAB_IDLE_SECS=<сек>`;
   - CEF-флаги против фоновой активности: `--disable-background-networking`,
     `--disable-component-update`, `--disable-domain-reliability`, `--no-pings`,
     `--disable-breakpad`, `--disable-sync`,
@@ -68,16 +68,23 @@
 ## Структура
 
 ```
-kaze/
+bam/
 ├─ crates/
-│  ├─ app/      бинарь kaze: CEF-хост, окно Win32, вкладки, IPC-мост, UI-сервер
+│  ├─ app/      бинарь bam: CEF-хост, окно Win32, вкладки, IPC-мост, UI-сервер
 │  ├─ core/     профили, нормализация URL, маппинг путей UI-бандла
 │  ├─ shell/    геометрия раскладки (sidebar + toolbar + content)
 │  ├─ ipc/      типизированный протокол UI <-> shell (serde, camelCase)
-│  └─ xtask/    сборка бандла `cargo run -p kaze-xtask -- bundle [--release]`
+│  └─ xtask/    сборка бандла `cargo run -p bam-xtask -- bundle [--release]`
 ├─ ui/          Svelte 5 + Vite 8 + TypeScript
 └─ Cargo.toml
 ```
+
+**Бренд:** Bam — белый контурный заяц на прозрачном фоне. Ассеты в
+`ui/public/`: `bam-icon.png` (заяц для сайдбара и new-tab экрана),
+`bam-logo.png` (горизонтальный логотип), `bam.ico` (многоразмерный 16…256 px).
+Иконка окна (панель задач, Alt+Tab) ставится в рантайме через `WM_SETICON` из
+`<bundle>/ui/bam.ico`: исполняемый файл бандла — это CEF `bootstrap.exe`, в
+ресурсы которого свой значок не встроить.
 
 ## Как устроено
 
@@ -96,7 +103,7 @@ kaze/
   браузерного процесса: `http://127.0.0.1:<эпhemeral-port>/s/<random-token>/`.
   Так UI получает нормальный origin (ES-модули работают без флагов), а сервер
   недоступен извне и не угадывается другими локальными процессами.
-- **Почему не `kaze://`:** в CEF 156 и 158 (проверено, sandbox и non-sandbox)
+- **Почему не `bam://`:** в CEF 156 и 158 (проверено, sandbox и non-sandbox)
   регистрация *любой* кастомной схемы ломает network service
   (`NetworkContext` → `VALIDATION_ERROR_DESERIALIZATION_FAILED`), и страницы
   перестают грузиться. Вернёмся к схеме, когда баг уйдёт в CEF.
@@ -106,7 +113,7 @@ kaze/
   обновление безопасности Chromium, после бампа прогонять сценарии из
   «Проверки».
 - **IPC:** UI → shell — `window.cefQuery({request: JSON(UiCommand), onSuccess,
-  onFailure})`; shell → UI — `Frame::ExecuteJavaScript("window.__kazeEmit(...)")`.
+  onFailure})`; shell → UI — `Frame::ExecuteJavaScript("window.__bamEmit(...)")`.
   Команды выполняются отложенной задачей на UI-потоке: `cef-rs`-роутер держит
   свои мьютексы во время `on_query_str`, и синхронные вызовы CEF изнутри
   (например `LoadURL` → `OnBeforeBrowse`) приводили бы к самодедлоку.
@@ -125,35 +132,35 @@ cd ui
 npm.cmd install
 npm.cmd run build          # -> ui/dist/index.html
 
-# 2. Бандл: target/bundle/{kaze.exe (bootstrap), kaze.dll, CEF 156, kaze.exe.manifest, ui/}
+# 2. Бандл: target/bundle/{bam.exe (bootstrap), bam.dll, CEF 156, bam.exe.manifest, ui/}
 cd ..
-cargo run -p kaze-xtask -- bundle          # debug; добавь --release для релиза
+cargo run -p bam-xtask -- bundle          # debug; добавь --release для релиза
 
 # 3. Запуск
-.\target\bundle\kaze.exe
-.\target\bundle\kaze.exe --url=https://example.com/   # открыть URL при старте
+.\target\bundle\bam.exe
+.\target\bundle\bam.exe --url=https://example.com/   # открыть URL при старте
 ```
 
-Полезные ключи: `--ui=<dir>` / `KAZE_UI_DIR` — свой каталог UI;
+Полезные ключи: `--ui=<dir>` / `BAM_UI_DIR` — свой каталог UI;
 `--remote-debugging-port=9333` — CDP для отладки обеих страниц
-(`http://127.0.0.1:9333/json/list`); `KAZE_TAB_IDLE_SECS=<сек>` — сократить
+(`http://127.0.0.1:9333/json/list`); `BAM_TAB_IDLE_SECS=<сек>` — сократить
 таймаут засыпания вкладок для тестов; `--url=<url>` — стартовать с указанной
 страницы без восстановления сессии.
 
-Лог хоста: `%LOCALAPPDATA%\Kaze\profiles\default\logs\host.log`
+Лог хоста: `%LOCALAPPDATA%\Bam\profiles\default\logs\host.log`
 (создание/закрытие браузеров, команды, старт/выход). CEF-лог (WARNING+):
 `logs\cef.log`.
 
 ## Тесты
 
 ```powershell
-cargo test -p kaze-core -p kaze-ipc -p kaze-shell
+cargo test -p bam-core -p bam-ipc -p bam-shell
 ```
 
-`kaze-core`: профили, нормализация URL (поиск/URL/localhost/IP, опасные схемы),
+`bam-core`: профили, нормализация URL (поиск/URL/localhost/IP, опасные схемы),
 разбор путей UI, сессия (round-trip, битый/чужой файл → нет сессии, атомарная
-замена файла); `kaze-ipc`: round-trip и точный JSON-формат команд (camelCase,
-`tabId`); `kaze-shell`: геометрия раскладки и DPI.
+замена файла); `bam-ipc`: round-trip и точный JSON-формат команд (camelCase,
+`tabId`); `bam-shell`: геометрия раскладки и DPI.
 
 ## Известные ограничения
 

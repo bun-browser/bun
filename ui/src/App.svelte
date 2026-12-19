@@ -14,12 +14,12 @@
   const loading = $derived(activeTab?.loading ?? false)
 
   onMount(() => {
-    window.__kazeEmit = (event: ShellEvent) => applyEvent(event)
-    window.__kazeFocusOmnibox = () => focusOmnibox()
+    window.__bamEmit = (event: ShellEvent) => applyEvent(event)
+    window.__bamFocusOmnibox = () => focusOmnibox()
     void send({ type: 'sync' })
     return () => {
-      window.__kazeEmit = undefined
-      window.__kazeFocusOmnibox = undefined
+      window.__bamEmit = undefined
+      window.__bamFocusOmnibox = undefined
     }
   })
 
@@ -128,8 +128,8 @@
       ondblclick={() => control('maximizeToggle')}
     >
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true">k</span>
-        <span class="brand-name">kaze</span>
+        <img class="brand-icon" src="./bam-icon.png" alt="" aria-hidden="true" draggable="false" />
+        <span class="brand-name">Bam</span>
       </div>
       <div class="window-controls">
         <button class="win-btn" aria-label="Minimize" onclick={() => control('minimize')}>
@@ -259,8 +259,8 @@
         <div class="backdrop">
           <div class="glow"></div>
           <div class="backdrop-inner">
-            <div class="backdrop-mark">k</div>
-            <h1 class="backdrop-title">kaze</h1>
+            <img class="backdrop-icon" src="./bam-icon.png" alt="" draggable="false" />
+            <h1 class="backdrop-title">Bam</h1>
             <p class="backdrop-tagline">a quiet browser</p>
           </div>
           <div class="backdrop-foot">CEF 156 · Svelte 5 · Rust shell</div>
@@ -302,23 +302,18 @@
     gap: 9px;
   }
 
-  .brand-mark {
-    display: grid;
-    place-items: center;
-    width: 22px;
-    height: 22px;
-    border-radius: 7px;
-    background: linear-gradient(145deg, #b9ccff, #7d9cf0);
-    color: #0f1220;
-    font-size: 13px;
-    font-weight: 700;
-    letter-spacing: -0.02em;
+  .brand-icon {
+    width: 26px;
+    height: 26px;
+    object-fit: contain;
+    filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.45));
+    pointer-events: none;
   }
 
   .brand-name {
-    font-size: 14px;
-    font-weight: 600;
-    letter-spacing: 0.04em;
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
     color: var(--text);
   }
 
@@ -695,26 +690,20 @@
     gap: 4px;
   }
 
-  .backdrop-mark {
-    display: grid;
-    place-items: center;
-    width: 56px;
-    height: 56px;
-    margin-bottom: 14px;
-    border-radius: 18px;
-    background: linear-gradient(145deg, #b9ccff, #7d9cf0);
-    color: #0f1220;
-    font-size: 30px;
-    font-weight: 700;
-    letter-spacing: -0.03em;
-    box-shadow: 0 18px 50px rgba(125, 156, 240, 0.28);
+  .backdrop-icon {
+    width: 118px;
+    height: 118px;
+    margin-bottom: 4px;
+    object-fit: contain;
+    filter: drop-shadow(0 12px 36px rgba(125, 156, 240, 0.3));
+    pointer-events: none;
   }
 
   .backdrop-title {
     margin: 0;
-    font-size: 34px;
-    font-weight: 300;
-    letter-spacing: 0.14em;
+    font-size: 38px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
     color: var(--text);
   }
 
