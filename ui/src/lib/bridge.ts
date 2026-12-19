@@ -126,6 +126,36 @@ export type ShieldConfig = {
   customLists: CustomListInfo[]
 }
 
+/** One installed Bam extension. */
+export type ExtensionInfo = {
+  id: string
+  name: string
+  version: string
+  description: string
+  enabled: boolean
+  /** `store` | `unpacked` | `file` */
+  source: string
+  /** Optional icon as a `data:` URL. */
+  icon: string | null
+  popup: boolean
+  background: boolean
+  badge: string
+  permissions: string[]
+  errors: string[]
+}
+
+/** Confirmation prompt shown before installing an extension (an empty `id`
+ *  means the extension could not be loaded and `description` is the error). */
+export type ExtensionInstallPrompt = {
+  id: string
+  name: string
+  version: string
+  description: string
+  icon: string | null
+  permissions: string[]
+  hosts: string[]
+}
+
 /** Active split view of a window: active tab on the left, `second` on the right. */
 export type SplitInfo = { second: number; ratio: number }
 
@@ -142,6 +172,8 @@ export type ShellEvent =
   | { type: 'historyChanged'; entries: HistoryEntryInfo[] }
   | { type: 'downloadsChanged'; downloads: DownloadInfo[] }
   | { type: 'shieldConfigChanged'; config: ShieldConfig }
+  | { type: 'extensionsChanged'; extensions: ExtensionInfo[] }
+  | { type: 'extensionInstallPrompt'; prompt: ExtensionInstallPrompt }
   | { type: 'transferPreview'; preview: TransferPreview }
   | { type: 'transferStatus'; status: TransferStatus }
 
@@ -157,6 +189,7 @@ export type MenuAction =
   | 'bookmarks'
   | 'history'
   | 'downloads'
+  | 'extensions'
   | 'settings'
   | 'widgets'
   | 'about'
@@ -226,6 +259,17 @@ export type UiCommand =
   | { type: 'setCustomLists'; lists: CustomListInfo[] }
   | { type: 'refreshCustomLists' }
   | { type: 'startElementPicker' }
+  | { type: 'requestExtensions' }
+  | { type: 'setExtensionEnabled'; id: string; enabled: boolean }
+  | { type: 'removeExtension'; id: string }
+  | { type: 'reloadExtension'; id: string }
+  | { type: 'loadUnpackedExtension' }
+  | { type: 'installExtensionFile' }
+  | { type: 'confirmExtensionInstall'; id: string }
+  | { type: 'cancelExtensionInstall'; id: string }
+  | { type: 'openExtensionPopup'; extId: string; anchor: MenuAnchor }
+  | { type: 'closeExtensionPopup' }
+  | { type: 'resizeExtensionPopup'; width: number; height: number }
 
 type CefQueryOptions = {
   request: string

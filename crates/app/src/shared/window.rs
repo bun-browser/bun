@@ -29,7 +29,12 @@ mod imp {
         ClientToScreen, CreateRoundRectRgn, CreateSolidBrush, GetMonitorInfoW, MonitorFromWindow,
         SetWindowRgn, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::Shell::{
+        SHBrowseForFolderW, SHGetPathFromIDListW, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS,
+        BROWSEINFOW,
+    };
     use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -1018,6 +1023,161 @@ mod imp {
             let mut point = POINT { x, y };
             ClientToScreen(owner as HWND, &mut point);
             (point.x, point.y)
+        }
+    }
+
+    // ── Extension popup window ───────────────────────────────────────────
+
+    const EXT_POPUP_CLASS_NAME: &str = "BamExtPopupWindow";
+    static EXT_POPUP_REGISTERED: AtomicBool = AtomicBool::new(false);
+
+    /// WndProc of the frameless extension popup: closes when it loses
+    /// activation (like the "⋮" menu) or on WM_CLOSE.
+    unsafe extern "system" fn ext_popup_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_ACTIVATE => {
+                if (wparam & 0xFFFF) == 0 {
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    return 0;
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            WM_CLOSE => {
+                host::close_ext_popup_by_hwnd(hwnd as isize);
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    unsafe fn register_ext_popup_class(instance: *mut core::ffi::c_void) -> Result<(), String> {
+        let class_name = wide(EXT_POPUP_CLASS_NAME);
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(ext_popup_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: instance,
+            hIcon: std::ptr::null_mut(),
+            hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
+            hbrBackground: CreateSolidBrush(MENU_BG_COLOR),
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: class_name.as_ptr(),
+            hIconSm: std::ptr::null_mut(),
+        };
+        if RegisterClassExW(&wc) == 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() != Some(1410) {
+                return Err(format!("RegisterClassExW (ext popup) failed: {err}"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn create_ext_popup_window(
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        owner: isize,
+        scale: f32,
+    ) -> Result<isize, String> {
+        unsafe {
+            let instance = GetModuleHandleW(std::ptr::null());
+            if !EXT_POPUP_REGISTERED.swap(true, Ordering::SeqCst) {
+                if let Err(err) = register_ext_popup_class(instance) {
+                    EXT_POPUP_REGISTERED.store(false, Ordering::SeqCst);
+                    return Err(err);
+                }
+            }
+            let class_name = wide(EXT_POPUP_CLASS_NAME);
+            let title = wide("Bam extension");
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                class_name.as_ptr(),
+                title.as_ptr(),
+                WS_POPUP | WS_CLIPCHILDREN,
+                x,
+                y,
+                w,
+                h,
+                owner as HWND,
+                std::ptr::null_mut(),
+                instance,
+                std::ptr::null(),
+            );
+            if hwnd.is_null() {
+                return Err(format!(
+                    "CreateWindowExW (ext popup) failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            apply_popup_region(hwnd, w, h, scale);
+            Ok(hwnd as isize)
+        }
+    }
+
+    pub fn show_ext_popup_window(hwnd: isize) {
+        unsafe {
+            ShowWindow(hwnd as HWND, SW_SHOW);
+            SetForegroundWindow(hwnd as HWND);
+        }
+    }
+
+    pub fn destroy_ext_popup_window(hwnd: isize) {
+        unsafe {
+            DestroyWindow(hwnd as HWND);
+        }
+    }
+
+    pub fn resize_ext_popup_window(hwnd: isize, x: i32, y: i32, w: i32, h: i32, scale: f32) {
+        unsafe {
+            let raw = hwnd as HWND;
+            SetWindowPos(raw, std::ptr::null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            apply_popup_region(raw, w, h, scale);
+        }
+    }
+
+    /// Native folder picker (used for "Load unpacked extension"). Honours the
+    /// `BAM_DIALOG_PATH` dev/test hook.
+    pub fn open_folder_dialog(owner: isize, title: &str) -> Option<PathBuf> {
+        if let Some(path) = dialog_override() {
+            return Some(path);
+        }
+        unsafe {
+            let title_w = wide(title);
+            let mut display = vec![0u16; 260];
+            let bi = BROWSEINFOW {
+                hwndOwner: owner as HWND,
+                pidlRoot: std::ptr::null_mut(),
+                pszDisplayName: display.as_mut_ptr(),
+                lpszTitle: title_w.as_ptr(),
+                ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
+                lpfn: None,
+                lParam: 0,
+                iImage: 0,
+            };
+            let pidl = SHBrowseForFolderW(&bi);
+            if pidl.is_null() {
+                return None;
+            }
+            let mut path = vec![0u16; 1024];
+            let ok = SHGetPathFromIDListW(pidl, path.as_mut_ptr());
+            CoTaskMemFree(pidl as *const core::ffi::c_void);
+            if ok == 0 {
+                return None;
+            }
+            let len = path.iter().position(|&c| c == 0).unwrap_or(0);
+            if len == 0 {
+                return None;
+            }
+            Some(PathBuf::from(OsString::from_wide(&path[..len])))
         }
     }
 

@@ -8,6 +8,8 @@
     send,
     type BookmarkInfo,
     type DownloadInfo,
+    type ExtensionInfo,
+    type ExtensionInstallPrompt,
     type HistoryEntryInfo,
     type SearchEngine,
     type ShellEvent,
@@ -23,8 +25,8 @@
   } from './lib/bridge'
 
   // In-UI overlay pages: the Settings dialog and the internal library pages
-  // (Bookmarks / History / Downloads). Only one is open at a time.
-  type Panel = 'none' | 'settings' | 'bookmarks' | 'history' | 'downloads'
+  // (Bookmarks / History / Downloads / Extensions). Only one is open at a time.
+  type Panel = 'none' | 'settings' | 'bookmarks' | 'history' | 'downloads' | 'extensions'
 
   let tabs = $state<TabInfo[]>([])
   let activeId = $state<number | null>(null)
@@ -121,6 +123,61 @@
   function pickElement() {
     closePanel()
     void send({ type: 'startElementPicker' })
+  }
+
+  // ── Bam Extensions ──────────────────────────────────────────────────────
+  let extensions = $state<ExtensionInfo[]>([])
+  let installPrompt = $state<ExtensionInstallPrompt | null>(null)
+
+  function onExtensionIconClick(ext: ExtensionInfo, e: MouseEvent) {
+    if (!ext.popup) {
+      void send({ type: 'menuAction', action: 'extensions' })
+      return
+    }
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    void send({
+      type: 'openExtensionPopup',
+      extId: ext.id,
+      anchor: {
+        x: Math.round(rect.left),
+        y: Math.round(rect.top),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+      },
+    })
+  }
+
+  function openExtensionPopupFromPage(ext: ExtensionInfo) {
+    void send({
+      type: 'openExtensionPopup',
+      extId: ext.id,
+      anchor: { x: 0, y: 0, width: 0, height: 0 },
+    })
+  }
+
+  function confirmInstall() {
+    const prompt = installPrompt
+    if (!prompt) return
+    installPrompt = null
+    if (prompt.id) void send({ type: 'confirmExtensionInstall', id: prompt.id })
+  }
+
+  function cancelInstall() {
+    const prompt = installPrompt
+    if (!prompt) return
+    installPrompt = null
+    if (prompt.id) void send({ type: 'cancelExtensionInstall', id: prompt.id })
+  }
+
+  function extensionIconLetter(ext: ExtensionInfo): string {
+    return (ext.name.trim().charAt(0) || '?').toUpperCase()
+  }
+
+  function extensionSourceLabel(source: string): string {
+    if (source === 'store') return 'Chrome Web Store'
+    if (source === 'unpacked') return 'Unpacked'
+    if (source === 'file') return 'Local file'
+    return source
   }
 
   // ── Settings (Zen-style navigation + section cards, opened via "⋮") ──
@@ -785,7 +842,12 @@
   }
 
   function openPageFromShell(page: string) {
-    if (page === 'bookmarks' || page === 'history' || page === 'downloads') {
+    if (
+      page === 'bookmarks' ||
+      page === 'history' ||
+      page === 'downloads' ||
+      page === 'extensions'
+    ) {
       panel = page
       librarySearch = ''
       historySearch = ''
@@ -968,6 +1030,14 @@
     if (event.type === 'shieldConfigChanged') {
       shieldConfig = event.config
       if (!customFiltersDirty) customFiltersDraft = event.config.customFilters
+      return
+    }
+    if (event.type === 'extensionsChanged') {
+      extensions = event.extensions
+      return
+    }
+    if (event.type === 'extensionInstallPrompt') {
+      installPrompt = event.prompt
       return
     }
     if (event.type !== 'tabsChanged') return
@@ -1596,6 +1666,23 @@
         >
           <svg viewBox="0 0 16 16" width="15" height="15"><path d="M8 1.6l5 1.9v4.3c0 3-2.1 5.2-5 6.6-2.9-1.4-5-3.6-5-6.6V3.5l5-1.9z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></svg>
         </button>
+        {#each extensions.filter((ext) => ext.enabled) as ext (ext.id)}
+          <button
+            class="tool-btn ext-tool-btn"
+            aria-label={ext.name}
+            title={ext.popup ? ext.name : `${ext.name} — manage extensions`}
+            onclick={(e) => onExtensionIconClick(ext, e)}
+          >
+            {#if ext.icon}
+              <img class="ext-tool-icon" src={ext.icon} alt="" draggable="false" />
+            {:else}
+              <span class="ext-tool-letter" aria-hidden="true">{extensionIconLetter(ext)}</span>
+            {/if}
+            {#if ext.badge}
+              <span class="tool-badge ext-badge" aria-hidden="true">{ext.badge.slice(0, 4)}</span>
+            {/if}
+          </button>
+        {/each}
         <button
           bind:this={moreBtnEl}
           class="tool-btn"
@@ -2338,6 +2425,77 @@
             </div>
           </div>
         </div>
+      {:else if panel === 'extensions'}
+        <div class="settings-overlay" role="presentation" onpointerdown={onOverlayDown}>
+          <div class="settings-window library-window extensions-window" role="dialog" aria-modal="true" aria-label="Extensions">
+            <div class="library-head">
+              <h2 class="library-title">Extensions</h2>
+              <div class="ext-head-actions">
+                <button class="btn" onclick={() => send({ type: 'loadUnpackedExtension' })}>Load unpacked…</button>
+                <button class="btn" onclick={() => send({ type: 'installExtensionFile' })}>Install from file…</button>
+              </div>
+              <button class="panel-close" aria-label="Close" title="Close (Esc)" onclick={closePanel}>
+                <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+              </button>
+            </div>
+            <div class="library-scroll">
+              {#if extensions.length === 0}
+                <div class="library-empty">
+                  <p>No extensions installed.</p>
+                  <p class="library-empty-sub">
+                    Open chromewebstore.google.com and press “Install in Bam”, or load an unpacked
+                    folder / .crx / .zip file. Ad blocking is handled by the built-in Shield.
+                  </p>
+                </div>
+              {:else}
+                {#each extensions as ext (ext.id)}
+                  <div class="ext-row" class:disabled={!ext.enabled}>
+                    <span class="ext-icon" aria-hidden="true">
+                      {#if ext.icon}
+                        <img src={ext.icon} alt="" draggable="false" />
+                      {:else}
+                        {extensionIconLetter(ext)}
+                      {/if}
+                    </span>
+                    <div class="ext-info">
+                      <div class="ext-top">
+                        <span class="lib-title">{ext.name}</span>
+                        {#if ext.version}<span class="ext-version">v{ext.version}</span>{/if}
+                        <span class="ext-source">{extensionSourceLabel(ext.source)}</span>
+                      </div>
+                      {#if ext.description}
+                        <span class="ext-desc">{ext.description}</span>
+                      {/if}
+                      <span class="ext-meta">
+                        {#if ext.popup}popup{/if}{#if ext.popup && ext.background} · {/if}{#if ext.background}background{/if}{#if (ext.popup || ext.background) && ext.permissions.length} · {/if}{#if ext.permissions.length}{ext.permissions.join(', ')}{/if}
+                      </span>
+                      {#if ext.errors.length}
+                        <span class="ext-error">{ext.errors.join(' · ')}</span>
+                      {/if}
+                    </div>
+                    <div class="download-actions">
+                      {#if ext.popup && ext.enabled}
+                        <button class="lib-btn" onclick={() => openExtensionPopupFromPage(ext)}>Open</button>
+                      {/if}
+                      <button class="lib-btn" title="Reload" aria-label="Reload extension" onclick={() => send({ type: 'reloadExtension', id: ext.id })}>⟳</button>
+                      <button class="lib-btn danger" title="Remove" aria-label="Remove extension" onclick={() => send({ type: 'removeExtension', id: ext.id })}>×</button>
+                      <button
+                        class="toggle"
+                        class:on={ext.enabled}
+                        role="switch"
+                        aria-checked={ext.enabled}
+                        aria-label={`Enable ${ext.name}`}
+                        onclick={() => send({ type: 'setExtensionEnabled', id: ext.id, enabled: !ext.enabled })}
+                      >
+                        <span class="toggle-knob"></span>
+                      </button>
+                    </div>
+                  </div>
+                {/each}
+              {/if}
+            </div>
+          </div>
+        </div>
       {:else if isNewTab}
         <div class="backdrop">
           <div class="glow"></div>
@@ -2381,6 +2539,60 @@
           {item.label}
         </button>
       {/each}
+    </div>
+  {/if}
+
+  {#if installPrompt}
+    <div class="install-overlay" role="presentation" onpointerdown={(e) => e.target === e.currentTarget && cancelInstall()}>
+      <div class="install-modal" role="dialog" aria-modal="true" aria-label={installPrompt.id ? 'Install extension' : 'Extension error'}>
+        {#if installPrompt.id}
+          <div class="install-head">
+            {#if installPrompt.icon}
+              <img class="install-icon" src={installPrompt.icon} alt="" />
+            {:else}
+              <span class="install-icon install-icon-letter">{installPrompt.name.trim().charAt(0).toUpperCase() || '?'}</span>
+            {/if}
+            <div class="install-head-text">
+              <span class="install-title">{installPrompt.name}</span>
+              {#if installPrompt.version}<span class="install-version">v{installPrompt.version}</span>{/if}
+            </div>
+          </div>
+          {#if installPrompt.description}
+            <p class="install-desc">{installPrompt.description}</p>
+          {/if}
+          {#if installPrompt.permissions.length || installPrompt.hosts.length}
+            <div class="install-perms">
+              <span class="install-perms-title">Permissions</span>
+              <div class="install-chips">
+                {#each installPrompt.permissions as perm (perm)}
+                  <span class="install-chip">{perm}</span>
+                {/each}
+                {#each installPrompt.hosts as host (host)}
+                  <span class="install-chip host">{host}</span>
+                {/each}
+              </div>
+            </div>
+            <p class="install-note">
+              Bam runs simple extensions with a built-in compatibility layer: content scripts,
+              popups, background pages and storage. Heavy Chrome APIs are not available.
+            </p>
+          {/if}
+          <div class="install-actions">
+            <button class="btn" onclick={cancelInstall}>Cancel</button>
+            <button class="btn primary" onclick={confirmInstall}>Add extension</button>
+          </div>
+        {:else}
+          <div class="install-head">
+            <div class="install-head-text">
+              <span class="install-title">{installPrompt.name || 'Cannot load extension'}</span>
+            </div>
+          </div>
+          <p class="install-desc">{installPrompt.description}</p>
+          <div class="install-actions">
+            <button class="btn primary" onclick={cancelInstall}>Close</button>
+          </div>
+        {/if}
+      </div>
     </div>
   {/if}
 
@@ -5054,5 +5266,273 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
+  }
+
+  /* ── Bam Extensions ─────────────────────────────────────────────────── */
+
+  .ext-tool-btn {
+    overflow: visible;
+  }
+
+  .ext-tool-icon {
+    width: 17px;
+    height: 17px;
+    object-fit: contain;
+    pointer-events: none;
+    border-radius: 4px;
+  }
+
+  .ext-tool-letter {
+    display: grid;
+    place-items: center;
+    width: 17px;
+    height: 17px;
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--accent) 30%, transparent);
+    color: var(--text);
+    font-size: 10.5px;
+    font-weight: 700;
+    line-height: 1;
+    pointer-events: none;
+  }
+
+  .ext-badge {
+    max-width: 28px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .extensions-window {
+    width: min(760px, 100%);
+    height: min(620px, 100%);
+  }
+
+  .ext-head-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .ext-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 12px 12px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  .ext-row.disabled {
+    opacity: 0.62;
+  }
+
+  .ext-icon {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--accent) 24%, transparent);
+    color: var(--text);
+    font-size: 15px;
+    font-weight: 700;
+    overflow: hidden;
+  }
+
+  .ext-icon img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+
+  .ext-info {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .ext-top {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .ext-top .lib-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ext-version {
+    flex: none;
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .ext-source {
+    flex: none;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    font-size: 10.5px;
+    color: var(--muted);
+  }
+
+  .ext-desc {
+    font-size: 12.5px;
+    color: var(--text-soft, var(--text));
+    overflow: hidden;
+    text-overflow: ellipsis;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  .ext-meta {
+    font-size: 11px;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
+
+  .ext-error {
+    font-size: 11.5px;
+    color: #ff9a9a;
+    overflow-wrap: anywhere;
+  }
+
+  .ext-row .download-actions {
+    flex: none;
+    align-items: center;
+  }
+
+  /* Extension install confirmation modal */
+
+  .install-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 200;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+    background: rgba(6, 8, 14, 0.52);
+    backdrop-filter: blur(3px);
+  }
+
+  .install-modal {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: min(440px, 100%);
+    padding: 20px;
+    border-radius: 16px;
+    border: 1px solid var(--border);
+    background: var(--panel-grad, var(--sidebar));
+    color: var(--text);
+    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5);
+  }
+
+  .install-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .install-icon {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    object-fit: contain;
+    background: color-mix(in srgb, var(--accent) 24%, transparent);
+    font-size: 18px;
+    font-weight: 700;
+  }
+
+  .install-icon-letter {
+    color: var(--text);
+  }
+
+  .install-head-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .install-title {
+    font-size: 16px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+  }
+
+  .install-version {
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .install-desc {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--text-soft, var(--text));
+    overflow-wrap: anywhere;
+  }
+
+  .install-perms {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .install-perms-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  .install-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-height: 120px;
+    overflow-y: auto;
+  }
+
+  .install-chip {
+    padding: 3px 8px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    font-size: 11.5px;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+
+  .install-chip.host {
+    color: var(--muted);
+  }
+
+  .install-note {
+    margin: 0;
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--muted);
+  }
+
+  .install-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 4px;
   }
 </style>

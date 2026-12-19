@@ -61,6 +61,7 @@ pub fn init_router() {
         <BrowserSideRouter as MessageRouterBrowserSide>::new(MessageRouterConfig::default());
     router.add_handler(Arc::new(ShellHandler), false);
     router.add_handler(Arc::new(CosmeticHandler), false);
+    router.add_handler(Arc::new(ExtRpcHandler), false);
     let _ = ROUTER.set(router);
 }
 
@@ -266,5 +267,101 @@ impl BrowserSideHandler for CosmeticHandler {
         let mut task = SendQueryResponse::new(callback, json);
         post_task(ThreadId::UI, Some(&mut task));
         true
+    }
+}
+
+// Runs an extension RPC (`extRpc`) outside of the router callback.
+wrap_task! {
+    struct ExtRpcTask {
+        browser: Browser,
+        frame: Option<Frame>,
+        value: serde_json::Value,
+        callback: Arc<Mutex<dyn BrowserSideCallback>>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            super::extensions::handle_rpc(
+                self.browser.clone(),
+                self.frame.clone(),
+                self.value.clone(),
+                Arc::clone(&self.callback),
+            );
+        }
+    }
+}
+
+// Starts a Chrome Web Store CRX download outside of the router callback.
+wrap_task! {
+    struct StoreInstallTask {
+        window: tabs::WindowId,
+        ext_id: String,
+        callback: Arc<Mutex<dyn BrowserSideCallback>>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            super::extensions::install_from_store(
+                self.window,
+                self.ext_id.clone(),
+                Arc::clone(&self.callback),
+            );
+        }
+    }
+}
+
+/// Handles queries from extension surfaces and web content:
+/// * `{"type":"extRpc",...}` — chrome.* API calls from popup / background
+///   pages and injected content scripts (extension and content browsers only);
+/// * `{"type":"storeInstall","id":"<ext id>"}` — the "Install in Bam" button
+///   on chromewebstore.google.com (content browsers only).
+struct ExtRpcHandler;
+
+impl BrowserSideHandler for ExtRpcHandler {
+    fn on_query_str(
+        &self,
+        browser: Option<Browser>,
+        frame: Option<Frame>,
+        _query_id: i64,
+        request: &str,
+        _persistent: bool,
+        callback: Arc<Mutex<dyn BrowserSideCallback>>,
+    ) -> bool {
+        let Some(browser) = browser else {
+            return false;
+        };
+        // UI surfaces belong to ShellHandler only.
+        if super::host::trusted_window(browser.identifier()).is_some() {
+            return false;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(request) else {
+            return false;
+        };
+        match value.get("type").and_then(|kind| kind.as_str()).unwrap_or("") {
+            "extRpc" => {
+                if !super::host::is_ext_or_content_browser(browser.identifier()) {
+                    return false;
+                }
+                let mut task = ExtRpcTask::new(browser, frame, value, callback);
+                post_task(ThreadId::UI, Some(&mut task));
+                true
+            }
+            "storeInstall" => {
+                let Some(window) = super::host::window_of_browser(browser.identifier()) else {
+                    return false;
+                };
+                let Some(ext_id) = value
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+                else {
+                    return false;
+                };
+                let mut task = StoreInstallTask::new(window, ext_id, callback);
+                post_task(ThreadId::UI, Some(&mut task));
+                true
+            }
+            _ => false,
+        }
     }
 }

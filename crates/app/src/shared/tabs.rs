@@ -28,7 +28,7 @@ use bam_ipc::{
     SplitSide, TabId, TabInfo, UiCommand, WindowAction,
 };
 
-use super::{adblock, bridge, host, window};
+use super::{adblock, bridge, extensions, host, window};
 
 pub const NEWTAB_TITLE: &str = "New tab";
 
@@ -906,6 +906,7 @@ pub fn handle_command(window: WindowId, cmd: UiCommand) -> Result<(), String> {
             super::transfer::emit_last_status();
             super::library::emit_bookmarks();
             emit_shield_config();
+            extensions::emit_extensions();
             Ok(())
         }
         UiCommand::Navigate { url } => navigate_active(window, &url),
@@ -1101,6 +1102,57 @@ pub fn handle_command(window: WindowId, cmd: UiCommand) -> Result<(), String> {
             host::start_element_picker(window);
             Ok(())
         }
+        UiCommand::RequestExtensions => {
+            extensions::emit_extensions();
+            Ok(())
+        }
+        UiCommand::SetExtensionEnabled { id, enabled } => {
+            if host::is_ephemeral() {
+                return Err("extensions are disabled in ephemeral sessions".into());
+            }
+            extensions::set_enabled(window, &id, enabled);
+            Ok(())
+        }
+        UiCommand::RemoveExtension { id } => {
+            extensions::remove(&id);
+            Ok(())
+        }
+        UiCommand::ReloadExtension { id } => {
+            extensions::reload_extension(window, &id);
+            Ok(())
+        }
+        UiCommand::LoadUnpackedExtension => {
+            if host::is_ephemeral() {
+                return Err("extensions are disabled in ephemeral sessions".into());
+            }
+            extensions::load_unpacked_dialog(window);
+            Ok(())
+        }
+        UiCommand::InstallExtensionFile => {
+            if host::is_ephemeral() {
+                return Err("extensions are disabled in ephemeral sessions".into());
+            }
+            extensions::install_from_file_dialog(window);
+            Ok(())
+        }
+        UiCommand::ConfirmExtensionInstall { id } => extensions::confirm_install(window, &id),
+        UiCommand::CancelExtensionInstall { id } => {
+            extensions::cancel_install(&id);
+            Ok(())
+        }
+        UiCommand::OpenExtensionPopup { ext_id, anchor } => {
+            host::close_menu(window);
+            host::close_findbar(window);
+            extensions::open_popup(window, &ext_id, Some(anchor))
+        }
+        UiCommand::CloseExtensionPopup => {
+            extensions::close_popup();
+            Ok(())
+        }
+        UiCommand::ResizeExtensionPopup { width, height } => {
+            extensions::resize_popup(width, height);
+            Ok(())
+        }
     }
 }
 
@@ -1119,6 +1171,7 @@ fn menu_action(window: WindowId, action: MenuAction) -> Result<(), String> {
         MenuAction::Bookmarks => open_page(window, "bookmarks"),
         MenuAction::History => open_page(window, "history"),
         MenuAction::Downloads => open_page(window, "downloads"),
+        MenuAction::Extensions => open_page(window, "extensions"),
         MenuAction::Settings => open_settings(window, "general"),
         MenuAction::Widgets => open_settings(window, "widgets"),
         MenuAction::About => open_settings(window, "about"),
@@ -1135,6 +1188,7 @@ pub fn open_page(window: WindowId, name: &str) -> Result<(), String> {
     touch_window(window);
     host::close_menu(window);
     host::close_findbar(window);
+    extensions::close_popup();
     let browsers = {
         let mut guard = REGISTRY.lock().map_err(|_| "tabs state poisoned")?;
         let reg = guard.as_mut().ok_or("tabs not initialized")?;
@@ -1150,6 +1204,7 @@ pub fn open_page(window: WindowId, name: &str) -> Result<(), String> {
         "bookmarks" => super::library::emit_bookmarks(),
         "history" => super::library::emit_history(),
         "downloads" => super::library::emit_downloads(),
+        "extensions" => extensions::emit_extensions(),
         _ => {}
     }
     let clean: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
@@ -1167,6 +1222,7 @@ pub fn open_settings(window: WindowId, section: &str) -> Result<(), String> {
     touch_window(window);
     host::close_menu(window);
     host::close_findbar(window);
+    extensions::close_popup();
     let browsers = {
         let mut guard = REGISTRY.lock().map_err(|_| "tabs state poisoned")?;
         let reg = guard.as_mut().ok_or("tabs not initialized")?;
@@ -1191,6 +1247,7 @@ pub fn open_settings(window: WindowId, section: &str) -> Result<(), String> {
 pub fn set_overlay(window: WindowId, visible: bool) -> Result<(), String> {
     if visible {
         host::close_findbar(window);
+        extensions::close_popup();
     }
     let browsers = {
         let mut guard = REGISTRY.lock().map_err(|_| "tabs state poisoned")?;
@@ -1592,6 +1649,75 @@ pub fn active_content_browser(window: WindowId) -> Option<Browser> {
     active_browser(window)
 }
 
+/// `(tab id, url, title, active)` of every tab of `window` (used by the
+/// extension `chrome.tabs` shim).
+pub fn extension_tabs_snapshot(window: WindowId) -> Vec<(u32, String, String, bool)> {
+    let Ok(guard) = REGISTRY.lock() else {
+        return Vec::new();
+    };
+    let Some(state) = guard.as_ref().and_then(|reg| reg.window(window)) else {
+        return Vec::new();
+    };
+    state
+        .tabs
+        .iter()
+        .map(|tab| {
+            (
+                tab.id,
+                tab.url.clone(),
+                tab.title.clone(),
+                tab.id == state.active,
+            )
+        })
+        .collect()
+}
+
+/// Content browser of `tab_id` (used by `chrome.tabs.sendMessage`).
+pub fn extension_content_browser(tab_id: u32) -> Option<Browser> {
+    let guard = REGISTRY.lock().ok()?;
+    let reg = guard.as_ref()?;
+    for state in &reg.windows {
+        if let Some(tab) = state.tabs.iter().find(|t| t.id == tab_id) {
+            return tab.browser.clone();
+        }
+    }
+    None
+}
+
+/// Opens `url` in a new active tab of `window` on behalf of an extension
+/// (`chrome.tabs.create`). Returns `(tab id, url)`.
+pub fn extension_new_tab(window: WindowId, url: Option<&str>) -> Option<(u32, String)> {
+    touch_window(window);
+    host::close_menu(window);
+    host::close_findbar(window);
+    extensions::close_popup();
+    let (tab_id, target, to_hide) = {
+        let mut guard = REGISTRY.lock().ok()?;
+        let reg = guard.as_mut()?;
+        let id = reg.fresh_tab_id();
+        let state = reg.window_mut(window)?;
+        state.overlay_visible = false;
+        let to_hide = state.visible_browsers();
+        state.split = None;
+        state.tabs.push(Tab::new_tab(id));
+        state.active = id;
+        (id, url.map(str::to_string), to_hide)
+    };
+    for (tab, browser) in to_hide {
+        host::show_content_browser(window, tab, &browser, false);
+    }
+    host::focus_ui(window);
+    emit_tabs(window);
+    let opened = match &target {
+        Some(target) => {
+            let _ = navigate_active(window, target);
+            target.clone()
+        }
+        None => bam_core::url::NEWTAB_URL.to_string(),
+    };
+    Some((tab_id, opened))
+}
+
 /// Gives keyboard focus back to the active page of `window`.
 pub fn focus_active_content(window: WindowId) {
     let guard = match REGISTRY.lock() {
@@ -1656,6 +1782,7 @@ pub fn navigate_active(window: WindowId, input: &str) -> Result<(), String> {
     touch_window(window);
     host::close_menu(window);
     host::close_findbar(window);
+    extensions::close_popup();
     let engine = REGISTRY
         .lock()
         .ok()
@@ -1737,6 +1864,7 @@ pub fn new_tab(window: WindowId, url: Option<&str>) {
     touch_window(window);
     host::close_menu(window);
     host::close_findbar(window);
+    extensions::close_popup();
     let to_hide = {
         let Ok(mut guard) = REGISTRY.lock() else {
             return;
@@ -1773,6 +1901,7 @@ pub fn activate_tab(window: WindowId, tab_id: TabId) {
     touch_window(window);
     host::close_menu(window);
     host::close_findbar(window);
+    extensions::close_popup();
     enum Plan {
         Swapped {
             browsers: Vec<(TabId, Browser)>,
@@ -1918,6 +2047,7 @@ pub fn activate_tab(window: WindowId, tab_id: TabId) {
 pub fn close_tab(window: WindowId, tab_id: TabId) {
     host::close_menu(window);
     host::close_findbar(window);
+    extensions::close_popup();
     struct Closed {
         destroyed: Option<Browser>,
         layout_touched: bool,

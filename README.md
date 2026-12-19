@@ -96,12 +96,44 @@
     перезагружается. Счётчик сбрасывается на каждый новый документ,
     обновления UI троттлятся (250 мс); при `BAM_ADBLOCK_LOG=1` в `host.log`
     пишутся заблокированные URL и решения косметики;
-  - **ограничения:** scriptlets (`##+js(...)`) не исполняются (нет ресурсов
-    scriptlet-движка), `$redirect` игнорируется (запрос просто блокируется),
-    косметика применяется после загрузки (возможна кратковременная вспышка),
-    на `localhost`/`127.0.0.1` generic-косметика отключена самим EasyList
-    (`$generichide`-исключение), после паузы щита скрипты могут осесть в
-    memory-кэше рендерера.
+  - **Shield до уровня uBlock — готово:**
+    - bundle ресурсов `lists/resources.json` (26 scriptlet/redirect-ресурсов:
+      `set-constant`, `abort-on-property-read/write`, `prevent-setTimeout/Interval`,
+      `noeval`, `nowebrtc`, `addEventListener-defuser`, `remove-attr/class`,
+      `json-prune`; redirect-ресурсы `noopjs/noop.txt/css/html/json`, `1x1.gif`,
+      `noop-0.1s.mp3`, заглушки google-analytics/googletagservices/
+      googlesyndication/adsbygoogle/doubleclick/amazon, `noop-vast2/3.xml`,
+      `noop-vmap1.xml`); `adblock-rust` собран с feature `css-validation`;
+    - **сетевые действия:** `$redirect` подменяет URL на `data:`-ресурс
+      (`request.set_url`), `$removeparam` переписывает URL запроса (работает для
+      document/subdocument/xhr — ограничение `adblock-rust`), обычная блокировка
+      — `RV_CANCEL`;
+    - **процедурные косметические фильтры:** `CosmeticHandler` возвращает JSON
+      `{css, procedural, generichide}`; JS-бутстрап применяет CSS и процедурные
+      операторы (`:has-text`, `:min-text-length`, `:upward`, `:matches-attr`,
+      `:matches-css`/`-before`/`-after`, `:matches-path`, `:xpath`, `:remove`,
+      `:style`, `:remove-attr`, `:remove-class`) с `MutationObserver`;
+    - **скриплеты `##+js(...)`:** инжектятся в `on_load_end` (не на
+      document-start — ограничение `CefFrame::ExecuteJavaScript`), поэтому
+      страница может успеть выполнить часть скриптов до инъекции;
+    - **UI Settings → Privacy & Security → Filter lists & My filters:**
+      тумблеры 6 встроенных списков (`disabled_lists`), textarea «My filters»
+      (`custom_filters`, uBlock-совместимые правила: сетевые, `$redirect`,
+      `$removeparam`, косметика, процедурные, скриплеты), **Custom filter
+      lists** (URL списка `.txt`, скачивание через WinHTTP с лимитом 8 МБ,
+      кэш в `profile/lists-cache/<fnv>.txt`, тумблер/удаление/Refresh lists),
+      **Block element…** (элемент-пикер/zapper: Ctrl+Shift+E или кнопка; правило
+      `<host>##<селектор>` с одноразовым токеном добавляется в My filters и
+      применяется сразу);
+    - после изменения настроек движок пересобирается в фоне, активные страницы
+      перезагружаются, конфиг рассылается во все окна (`shieldConfigChanged`);
+    - **ограничения:** скриплеты не document-start; `$removeparam` — не для
+      script; hostname-якорь с портом (`||127.0.0.1:8765/...`) в `adblock-rust`
+      не матчится (использовать path-правила); `generichide` EasyList отключает
+      generic-косметику на `127.0.0.1`/`localhost`; на страницах расширений и
+      loopback-UI Shield не применяется; после паузы щита скрипты могут осесть в
+      memory-кэше рендерера; косметика применяется после загрузки (возможна
+      кратковременная вспышка).
 - **M3 — готово (приватность):**
   - **сторонние cookies:** `CookieAccessFilter` (`can_send_cookie` /
     `can_save_cookie`) сравнивает сайт cookie с first-party сайтом запроса.
@@ -147,8 +179,9 @@
     поверх главного, без рамки, со скруглённой областью; отдельный
     CEF-браузер роли `Menu` со страницей `menu.html` из того же UI-бандла,
     сервится тем же loopback-сервером). Пункты: New Tab (Ctrl+T), New Window
-    (Ctrl+N), Bookmarks (Ctrl+B), History (Ctrl+H), Downloads (Ctrl+J), Widgets,
-    Settings (Ctrl+,), About Bam, Exit (Alt+F4); навигация стрелками/Home/End,
+    (Ctrl+N), Bookmarks (Ctrl+B), History (Ctrl+H), Downloads (Ctrl+J),
+    Extensions, Widgets, Settings (Ctrl+,), About Bam, Exit (Alt+F4); навигация
+    стрелками/Home/End,
     Esc закрывает, потеря активации (клик вне меню) закрывает; страница сама
     сообщает высоту (`ResizeMenu`), окно подстраивается и прижимается к
     рабочей области монитора;
@@ -165,7 +198,8 @@
       buttons»;
     - Widgets: карточка Shield (счётчик, пауза на сайте / везде, статус),
       «Pin Shield to the sidebar»;
-    - Privacy & Security: мастер-переключатель Shield и сводка защит;
+    - Privacy & Security: мастер-переключатель Shield, сводка защит, «Filter
+      lists & My filters» (тумблеры списков, My filters, custom lists, picker);
     - Shortcuts: реальные горячие клавиши; About: движок и стек;
     - поиск фильтрует строки по всем разделам, Esc очищает поиск / закрывает;
   - значения `ui` (`sidebarSide`, `sidebarWidth`, `toolbarHeight`, `tabHeight`,
@@ -217,6 +251,68 @@
   - `--ephemeral`: полные снимки отключены (лёгкий ключ работает); для
     тестов/автоматизации диалогов есть dev-хук `BAM_DIALOG_PATH=<файл>` —
     Save/Open-диалоги сразу возвращают этот путь.
+- **Bam Extensions (мини-движок расширений) — готово:** CEF 156 не даёт
+  публичного API Chrome-расширений, поэтому поверх content-слоя сделан
+  совместимый слой для простых расширений (блокировщики по-прежнему делает
+  встроенный Shield, CRX uBlock Origin не ставится):
+  - **форматы:** unpacked-папка (`Load unpacked…`), `.zip`, `.crx` (CRX2 и
+    CRX3: заголовок, protobuf-парсер, id расширения проверяется по SHA-256
+    встроенного публичного ключа, безопасная распаковка zip с лимитами
+    64 МБ/100 МБ/5000 файлов);
+  - **Chrome Web Store:** на `https://chromewebstore.google.com/*` в main-frame
+    инжектится helper-скрипт с кнопкой **Install in Bam**: id берётся из URL,
+    CRX скачивается с официального update-сервиса Google
+    (`clients2.google.com/service/update2/crx`, WinHTTP), затем в UI
+    показывается модалка подтверждения (иконка, версия, описание, разрешения
+    и хосты) → `ConfirmExtensionInstall`; расширение кладётся в
+    `profile/extensions/<id>/`, состояние — `extensions.json`, storage —
+    `ext-storage/<id>.json`;
+  - **манифест (MV2/MV3-подмножество):** `content_scripts` (`matches`/
+    `exclude_matches`, `js`, `css`; порт в host-паттерне игнорируется),
+    `action`/`browser_action` (`default_popup`, `default_icon`, `default_title`),
+    `background` (`scripts`/`service_worker`/`page`), `icons`, `permissions`,
+    `host_permissions`, локализация `__MSG_*__` через `_locales`;
+  - **content scripts:** инжектятся в main frame на `on_load_end` с шимом
+    `chrome.*` (per-extension изоляция шима и диспетчеров сообщений):
+    `runtime` (sendMessage/onMessage/getManifest/getURL/id), `storage`
+    (local/sync/session get/set/remove/clear + onChanged), `tabs`
+    (query/sendMessage/create), `action`/`browserAction` (setBadgeText и др.),
+    `i18n`, `extension`, `alarms`/`notifications`/`contextMenus` (заглушки);
+  - **popup:** отдельное frameless WS_POPUP-окно `BamExtPopupWindow`
+    (роль `ExtPopup`), страница `ext-page/<id>/<popup>` отдаётся loopback-
+    сервером с инжектом `ext-shim.js`; popup сам подгоняет размер под контент
+    (`popup.resize`), закрывается при потере активации/смене вкладки/навигации/
+    открытии меню или overlay;
+  - **фон:** скрытый дочерний CEF-браузер (`Role::ExtBackground`) с
+    `ext-bg/<id>.html` (шим + background scripts/service worker как page
+    script); один background на расширение, переезжает в другое окно при
+    закрытии окна-родителя; `chrome.runtime.sendMessage` из popup/content
+    ходит в background и возвращает ответ (callback/Promise),
+    `chrome.tabs.sendMessage` — обратно в content;
+  - **UI:** иконки включённых расширений в тулбаре (иконка или буква, бейдж из
+    `action.setBadgeText`; клик открывает popup у иконки, без popup — страницу
+    Extensions), пункт **Extensions** в меню «⋮» и страница Extensions:
+    список (иконка, имя, версия, источник, описание, permissions, ошибки),
+    `Open`, `Reload`, удаление, тумблер вкл/выкл, `Load unpacked…`,
+    `Install from file…`; ошибки загрузки показываются модалкой;
+  - **IPC:** `ExtensionInfo`, `ExtensionInstallPrompt`, команды
+    `RequestExtensions`, `SetExtensionEnabled`, `RemoveExtension`,
+    `ReloadExtension`, `LoadUnpackedExtension`, `InstallExtensionFile`,
+    `ConfirmExtensionInstall`, `CancelExtensionInstall`, `OpenExtensionPopup`,
+    `CloseExtensionPopup`, `ResizeExtensionPopup`, события
+    `extensionsChanged`/`extensionInstallPrompt`; команды shell доступны
+    только доверенным UI-браузерам, `extRpc`/`storeInstall` — только
+    контент-браузерам и поверхностям расширений (`ExtRpcHandler`);
+  - **ограничения:** нет isolated worlds (content scripts и шим работают в
+    main world страницы, как и косметика Shield), нет полноценного Chrome API
+    (webRequest, declarativeNetRequest, identity, offscreen, nativeMessaging и
+    т.п. отсутствуют или заглушены), background — страница, а не ServiceWorker
+    (MV3 service worker запускается как обычный скрипт), content scripts не
+    инжектятся в подфреймы, `on_load_end` вместо `document_start`;
+    криптографическая подпись CRX не проверяется (проверяется только
+    соответствие id публичному ключу — store-загрузка идёт по HTTPS с
+    официального сервиса Google); в `--ephemeral` расширения отключены,
+    Transfer их не переносит.
 - **Темы и акцентный цвет — готово:** Settings → Appearance → «Color & finish»:
   выбор акцентного цвета (8 свотчей + `<input type=color>` + hex-поле; значение
   нормализуется в `#rrggbb` и хранится в `ui.accentColor`) и 4 стиля поверхности
@@ -291,6 +387,15 @@
   tabs } ] }`; v1-файлы читаются и мигрируют в одно окно; Exit (меню) сохраняет
   все окна и закрывает их; после перезапуска восстанавливаются все окна с
   вкладками и геометрией (спящие вкладки грузятся по клику).
+- **Zen-панель — готово:** в раскладках Left/Right сайдбар, тулбар и панель
+  закладок объединены в единую панель (`--chrome-panel`: цвет от стиля темы с
+  тонировкой акцентом — Matte/Glass/Pastel/Ribbed, светлая/тёмная пастель),
+  без разделительных линий; контент-страница — скруглённая карточка
+  (`CONTENT_GAP = 8`, `CONTENT_RADIUS = 12`, HWND-регион `CreateRoundRectRgn`)
+  с фоном `--bg` и тонким кольцом; контент-браузеры инсетятся в
+  `host::current_layout` после сдвига под bookmarks bar; Top-раскладка не
+  изменена, F11/fullscreen сбрасывает регион и отступы; смена стиля/акцента
+  сразу перекрашивает панель (реактивные токены темы в `ui/src/app.css`).
 - **Split view (Zen-style) — готово:** окно делится на две панели: активная
   вкладка слева, вторая (`split.second`) справа, между ними зазор 6 CSS px, в
   котором UI рисует перетаскиваемый разделитель (контент-браузеры — отдельные
@@ -312,14 +417,14 @@
 ```
 bam/
 ├─ crates/
-│  ├─ app/      бинарь bam: CEF-хост, окно Win32, вкладки, IPC-мост, UI-сервер
+│  ├─ app/      бинарь bam: CEF-хост, окно Win32, вкладки, IPC-мост, UI-сервер, расширения
 │  ├─ core/     профили, настройки/темы, сессия v2, URL/поисковики, библиотека (закладки/история/загрузки)
-│  ├─ shell/    геометрия раскладки (sidebar + toolbar + content)
+│  ├─ shell/    геометрия раскладки (sidebar + toolbar + content, Zen-инсет/радиус)
 │  ├─ ipc/      типизированный протокол UI <-> shell (serde, camelCase)
 │  ├─ transfer/ формат .bam: ключ настроек (+закладки), полный снимок (+Bam Library), Argon2id + XChaCha20
 │  └─ xtask/    сборка бандла `cargo run -p bam-xtask -- bundle [--release]`
 ├─ ui/          Svelte 5 + Vite 8 + TypeScript (index.html — UI, menu.html — меню «⋮», findbar.html — поиск по странице)
-├─ lists/       фильтр-листы adblock (*.txt), копируются в <bundle>/lists
+├─ lists/       фильтр-листы adblock (*.txt) + resources.json (scriptlet/redirect), копируются в <bundle>/lists
 └─ Cargo.toml
 ```
 
@@ -417,8 +522,9 @@ cargo run -p bam-xtask -- bundle          # debug; добавь --release для
 страницы без восстановления сессии; `--ephemeral` (или `--private`) —
 одноразовый профиль в `%TEMP%`, удаляется после выхода;
 `BAM_ADBLOCK_LOG=1` — подробный лог блокировок и косметики;
-`BAM_DIALOG_PATH=<файл>` — dev-хук: диалоги экспорта/импорта Transfer сразу
-возвращают этот путь (для автотестов).
+`BAM_DIALOG_PATH=<файл|папка>` — dev-хук: диалоги Transfer, а также
+`Load unpacked…` (папка) и `Install from file…` (файл) сразу возвращают этот
+путь (для автотестов).
 
 Лог хоста: `%LOCALAPPDATA%\Bam\profiles\default\logs\host.log`
 (создание/закрытие браузеров, команды, старт/выход). CEF-лог (WARNING+):
@@ -428,6 +534,7 @@ cargo run -p bam-xtask -- bundle          # debug; добавь --release для
 
 ```powershell
 cargo test -p bam-core -p bam-ipc -p bam-shell -p bam-transfer
+cargo test -p bam --lib            # adblock (Shield) + extensions
 ```
 
 `bam-core`: профили, нормализация URL (поиск/URL/localhost/IP, опасные схемы),
@@ -451,7 +558,10 @@ append/load/remove/clear/prune, `downloads.json`: round-trip и `interrupted`
 `bam-transfer`: формат `.bam` (round-trip ключа, ключа с закладками и снимка,
 `Bam Library` в снимке, шифрование/неверный пароль/подмена шифртекста,
 вредоносные KDF-параметры, zip-slip, лимиты, сбор/применение данных профиля с
-исключением кэшей, идемпотентная замена данных). Всего 84 теста.
+исключением кэшей, идемпотентная замена данных). `bam` lib: Shield-движок
+(блокировка/`$redirect`/`$removeparam`, скриплеты и процедурные фильтры) и
+Bam Extensions (match-паттерны, SHA-256/base64, id, парсинг манифеста).
+Всего 85 + 7 = 92 теста.
 
 ## Известные ограничения
 

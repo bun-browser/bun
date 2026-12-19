@@ -13,6 +13,7 @@
       { action: 'bookmarks', label: 'Bookmarks', shortcut: 'Ctrl+B', icon: 'bookmarks' },
       { action: 'history', label: 'History', shortcut: 'Ctrl+H', icon: 'history' },
       { action: 'downloads', label: 'Downloads', shortcut: 'Ctrl+J', icon: 'downloads' },
+      { action: 'extensions', label: 'Extensions', icon: 'extensions' },
     ],
     [
       { action: 'widgets', label: 'Widgets', icon: 'widgets' },
@@ -106,6 +107,8 @@
     <svg viewBox="0 0 16 16" width="16" height="16"><path d="M2.6 8a5.4 5.4 0 1 0 1.6-3.8M2.4 2.4v2.7h2.7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /><path d="M8 5.2V8l2 1.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
   {:else if name === 'downloads'}
     <svg viewBox="0 0 16 16" width="16" height="16"><path d="M8 2.2v7.4M5 6.8L8 9.8l3-3M2.8 12.2h10.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
+  {:else if name === 'extensions'}
+    <svg viewBox="0 0 16 16" width="16" height="16"><path d="M6.2 2.2h2.1a1.3 1.3 0 0 1 0 2.6v1.3h2.6a1.3 1.3 0 0 1 0 2.6H8.3v2.6a1.3 1.3 0 0 1-2.6 0V9.4H3.6a1.3 1.3 0 0 1 0-2.6h2.1V4.8a1.3 1.3 0 0 1 .5-2.6z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></svg>
   {:else if name === 'widgets'}
     <svg viewBox="0 0 16 16" width="16" height="16"><rect x="2" y="2" width="5" height="5" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4" /><rect x="9" y="2" width="5" height="5" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4" /><rect x="2" y="9" width="5" height="5" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4" /><rect x="9" y="9" width="5" height="5" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4" /></svg>
   {:else if name === 'settings'}

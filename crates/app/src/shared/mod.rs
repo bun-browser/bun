@@ -7,6 +7,7 @@ use cef::*;
 
 pub mod adblock;
 pub mod bridge;
+pub mod extensions;
 pub mod findbar;
 pub mod host;
 pub mod http;

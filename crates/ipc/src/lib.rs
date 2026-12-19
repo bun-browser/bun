@@ -37,6 +37,7 @@ pub enum MenuAction {
     Bookmarks,
     History,
     Downloads,
+    Extensions,
     Settings,
     Widgets,
     About,
@@ -77,6 +78,41 @@ pub struct DownloadInfo {
     pub state: String,
     pub started_at: i64,
     pub finished_at: Option<i64>,
+}
+
+/// One installed Bam extension (shown in the toolbar and on the Extensions
+/// page).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionInfo {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub enabled: bool,
+    /// `"store"` | `"unpacked"` | `"file"`
+    pub source: String,
+    /// Optional icon as a `data:` URL.
+    pub icon: Option<String>,
+    pub popup: bool,
+    pub background: bool,
+    pub badge: String,
+    pub permissions: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+/// Confirmation prompt shown before installing an extension.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionInstallPrompt {
+    /// Empty id means an error message (bad extension / archive).
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub icon: Option<String>,
+    pub permissions: Vec<String>,
+    pub hosts: Vec<String>,
 }
 
 /// One bundled filter list in the Shield settings UI.
@@ -282,6 +318,27 @@ pub enum UiCommand {
     /// Start the interactive "block element" picker on the active page; the
     /// picked element becomes a cosmetic rule in "My filters".
     StartElementPicker,
+    /// Ask the shell to push the installed extensions list.
+    RequestExtensions,
+    SetExtensionEnabled { id: String, enabled: bool },
+    RemoveExtension { id: String },
+    ReloadExtension { id: String },
+    /// Pick an unpacked extension folder (native folder dialog) and install it.
+    LoadUnpackedExtension,
+    /// Pick a local `.crx` / `.zip` extension file and prepare installation.
+    InstallExtensionFile,
+    /// Confirm the pending installation (after the permission prompt).
+    ConfirmExtensionInstall { id: String },
+    CancelExtensionInstall { id: String },
+    /// Open the extension's action popup next to `anchor` (CSS px relative to
+    /// the UI page).
+    OpenExtensionPopup {
+        #[serde(rename = "extId")]
+        ext_id: String,
+        anchor: MenuAnchor,
+    },
+    CloseExtensionPopup,
+    ResizeExtensionPopup { width: i32, height: i32 },
 }
 
 /// Counts shown in the transfer preview.
@@ -365,6 +422,10 @@ pub enum ShellEvent {
     DownloadsChanged { downloads: Vec<DownloadInfo> },
     /// Shield filter configuration (lists, custom filters, custom lists).
     ShieldConfigChanged { config: ShieldConfig },
+    /// The installed extensions list changed.
+    ExtensionsChanged { extensions: Vec<ExtensionInfo> },
+    /// Ask the user to confirm installing an extension.
+    ExtensionInstallPrompt { prompt: ExtensionInstallPrompt },
     /// A `.bam` file was picked and parsed; show its preview / password prompt.
     TransferPreview { preview: TransferPreview },
     /// Result of a transfer operation (export/import success or an error).
@@ -719,6 +780,9 @@ mod tests {
                 action: MenuAction::Downloads,
             },
             UiCommand::MenuAction {
+                action: MenuAction::Extensions,
+            },
+            UiCommand::MenuAction {
                 action: MenuAction::Exit,
             },
             UiCommand::ResizeMenu { height: 248 },
@@ -814,6 +878,39 @@ mod tests {
             },
             UiCommand::RefreshCustomLists,
             UiCommand::StartElementPicker,
+            UiCommand::RequestExtensions,
+            UiCommand::SetExtensionEnabled {
+                id: "abcdefghijklmnopabcdefghijklmnop".into(),
+                enabled: false,
+            },
+            UiCommand::RemoveExtension {
+                id: "abcdefghijklmnopabcdefghijklmnop".into(),
+            },
+            UiCommand::ReloadExtension {
+                id: "abcdefghijklmnopabcdefghijklmnop".into(),
+            },
+            UiCommand::LoadUnpackedExtension,
+            UiCommand::InstallExtensionFile,
+            UiCommand::ConfirmExtensionInstall {
+                id: "abcdefghijklmnopabcdefghijklmnop".into(),
+            },
+            UiCommand::CancelExtensionInstall {
+                id: "abcdefghijklmnopabcdefghijklmnop".into(),
+            },
+            UiCommand::OpenExtensionPopup {
+                ext_id: "abcdefghijklmnopabcdefghijklmnop".into(),
+                anchor: MenuAnchor {
+                    x: 10,
+                    y: 10,
+                    width: 30,
+                    height: 30,
+                },
+            },
+            UiCommand::CloseExtensionPopup,
+            UiCommand::ResizeExtensionPopup {
+                width: 360,
+                height: 480,
+            },
         ];
         for cmd in samples {
             let json = serde_json::to_string(&cmd).unwrap();
@@ -882,6 +979,57 @@ mod tests {
             .unwrap(),
             r#"{"type":"setShieldLists","disabled":["easyprivacy.txt"]}"#
         );
+        assert_eq!(
+            serde_json::to_string(&MenuAction::Extensions).unwrap(),
+            "\"extensions\""
+        );
+        assert_eq!(
+            serde_json::to_string(&UiCommand::OpenExtensionPopup {
+                ext_id: "abc".into(),
+                anchor: MenuAnchor {
+                    x: 1,
+                    y: 2,
+                    width: 3,
+                    height: 4,
+                },
+            })
+            .unwrap(),
+            r#"{"type":"openExtensionPopup","extId":"abc","anchor":{"x":1,"y":2,"width":3,"height":4}}"#
+        );
+        let ext_event = ShellEvent::ExtensionsChanged {
+            extensions: vec![ExtensionInfo {
+                id: "abc".into(),
+                name: "Test".into(),
+                version: "1.0".into(),
+                description: "d".into(),
+                enabled: true,
+                source: "store".into(),
+                icon: None,
+                popup: true,
+                background: false,
+                badge: "".into(),
+                permissions: vec!["storage".into()],
+                errors: vec![],
+            }],
+        };
+        let json = serde_json::to_string(&ext_event).unwrap();
+        assert!(json.starts_with(r#"{"type":"extensionsChanged","#), "{json}");
+        assert!(json.contains(r#""popup":true"#), "{json}");
+        assert_eq!(serde_json::from_str::<ShellEvent>(&json).unwrap(), ext_event);
+        let prompt_event = ShellEvent::ExtensionInstallPrompt {
+            prompt: ExtensionInstallPrompt {
+                id: "abc".into(),
+                name: "Test".into(),
+                version: "1.0".into(),
+                description: "d".into(),
+                icon: None,
+                permissions: vec!["storage".into()],
+                hosts: vec!["https://example.com/*".into()],
+            },
+        };
+        let json = serde_json::to_string(&prompt_event).unwrap();
+        assert!(json.starts_with(r#"{"type":"extensionInstallPrompt","#), "{json}");
+        assert_eq!(serde_json::from_str::<ShellEvent>(&json).unwrap(), prompt_event);
 
         assert_eq!(
             serde_json::to_string(&UiCommand::SplitTab {

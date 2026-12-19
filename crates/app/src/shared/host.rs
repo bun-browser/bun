@@ -12,7 +12,7 @@ use cef::*;
 use bam_ipc::TabId;
 
 use super::tabs::WindowId;
-use super::{adblock, bridge, findbar, tabs, ui_server, window};
+use super::{adblock, bridge, extensions, findbar, tabs, ui_server, window};
 
 /// The rest of the host passes native window handles as `isize`; CEF has its
 /// own handle types per platform, converted here.
@@ -61,6 +61,11 @@ pub(super) enum Role {
     Menu(WindowId),
     /// The find-in-page bar popup of a window (own small top-level window).
     FindBar(WindowId),
+    /// An extension action popup (own small top-level window). The `u64` is
+    /// the extension id hash.
+    ExtPopup(WindowId, u64),
+    /// Hidden background page of an extension.
+    ExtBackground(WindowId, u64),
 }
 
 /// State of an open "⋮" menu popup. `browser` is `None` until CEF reports
@@ -181,6 +186,7 @@ fn on_context_initialized() {
 
     window::enable_dpi_awareness();
     bridge::init_router();
+    extensions::init();
     // Filter lists are parsed on a background thread; requests pass through
     // until the engine reports ready in host.log. The saved Shield
     // configuration (disabled lists, "My filters") is read up front.
@@ -528,6 +534,14 @@ wrap_load_handler! {
                 return;
             }
             let page_url = CefString::from(&frame.url()).to_string();
+            // Extension pages and popups served by our loopback server never
+            // get content scripts or shield filtering.
+            if is_internal_url(&page_url) {
+                return;
+            }
+            // Extensions: matching content scripts and the Chrome Web Store
+            // "Install in Bam" helper.
+            extensions::inject_for_page(&frame, &page_url);
             if !tabs::shield_active_for_url(&page_url) {
                 return;
             }
@@ -629,7 +643,10 @@ wrap_resource_request_handler! {
             }
             let url = CefString::from(&request.url()).to_string();
             let page_url = CefString::from(&frame.url()).to_string();
-            if !tabs::shield_active_for_url(&page_url) {
+            if !tabs::shield_active_for_url(&page_url)
+                || is_internal_url(&page_url)
+                || is_internal_url(&url)
+            {
                 return ReturnValue::CONTINUE;
             }
             match adblock::decide(&url, &page_url, resource_type) {
@@ -1037,7 +1054,11 @@ wrap_task! {
 /// Window that owns `role` (content browsers resolve their window by tab id).
 fn window_of_role(role: Role) -> Option<WindowId> {
     match role {
-        Role::Ui(window) | Role::Menu(window) | Role::FindBar(window) => Some(window),
+        Role::Ui(window)
+        | Role::Menu(window)
+        | Role::FindBar(window)
+        | Role::ExtPopup(window, _)
+        | Role::ExtBackground(window, _) => Some(window),
         Role::Content(tab_id) => tabs::window_of_tab(tab_id),
     }
 }
@@ -1054,7 +1075,11 @@ pub fn window_of_browser(browser_id: i32) -> Option<WindowId> {
             .iter()
             .find(|entry| entry.browser.identifier() == browser_id)?;
         match entry.role {
-            Role::Ui(window) | Role::Menu(window) | Role::FindBar(window) => Owner::Window(window),
+            Role::Ui(window)
+            | Role::Menu(window)
+            | Role::FindBar(window)
+            | Role::ExtPopup(window, _)
+            | Role::ExtBackground(window, _) => Owner::Window(window),
             Role::Content(tab_id) => Owner::Tab(tab_id),
         }
     };
@@ -1074,8 +1099,36 @@ pub fn trusted_window(browser_id: i32) -> Option<WindowId> {
         .find(|entry| entry.browser.identifier() == browser_id)?;
     match entry.role {
         Role::Ui(window) | Role::Menu(window) | Role::FindBar(window) => Some(window),
-        Role::Content(_) => None,
+        Role::Content(_) | Role::ExtPopup(_, _) | Role::ExtBackground(_, _) => None,
     }
+}
+
+/// Whether `browser_id` is an extension action popup browser.
+pub fn is_ext_popup_browser(browser_id: i32) -> bool {
+    let Ok(browsers) = BROWSERS.lock() else {
+        return false;
+    };
+    browsers.iter().any(|entry| {
+        entry.browser.identifier() == browser_id && matches!(entry.role, Role::ExtPopup(_, _))
+    })
+}
+
+/// Whether `browser_id` is a content browser or an extension surface (popup
+/// or hidden background page) — the browsers allowed to send `extRpc`.
+pub fn is_ext_or_content_browser(browser_id: i32) -> bool {
+    let Ok(browsers) = BROWSERS.lock() else {
+        return false;
+    };
+    let Some(entry) = browsers
+        .iter()
+        .find(|entry| entry.browser.identifier() == browser_id)
+    else {
+        return false;
+    };
+    matches!(
+        entry.role,
+        Role::Content(_) | Role::ExtPopup(_, _) | Role::ExtBackground(_, _)
+    )
 }
 
 /// Whether `id` belongs to one of the browser's own UI surfaces.
@@ -1108,6 +1161,7 @@ fn on_browser_created(role: Role, browser: Browser) {
             if let Some(host) = browser.host() {
                 host.set_focus(1);
             }
+            extensions::start_backgrounds(window);
             let mut task = StartUrlTask::new(window);
             post_task(ThreadId::UI, Some(&mut task));
         }
@@ -1129,6 +1183,10 @@ fn on_browser_created(role: Role, browser: Browser) {
         }
         Role::Content(tab_id) => tabs::attach_browser(tab_id, browser),
         Role::FindBar(window) => findbar::on_browser_created(window, browser),
+        Role::ExtPopup(window, hash) => extensions::on_popup_created(window, hash, browser),
+        Role::ExtBackground(window, hash) => {
+            extensions::on_background_created(window, hash, browser)
+        }
     }
 }
 
@@ -1165,6 +1223,8 @@ fn on_browser_closed(browser: &mut Browser) {
             }
         }
         Some(Role::FindBar(window)) => findbar::on_browser_closed(window),
+        Some(Role::ExtPopup(window, hash)) => extensions::on_popup_browser_closed(window, hash),
+        Some(Role::ExtBackground(_window, hash)) => extensions::on_background_closed(hash),
         _ => {}
     }
     if remaining == 0 {
@@ -1189,6 +1249,27 @@ pub fn toggle_menu(window: WindowId, anchor: bam_ipc::MenuAnchor) {
     if let Err(err) = open_menu(window, anchor) {
         host_log(&format!("menu open failed: {err}"));
     }
+}
+
+/// Base URL prefix of the UI server (`http://127.0.0.1:<port>/s/<token>/`).
+pub(crate) fn ui_prefix() -> Option<String> {
+    UI_SERVER
+        .get()
+        .map(|server| server.base_url.replace("index.html", ""))
+}
+
+/// True for URLs served by our loopback UI server (the UI itself, popups,
+/// extension pages and background pages).
+pub(crate) fn is_internal_url(url: &str) -> bool {
+    ui_prefix()
+        .map(|prefix| url.starts_with(&prefix))
+        .unwrap_or(false)
+}
+
+/// Closes the extension popup whose native window is `hwnd` (called from the
+/// popup window procedure on WM_CLOSE).
+pub fn close_ext_popup_by_hwnd(hwnd: isize) {
+    extensions::close_popup_by_hwnd(hwnd);
 }
 
 /// URL of a popup page (`menu.html`, `findbar.html`) served by the UI server,
@@ -1218,6 +1299,7 @@ fn open_menu(window: WindowId, anchor: bam_ipc::MenuAnchor) -> Result<(), String
     if main == 0 {
         return Err("no window".into());
     }
+    extensions::close_popup();
     let Some(menu_url) = popup_page_url("menu.html") else {
         return Err("ui server not running".into());
     };
@@ -1874,9 +1956,12 @@ fn layout_browsers(window: WindowId, width: i32, height: i32) {
                         }
                         pane_for(tab_id)?
                     }
-                    // Popups live in their own top-level windows and manage
-                    // their own rectangles.
-                    Role::Menu(_) | Role::FindBar(_) => return None,
+                    // Popups and hidden extension browsers manage their own
+                    // rectangles / stay hidden.
+                    Role::Menu(_)
+                    | Role::FindBar(_)
+                    | Role::ExtPopup(_, _)
+                    | Role::ExtBackground(_, _) => return None,
                 };
                 if rect.is_empty() {
                     return None;
@@ -1918,6 +2003,7 @@ pub fn on_close_requested(hwnd: isize) {
     host_log(&format!("close requested (window {window})"));
     close_menu(window);
     close_findbar(window);
+    extensions::on_window_closing(window);
     let last_window = tabs::window_ids().len() <= 1;
     if last_window {
         // Closing the last window: persist all its tabs + placement so the
@@ -1945,6 +2031,7 @@ pub fn close_all_windows() {
         return;
     }
     tabs::save_session();
+    extensions::on_all_windows_closing();
     for hwnd in hwnds {
         if let Some(window) = tabs::window_for_hwnd(hwnd) {
             close_menu(window);

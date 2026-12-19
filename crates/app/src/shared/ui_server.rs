@@ -97,6 +97,13 @@ fn handle_connection(
         return respond(&mut stream, 405, "Method Not Allowed", "text/plain", b"Method Not Allowed", method == "HEAD");
     }
 
+    // Extension pages and assets (shim, metadata, popups, background pages,
+    // content script files) are served from the profile's extensions folder.
+    let path_only = raw_path.split('?').next().unwrap_or(raw_path);
+    if let Some((body, mime)) = super::extensions::serve(path_only, prefix) {
+        return respond(&mut stream, 200, "OK", &mime, &body, method == "HEAD");
+    }
+
     let Some(asset) = bam_core::assets::resolve_request_path(raw_path, prefix) else {
         return respond(&mut stream, 404, "Not Found", "text/plain", b"Not found", method == "HEAD");
     };
