@@ -5,7 +5,8 @@
 // * shell -> UI: the shell calls `window.__bamEmit(event)` with JSON
 //   `ShellEvent` via ExecuteJavaScript.
 //
-// The types below mirror `crates/ipc/src/lib.rs` one-to-one.
+// The types below mirror `crates/ipc/src/lib.rs` (and `UiState` from
+// `crates/core/src/settings.rs`) one-to-one.
 
 export type TabInfo = {
   id: number
@@ -20,11 +21,34 @@ export type TabInfo = {
   shieldEnabled: boolean
 }
 
-export type ShellEvent = {
-  type: 'tabsChanged'
-  tabs: TabInfo[]
-  active: number | null
+export type Side = 'left' | 'right'
+
+/** Layout preferences (camelCase mirrors `bam_core::settings::UiState`). */
+export type UiState = {
+  sidebarSide: Side
+  sidebarWidth: number
+  toolbarHeight: number
+  tabHeight: number
+  sidebarShieldWidget: boolean
 }
+
+export const DEFAULT_UI: UiState = {
+  sidebarSide: 'left',
+  sidebarWidth: 256,
+  toolbarHeight: 44,
+  tabHeight: 36,
+  sidebarShieldWidget: false,
+}
+
+export const UI_LIMITS = {
+  sidebarWidth: { min: 180, max: 480 },
+  toolbarHeight: { min: 36, max: 64 },
+  tabHeight: { min: 28, max: 48 },
+} as const
+
+export type ShellEvent =
+  | { type: 'tabsChanged'; tabs: TabInfo[]; active: number | null }
+  | { type: 'uiChanged'; ui: UiState; adblockEnabled: boolean }
 
 export type WindowAction = 'minimize' | 'maximizeToggle' | 'close' | 'dragStart'
 
@@ -39,6 +63,9 @@ export type UiCommand =
   | { type: 'reload' }
   | { type: 'stop' }
   | { type: 'toggleShield' }
+  | { type: 'setShieldEnabled'; enabled: boolean }
+  | { type: 'updateUi'; ui: UiState }
+  | { type: 'setOverlay'; visible: boolean }
   | { type: 'windowControl'; action: WindowAction }
 
 type CefQueryOptions = {

@@ -10,6 +10,10 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Layout preferences shared with the UI (defined in `bam-core` together
+/// with their persistence).
+pub use bam_core::settings::{SidebarSide, UiState};
+
 /// Stable identifier of a tab, assigned by the shell.
 pub type TabId = u32;
 
@@ -46,6 +50,13 @@ pub enum UiCommand {
     /// Pause/resume the ad & tracker shield for the active tab's site
     /// (persisted in the profile settings; the tab is reloaded).
     ToggleShield,
+    /// Master switch for the shield (all sites).
+    SetShieldEnabled { enabled: bool },
+    /// Apply new layout preferences (clamped by the shell and persisted).
+    UpdateUi { ui: UiState },
+    /// Hide (`true`) the active content browser while an in-UI panel (Widgets /
+    /// Customize) covers the viewport, or bring it back (`false`).
+    SetOverlay { visible: bool },
     /// Frameless-window controls.
     WindowControl { action: WindowAction },
 }
@@ -68,6 +79,12 @@ pub enum WindowAction {
 pub enum ShellEvent {
     /// Full tab list snapshot after any change (tabs, titles, URLs, loading).
     TabsChanged { tabs: Vec<TabInfo>, active: Option<TabId> },
+    /// Layout preferences (authoritative, clamped) and the shield master switch.
+    UiChanged {
+        ui: UiState,
+        #[serde(rename = "adblockEnabled")]
+        adblock_enabled: bool,
+    },
 }
 
 /// UI-facing description of a single tab.
@@ -116,6 +133,34 @@ mod tests {
     }
 
     #[test]
+    fn ui_commands_and_events_use_camel_case() {
+        assert_eq!(
+            serde_json::to_string(&UiCommand::SetOverlay { visible: true }).unwrap(),
+            r#"{"type":"setOverlay","visible":true}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&UiCommand::SetShieldEnabled { enabled: true }).unwrap(),
+            r#"{"type":"setShieldEnabled","enabled":true}"#
+        );
+        let update = UiCommand::UpdateUi { ui: UiState::default() };
+        let json = serde_json::to_string(&update).unwrap();
+        assert!(json.contains("\"type\":\"updateUi\""), "{json}");
+        assert!(json.contains("\"sidebarSide\":\"left\""), "{json}");
+        assert!(json.contains("\"sidebarWidth\":256"), "{json}");
+        assert!(json.contains("\"sidebarShieldWidget\":false"), "{json}");
+        assert_eq!(serde_json::from_str::<UiCommand>(&json).unwrap(), update);
+
+        let ev = ShellEvent::UiChanged {
+            ui: UiState::default(),
+            adblock_enabled: true,
+        };
+        let json = serde_json::to_string(&ev).unwrap();
+        assert!(json.starts_with(r#"{"type":"uiChanged""#), "{json}");
+        assert!(json.contains("\"adblockEnabled\":true"), "{json}");
+        assert_eq!(serde_json::from_str::<ShellEvent>(&json).unwrap(), ev);
+    }
+
+    #[test]
     fn shield_command_is_plain_camel_case() {
         assert_eq!(
             serde_json::to_string(&UiCommand::ToggleShield).unwrap(),
@@ -147,6 +192,17 @@ mod tests {
             UiCommand::Reload,
             UiCommand::Stop,
             UiCommand::ToggleShield,
+            UiCommand::SetShieldEnabled { enabled: false },
+            UiCommand::SetOverlay { visible: true },
+            UiCommand::UpdateUi {
+                ui: UiState {
+                    sidebar_side: SidebarSide::Right,
+                    sidebar_width: 300,
+                    toolbar_height: 48,
+                    tab_height: 34,
+                    sidebar_shield_widget: true,
+                },
+            },
             UiCommand::WindowControl {
                 action: WindowAction::DragStart,
             },

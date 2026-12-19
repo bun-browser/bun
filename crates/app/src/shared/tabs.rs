@@ -17,7 +17,7 @@ use std::time::Instant;
 
 use cef::*;
 use bam_core::session::{Session, SessionTab, WindowState};
-use bam_core::settings::Settings;
+use bam_core::settings::{Settings, UiState};
 use bam_ipc::{ShellEvent, TabId, TabInfo, UiCommand, WindowAction};
 
 use super::{bridge, host, window};
@@ -86,6 +86,9 @@ pub struct TabsState {
     pub active: TabId,
     pub next_id: TabId,
     pub settings: Settings,
+    /// An in-UI panel (Widgets / Customize) is covering the viewport, so the
+    /// active content browser is kept hidden even if the tab changes.
+    pub overlay_visible: bool,
 }
 
 static STATE: Mutex<Option<TabsState>> = Mutex::new(None);
@@ -93,9 +96,9 @@ static START_URL: Mutex<Option<String>> = Mutex::new(None);
 /// Last time a blocked-request counter update was pushed to the UI.
 static LAST_BLOCK_PUSH: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// Location of the persisted session (`session.json` in the profile dir).
+/// Location of the persisted session (`session.json` in the active profile).
 pub fn session_file() -> std::path::PathBuf {
-    bam_core::ProfilePaths::default_profile().session_file()
+    bam_core::ProfilePaths::active().session_file()
 }
 
 fn session_path() -> std::path::PathBuf {
@@ -103,7 +106,134 @@ fn session_path() -> std::path::PathBuf {
 }
 
 fn settings_file() -> std::path::PathBuf {
-    bam_core::ProfilePaths::default_profile().settings_file()
+    bam_core::ProfilePaths::active().settings_file()
+}
+
+fn save_settings_to_disk(settings: &Settings) {
+    if let Err(err) = settings.save(&settings_file()) {
+        host::host_log(&format!("settings save failed: {err}"));
+    }
+}
+
+/// Pushes the layout preferences + shield master switch to the UI.
+pub fn emit_ui_state() {
+    let snapshot = {
+        let Ok(guard) = STATE.lock() else {
+            return;
+        };
+        let Some(state) = guard.as_ref() else {
+            return;
+        };
+        (state.settings.ui.clone(), state.settings.adblock_enabled)
+    };
+    bridge::push_event(ShellEvent::UiChanged {
+        ui: snapshot.0,
+        adblock_enabled: snapshot.1,
+    });
+}
+
+/// Current layout preferences (thread-safe; used when computing browser
+/// rectangles).
+pub fn ui_state() -> UiState {
+    STATE
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|state| state.settings.ui.clone()))
+        .unwrap_or_default()
+}
+
+/// IO-thread helpers for the request pipeline.
+pub fn block_third_party_cookies() -> bool {
+    STATE
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|state| state.settings.block_third_party_cookies))
+        .unwrap_or(true)
+}
+
+pub fn send_dnt() -> bool {
+    STATE
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|state| state.settings.send_dnt))
+        .unwrap_or(true)
+}
+
+/// Applies new layout preferences (sanitised/clamped), persists them and
+/// re-lays out the CEF browsers.
+pub fn update_ui(ui: UiState) -> Result<(), String> {
+    let (sanitized, settings) = {
+        let mut guard = STATE.lock().map_err(|_| "tabs state poisoned")?;
+        let state = guard.as_mut().ok_or("tabs not initialized")?;
+        state.settings.ui = ui.sanitized();
+        (state.settings.ui.clone(), state.settings.clone())
+    };
+    save_settings_to_disk(&settings);
+    host::host_log(&format!(
+        "ui updated: side={:?} sidebar={} toolbar={} tabs={} shield_widget={}",
+        sanitized.sidebar_side,
+        sanitized.sidebar_width,
+        sanitized.toolbar_height,
+        sanitized.tab_height,
+        sanitized.sidebar_shield_widget
+    ));
+    host::apply_current_layout();
+    emit_ui_state();
+    Ok(())
+}
+
+/// Shield master switch: pauses/resumes blocking everywhere and reloads the
+/// active page so the change is visible immediately.
+pub fn set_shield_enabled(enabled: bool) -> Result<(), String> {
+    let (reload, settings) = {
+        let mut guard = STATE.lock().map_err(|_| "tabs state poisoned")?;
+        let state = guard.as_mut().ok_or("tabs not initialized")?;
+        state.settings.adblock_enabled = enabled;
+        let active = state.active;
+        let browser = state
+            .tabs
+            .iter()
+            .find(|t| t.id == active)
+            .and_then(|t| t.browser.clone());
+        (browser, state.settings.clone())
+    };
+    host::host_log(&format!(
+        "shield master {}",
+        if enabled { "enabled" } else { "paused" }
+    ));
+    save_settings_to_disk(&settings);
+    emit_tabs();
+    emit_ui_state();
+    if let Some(browser) = reload {
+        browser.reload();
+    }
+    Ok(())
+}
+
+/// Hides the active content browser while an in-UI panel covers the viewport,
+/// and brings it back when the panel closes.
+pub fn set_overlay(visible: bool) -> Result<(), String> {
+    let browser = {
+        let mut guard = STATE.lock().map_err(|_| "tabs state poisoned")?;
+        let state = guard.as_mut().ok_or("tabs not initialized")?;
+        state.overlay_visible = visible;
+        let active = state.active;
+        state
+            .tabs
+            .iter()
+            .find(|t| t.id == active)
+            .and_then(|t| t.browser.clone())
+    };
+    match (visible, browser) {
+        (true, Some(browser)) => {
+            host::set_browser_visible(&browser, false);
+            host::focus_ui();
+        }
+        (true, None) => host::focus_ui(),
+        (false, Some(browser)) => host::set_browser_visible(&browser, true),
+        (false, None) => host::focus_ui(),
+    }
+    Ok(())
 }
 
 /// Creates the initial tab list: from `session` (sleeping tabs, loaded
@@ -146,6 +276,7 @@ pub fn init(start_url: Option<String>, session: Option<Session>) {
         active,
         next_id,
         settings: Settings::load(&settings_file()),
+        overlay_visible: false,
     };
     if let Ok(mut guard) = STATE.lock() {
         *guard = Some(state);
@@ -267,6 +398,7 @@ pub fn handle_command(cmd: UiCommand) -> Result<(), String> {
     match cmd {
         UiCommand::Sync => {
             emit_tabs();
+            emit_ui_state();
             Ok(())
         }
         UiCommand::Navigate { url } => navigate_active(&url),
@@ -290,6 +422,9 @@ pub fn handle_command(cmd: UiCommand) -> Result<(), String> {
         }
         UiCommand::Stop => history(|b| b.stop_load()),
         UiCommand::ToggleShield => toggle_shield(),
+        UiCommand::SetShieldEnabled { enabled } => set_shield_enabled(enabled),
+        UiCommand::UpdateUi { ui } => update_ui(ui),
+        UiCommand::SetOverlay { visible } => set_overlay(visible),
         UiCommand::WindowControl { action } => {
             window_control(action);
             Ok(())
@@ -463,6 +598,7 @@ pub fn navigate_active(input: &str) -> Result<(), String> {
         let old_browser = {
             let mut guard = STATE.lock().map_err(|_| "tabs state poisoned")?;
             let state = guard.as_mut().ok_or("tabs not initialized")?;
+            state.overlay_visible = false;
             let active = state.active;
             let tab = state
                 .tabs
@@ -490,6 +626,7 @@ pub fn navigate_active(input: &str) -> Result<(), String> {
     let (existing, tab_id) = {
         let mut guard = STATE.lock().map_err(|_| "tabs state poisoned")?;
         let state = guard.as_mut().ok_or("tabs not initialized")?;
+        state.overlay_visible = false;
         let active = state.active;
         let tab = state
             .tabs
@@ -533,6 +670,7 @@ pub fn new_tab(url: Option<&str>) {
         let Some(state) = guard.as_mut() else {
             return;
         };
+        state.overlay_visible = false;
         let active = state.active;
         let old = state
             .tabs
@@ -569,6 +707,7 @@ pub fn activate_tab(tab_id: TabId) {
         if state.active == tab_id {
             return;
         }
+        state.overlay_visible = false;
         let active = state.active;
         let old_browser = state
             .tabs
@@ -612,6 +751,7 @@ pub fn close_tab(tab_id: TabId) {
         let Some(pos) = state.tabs.iter().position(|t| t.id == tab_id) else {
             return;
         };
+        state.overlay_visible = false;
         let was_active = state.active == tab_id;
         let removed = state.tabs.remove(pos);
 
@@ -827,6 +967,7 @@ pub fn attach_browser(tab_id: TabId, browser: Browser) {
             return;
         };
         let active = state.active;
+        let overlay = state.overlay_visible;
         match state.tabs.iter_mut().find(|t| t.id == tab_id) {
             Some(tab) => {
                 tab.browser_id = Some(browser.identifier());
@@ -834,7 +975,7 @@ pub fn attach_browser(tab_id: TabId, browser: Browser) {
                 tab.suspended = false;
                 tab.blocked = 0;
                 tab.last_active = Instant::now();
-                Some(active == tab_id)
+                Some(active == tab_id && !overlay)
             }
             None => None,
         }

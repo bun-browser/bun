@@ -119,6 +119,12 @@ wrap_app! {
                      SpareRendererForSitePerProcess",
                 )),
             );
+            // Privacy (M3): keep WebRTC from leaking local/public IPs over
+            // non-proxied UDP (only relay/proxied candidates may be used).
+            cmd.append_switch_with_value(
+                Some(&CefString::from("webrtc-ip-handling-policy")),
+                Some(&CefString::from("disable_non_proxied_udp")),
+            );
         }
     }
 }
@@ -127,6 +133,21 @@ wrap_browser_process_handler! {
     struct BamBrowserProcessHandler;
 
     impl BrowserProcessHandler {
+        // Chromium copies only a whitelist of switches from the browser command
+        // line to child processes, and the WebRTC IP handling policy is read
+        // from the renderer's command line. Append it explicitly so
+        // `disable_non_proxied_udp` actually reaches the renderer (otherwise
+        // RTCPeerConnection still gathers host/srflx candidates with the real
+        // local and public IPs).
+        fn on_before_child_process_launch(&self, command_line: Option<&mut CommandLine>) {
+            if let Some(cmd) = command_line {
+                cmd.append_switch_with_value(
+                    Some(&CefString::from("webrtc-ip-handling-policy")),
+                    Some(&CefString::from("disable_non_proxied_udp")),
+                );
+            }
+        }
+
         fn on_context_initialized(&self) {
             on_context_initialized();
         }
@@ -316,6 +337,10 @@ wrap_client! {
             Some(BamKeyboardHandler::new())
         }
 
+        fn permission_handler(&self) -> Option<PermissionHandler> {
+            Some(BamPermissionHandler::new())
+        }
+
         fn on_process_message_received(
             &self,
             browser: Option<&mut Browser>,
@@ -450,6 +475,15 @@ wrap_resource_request_handler! {
     struct BamResourceRequestHandler;
 
     impl ResourceRequestHandler {
+        fn cookie_access_filter(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+        ) -> Option<CookieAccessFilter> {
+            Some(BamCookieFilter::new())
+        }
+
         // Runs on CEF's IO thread, before the request is sent.
         fn on_before_resource_load(
             &self,
@@ -464,6 +498,19 @@ wrap_resource_request_handler! {
             // Never filter the browser's own UI bundle.
             if Some(browser.identifier()) == ui_browser_id() {
                 return ReturnValue::CONTINUE;
+            }
+            // Privacy: opt-out signals (Global Privacy Control + legacy DNT).
+            if tabs::send_dnt() {
+                request.set_header_by_name(
+                    Some(&CefString::from("DNT")),
+                    Some(&CefString::from("1")),
+                    1,
+                );
+                request.set_header_by_name(
+                    Some(&CefString::from("Sec-GPC")),
+                    Some(&CefString::from("1")),
+                    1,
+                );
             }
             let resource_type = request.resource_type();
             // Never cancel top-level navigations: a typed URL should always
@@ -481,6 +528,134 @@ wrap_resource_request_handler! {
                 return ReturnValue::CANCEL;
             }
             ReturnValue::CONTINUE
+        }
+    }
+}
+
+// Third-party cookie blocking: a cookie is only sent/saved when its site
+// (registrable-domain approximation) matches the top-level document's site.
+wrap_cookie_access_filter! {
+    struct BamCookieFilter;
+
+    impl CookieAccessFilter {
+        fn can_send_cookie(
+            &self,
+            browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            cookie: Option<&Cookie>,
+        ) -> i32 {
+            cookie_decision(browser, frame, request, cookie)
+        }
+
+        fn can_save_cookie(
+            &self,
+            browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _response: Option<&mut Response>,
+            cookie: Option<&Cookie>,
+        ) -> i32 {
+            cookie_decision(browser, frame, request, cookie)
+        }
+    }
+}
+
+/// Shared decision for [`BamCookieFilter`]. Runs on the IO thread.
+fn cookie_decision(
+    browser: Option<&mut Browser>,
+    frame: Option<&mut Frame>,
+    request: Option<&mut Request>,
+    cookie: Option<&Cookie>,
+) -> i32 {
+    if !tabs::block_third_party_cookies() {
+        return 1;
+    }
+    let (Some(browser), Some(cookie)) = (browser, cookie) else {
+        return 1;
+    };
+    // The browser's own UI bundle (loopback HTTP) needs its cookies/state.
+    if Some(browser.identifier()) == ui_browser_id() {
+        return 1;
+    }
+    // First-party site of this request:
+    //  * top-level navigations: the URL being navigated to. The main frame's
+    //    current URL still points at the *previous* document while a
+    //    navigation is in flight, so comparing against it would wrongly block
+    //    first-party cookies whenever the user moves to another site.
+    //  * subresources / subframes: the URL of the top-level document.
+    let is_main_frame_request = frame.map(|f| f.is_main() == 1).unwrap_or(false);
+    let top_url = if is_main_frame_request {
+        request.map(|req| CefString::from(&req.url()).to_string())
+    } else {
+        browser
+            .main_frame()
+            .map(|frame| CefString::from(&frame.url()).to_string())
+    };
+    // Requests without an HTTP(S) page context are left alone.
+    let Some(top_url) = top_url else {
+        return 1;
+    };
+    let Some(page_host) = bam_core::url::host_of(&top_url) else {
+        return 1;
+    };
+    let cookie_domain = cookie
+        .domain
+        .to_string()
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+    if cookie_domain.is_empty() {
+        return 1;
+    }
+    let page_site = bam_core::url::site_key_from_host(&page_host);
+    let cookie_site = bam_core::url::site_key_from_host(&cookie_domain);
+    if page_site == cookie_site {
+        1
+    } else {
+        0
+    }
+}
+
+// Deny-by-default permissions: geolocation, notifications, camera/microphone,
+// MIDI, etc. are refused without prompting; the denial is logged.
+wrap_permission_handler! {
+    struct BamPermissionHandler;
+
+    impl PermissionHandler {
+        fn on_request_media_access_permission(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            requesting_origin: Option<&CefString>,
+            _requested_permissions: u32,
+            callback: Option<&mut MediaAccessCallback>,
+        ) -> i32 {
+            if let Some(callback) = callback {
+                callback.cancel();
+            }
+            host_log(&format!(
+                "permission denied: media for {}",
+                requesting_origin.map(|origin| origin.to_string()).unwrap_or_default()
+            ));
+            1
+        }
+
+        fn on_show_permission_prompt(
+            &self,
+            _browser: Option<&mut Browser>,
+            _prompt_id: u64,
+            requesting_origin: Option<&CefString>,
+            _requested_permissions: u32,
+            callback: Option<&mut PermissionPromptCallback>,
+        ) -> i32 {
+            if let Some(callback) = callback {
+                callback.cont(PermissionRequestResult::DENY);
+            }
+            host_log(&format!(
+                "permission denied for {}",
+                requesting_origin.map(|origin| origin.to_string()).unwrap_or_default()
+            ));
+            1
         }
     }
 }
@@ -743,9 +918,7 @@ fn elapsed_ms() -> u128 {
 /// events.
 pub fn host_log(msg: &str) {
     use std::io::Write;
-    let path = bam_core::ProfilePaths::default_profile()
-        .logs
-        .join("host.log");
+    let path = bam_core::ProfilePaths::active().logs.join("host.log");
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -799,7 +972,7 @@ fn content_rect() -> bam_shell::Rect {
         return bam_shell::Rect::default();
     }
     let (width, height) = window::client_size(hwnd);
-    bam_shell::Layout::for_window(width, height, window::dpi_scale()).content
+    current_layout(width, height).content
 }
 
 /// Creates the content browser of `tab_id` and loads `url` into it.
@@ -858,8 +1031,22 @@ pub fn set_browser_visible(browser: &Browser, visible: bool) {
     }
 }
 
+/// Layout for the given client size using the user's customisable chrome
+/// metrics (sidebar side/width, toolbar height) scaled by the window DPI.
+fn current_layout(width: i32, height: i32) -> bam_shell::Layout {
+    let ui = tabs::ui_state();
+    bam_shell::Layout::for_window(
+        width,
+        height,
+        window::dpi_scale(),
+        ui.sidebar_width as i32,
+        ui.toolbar_height as i32,
+        ui.sidebar_side == bam_core::settings::SidebarSide::Right,
+    )
+}
+
 /// Re-applies the layout for the window's current client size.
-fn apply_current_layout() {
+pub fn apply_current_layout() {
     let hwnd = main_hwnd();
     if hwnd == 0 {
         return;
@@ -875,7 +1062,7 @@ pub fn on_main_window_resized(width: i32, height: i32) {
 }
 
 fn layout_browsers(width: i32, height: i32) {
-    let layout = bam_shell::Layout::for_window(width, height, window::dpi_scale());
+    let layout = current_layout(width, height);
     let moves: Vec<(isize, bam_shell::Rect)> = {
         let Ok(browsers) = BROWSERS.lock() else {
             return;

@@ -114,7 +114,20 @@ pub fn run_main(main_args: &MainArgs, cmd_line: &CommandLine, sandbox_info: *mut
         return;
     }
 
-    let profile = bam_core::ProfilePaths::default_profile();
+    // `--ephemeral` (alias `--private`): a throw-away profile in the temp
+    // directory, wiped after shutdown. Nothing is read from or written to the
+    // persistent profile (no session restore, no saved settings).
+    let ephemeral =
+        cmd_line.has_switch(Some(&CefString::from("ephemeral"))) == 1
+            || cmd_line.has_switch(Some(&CefString::from("private"))) == 1;
+    let ephemeral_root = ephemeral.then(|| {
+        std::env::temp_dir().join(format!("bam-ephemeral-{}", std::process::id()))
+    });
+    let profile = match &ephemeral_root {
+        Some(root) => bam_core::ProfilePaths::under(root, "default"),
+        None => bam_core::ProfilePaths::default_profile(),
+    };
+    bam_core::ProfilePaths::set_active(profile.clone());
     if let Err(err) = profile.ensure() {
         eprintln!("[bam] failed to create profile directories: {err}");
     }
@@ -140,5 +153,8 @@ pub fn run_main(main_args: &MainArgs, cmd_line: &CommandLine, sandbox_info: *mut
     shutdown();
     host::host_log("cef shutdown done");
     host::destroy_window();
+    if let Some(root) = ephemeral_root {
+        let _ = std::fs::remove_dir_all(&root);
+    }
     host::host_log("run_main finished");
 }

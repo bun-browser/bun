@@ -5,6 +5,7 @@
 //! unit-tested anywhere and reused by a future Linux backend.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 pub mod assets;
 pub mod session;
@@ -71,7 +72,22 @@ impl ProfilePaths {
     pub fn settings_file(&self) -> PathBuf {
         self.root.join("settings.json")
     }
+
+    /// The profile directory used by this process (normally the persistent
+    /// default profile; a temporary directory for `--ephemeral` sessions).
+    pub fn active() -> &'static ProfilePaths {
+        ACTIVE_PROFILE.get_or_init(ProfilePaths::default_profile)
+    }
+
+    /// Selects the active profile. Only the first call has an effect (must
+    /// happen before anything reads [`ProfilePaths::active`]).
+    pub fn set_active(paths: ProfilePaths) {
+        let _ = ACTIVE_PROFILE.set(paths);
+    }
 }
+
+/// Process-wide active profile (see [`ProfilePaths::active`]).
+static ACTIVE_PROFILE: OnceLock<ProfilePaths> = OnceLock::new();
 
 /// Platform-appropriate base directory for per-user application data.
 fn default_base_dir() -> PathBuf {

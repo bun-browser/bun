@@ -1,12 +1,401 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { NEWTAB_URL, send, type ShellEvent, type TabInfo, type WindowAction } from './lib/bridge'
+  import {
+    DEFAULT_UI,
+    NEWTAB_URL,
+    UI_LIMITS,
+    send,
+    type ShellEvent,
+    type TabInfo,
+    type UiState,
+    type WindowAction,
+  } from './lib/bridge'
+
+  type Panel = 'none' | 'widgets' | 'customize'
 
   let tabs = $state<TabInfo[]>([])
   let activeId = $state<number | null>(null)
   let omniboxValue = $state('')
   let editing = $state(false)
   let omniboxEl: HTMLInputElement | undefined = $state()
+  let ui = $state<UiState>({ ...DEFAULT_UI })
+  let adblockEnabled = $state(true)
+  let panel = $state<Panel>('none')
+
+  // ── Settings (Customize panel, Zen-style navigation + section cards) ──
+
+  type SettingsTab = 'general' | 'appearance' | 'privacy' | 'shortcuts' | 'about'
+  type SettingId =
+    | 'sidebarSide'
+    | 'sidebarWidth'
+    | 'toolbarHeight'
+    | 'tabHeight'
+    | 'sidebarShieldWidget'
+    | 'adblockEnabled'
+  type SettingItem = {
+    cat: SettingsTab
+    group: string
+    kind: 'seg' | 'range' | 'toggle' | 'status' | 'action' | 'keys'
+    label: string
+    hint?: string
+    keywords?: string
+    id?: SettingId
+    min?: number
+    max?: number
+    step?: number
+    status?: string
+    tone?: 'ok' | 'muted'
+    keys?: string[]
+  }
+
+  const SETTINGS_NAV: { id: SettingsTab; label: string; icon: string; bottom?: boolean }[] = [
+    { id: 'general', label: 'General', icon: 'general' },
+    { id: 'appearance', label: 'Appearance', icon: 'appearance' },
+    { id: 'privacy', label: 'Privacy & Security', icon: 'privacy', bottom: true },
+    { id: 'shortcuts', label: 'Shortcuts', icon: 'shortcuts', bottom: true },
+    { id: 'about', label: 'About', icon: 'about', bottom: true },
+  ]
+  const primaryNav = SETTINGS_NAV.filter((n) => !n.bottom)
+  const secondaryNav = SETTINGS_NAV.filter((n) => n.bottom)
+
+  const SETTINGS_ITEMS: SettingItem[] = [
+    {
+      cat: 'general',
+      group: 'Sidebar',
+      kind: 'seg',
+      id: 'sidebarSide',
+      label: 'Sidebar position',
+      hint: 'Which edge of the window the sidebar is attached to',
+      keywords: 'left right side placement',
+    },
+    {
+      cat: 'general',
+      group: 'Sidebar',
+      kind: 'range',
+      id: 'sidebarWidth',
+      label: 'Sidebar width',
+      hint: 'Width of the tab sidebar — or drag its inner edge in the window',
+      keywords: 'size wide narrow resize drag',
+      min: UI_LIMITS.sidebarWidth.min,
+      max: UI_LIMITS.sidebarWidth.max,
+      step: 2,
+    },
+    {
+      cat: 'general',
+      group: 'Widgets',
+      kind: 'toggle',
+      id: 'sidebarShieldWidget',
+      label: 'Pin Shield to the sidebar',
+      hint: 'Keep the compact shield widget at the bottom of the sidebar',
+      keywords: 'widget shield pinned',
+    },
+    {
+      cat: 'general',
+      group: 'Reset',
+      kind: 'action',
+      label: 'Restore default layout',
+      hint: 'Sidebar left · 256 px — toolbar 44 px — tabs 36 px',
+      keywords: 'reset defaults restore',
+    },
+    {
+      cat: 'appearance',
+      group: 'Top bar & tabs',
+      kind: 'range',
+      id: 'toolbarHeight',
+      label: 'Toolbar height',
+      hint: 'Height of the top bar with navigation and the address field',
+      keywords: 'top bar address size',
+      min: UI_LIMITS.toolbarHeight.min,
+      max: UI_LIMITS.toolbarHeight.max,
+      step: 1,
+    },
+    {
+      cat: 'appearance',
+      group: 'Top bar & tabs',
+      kind: 'range',
+      id: 'tabHeight',
+      label: 'Tab height',
+      hint: 'Row height of each tab in the sidebar',
+      keywords: 'tabs size rows',
+      min: UI_LIMITS.tabHeight.min,
+      max: UI_LIMITS.tabHeight.max,
+      step: 1,
+    },
+    {
+      cat: 'privacy',
+      group: 'Shield',
+      kind: 'toggle',
+      id: 'adblockEnabled',
+      label: 'Block ads & trackers',
+      hint: 'Master switch for the shield on every site',
+      keywords: 'adblock shield pause everywhere',
+    },
+    {
+      cat: 'privacy',
+      group: 'Protections',
+      kind: 'status',
+      label: 'Third-party cookies',
+      hint: 'Cookies from another site are neither sent nor saved',
+      status: 'Blocked',
+      tone: 'ok',
+      keywords: 'cookies tracking',
+    },
+    {
+      cat: 'privacy',
+      group: 'Protections',
+      kind: 'status',
+      label: 'Tracking signals',
+      hint: 'Every request carries DNT: 1 and Sec-GPC: 1',
+      status: 'DNT + GPC',
+      tone: 'ok',
+      keywords: 'do not track gpc',
+    },
+    {
+      cat: 'privacy',
+      group: 'Protections',
+      kind: 'status',
+      label: 'WebRTC IP leaks',
+      hint: 'Host and public IP candidates are suppressed (no non-proxied UDP)',
+      status: 'Protected',
+      tone: 'ok',
+      keywords: 'webrtc ip leak udp ice',
+    },
+    {
+      cat: 'privacy',
+      group: 'Protections',
+      kind: 'status',
+      label: 'Ad & tracker filters',
+      hint: 'EasyList, EasyPrivacy and uBlock Origin lists',
+      status: '6 lists',
+      tone: 'ok',
+      keywords: 'adblock easylist easyprivacy ublock filters',
+    },
+    {
+      cat: 'privacy',
+      group: 'Protections',
+      kind: 'status',
+      label: 'Site permissions',
+      hint: 'Camera, microphone, location, notifications',
+      status: 'Deny by default',
+      tone: 'muted',
+      keywords: 'camera mic geolocation notifications',
+    },
+    {
+      cat: 'privacy',
+      group: 'Protections',
+      kind: 'status',
+      label: 'Ephemeral profile',
+      hint: 'Start with --ephemeral to keep nothing on disk after exit',
+      status: '--ephemeral',
+      tone: 'muted',
+      keywords: 'private incognito temporary clean',
+    },
+    {
+      cat: 'shortcuts',
+      group: 'Keyboard',
+      kind: 'keys',
+      label: 'New tab',
+      keys: ['Ctrl', 'T'],
+      keywords: 'create open',
+    },
+    {
+      cat: 'shortcuts',
+      group: 'Keyboard',
+      kind: 'keys',
+      label: 'Close tab',
+      keys: ['Ctrl', 'W'],
+      keywords: 'close',
+    },
+    {
+      cat: 'shortcuts',
+      group: 'Keyboard',
+      kind: 'keys',
+      label: 'Focus address field',
+      keys: ['Ctrl', 'L'],
+      keywords: 'omnibox url search',
+    },
+    {
+      cat: 'shortcuts',
+      group: 'Keyboard',
+      kind: 'keys',
+      label: 'Reload page',
+      keys: ['Ctrl', 'R'],
+      keywords: 'refresh f5',
+    },
+    {
+      cat: 'shortcuts',
+      group: 'Keyboard',
+      kind: 'keys',
+      label: 'Reload page (alternate)',
+      keys: ['F5'],
+      keywords: 'refresh',
+    },
+    {
+      cat: 'shortcuts',
+      group: 'Keyboard',
+      kind: 'keys',
+      label: 'Next / previous tab',
+      keys: ['Ctrl', 'Tab'],
+      keywords: 'cycle switch',
+    },
+    {
+      cat: 'shortcuts',
+      group: 'Keyboard',
+      kind: 'keys',
+      label: 'Switch to tab 1–9',
+      keys: ['Ctrl', '1…9'],
+      keywords: 'select',
+    },
+    {
+      cat: 'shortcuts',
+      group: 'Keyboard',
+      kind: 'keys',
+      label: 'Back',
+      keys: ['Alt', '←'],
+      keywords: 'history',
+    },
+    {
+      cat: 'shortcuts',
+      group: 'Keyboard',
+      kind: 'keys',
+      label: 'Forward',
+      keys: ['Alt', '→'],
+      keywords: 'history',
+    },
+    {
+      cat: 'shortcuts',
+      group: 'Keyboard',
+      kind: 'keys',
+      label: 'Close panel / leave address field',
+      keys: ['Esc'],
+      keywords: 'escape dismiss',
+    },
+    {
+      cat: 'about',
+      group: 'About',
+      kind: 'status',
+      label: 'Bam',
+      hint: 'a quiet browser',
+      status: '0.1 · M3',
+      tone: 'ok',
+      keywords: 'version',
+    },
+    {
+      cat: 'about',
+      group: 'About',
+      kind: 'status',
+      label: 'Engine',
+      hint: 'Chromium 156 via CEF 156.7.0',
+      status: 'CEF 156',
+      tone: 'muted',
+      keywords: 'chromium',
+    },
+    {
+      cat: 'about',
+      group: 'About',
+      kind: 'status',
+      label: 'Interface',
+      hint: 'Svelte 5 · Rust shell · adblock-rust',
+      status: 'Native',
+      tone: 'muted',
+      keywords: 'ui rust',
+    },
+  ]
+
+  let settingsTab = $state<SettingsTab>('general')
+  let settingsQuery = $state('')
+
+  // ── Sidebar resize by dragging its inner edge ──────────────────────────
+
+  let resizingSidebar = $state(false)
+  let resizeCtx: { pointerId: number; startX: number; startWidth: number } | null = null
+  let resizeSendTimer: number | null = null
+
+  const clampSidebarWidth = (value: number) =>
+    Math.min(UI_LIMITS.sidebarWidth.max, Math.max(UI_LIMITS.sidebarWidth.min, Math.round(value)))
+
+  function queueUiSend(delay = 33) {
+    if (resizeSendTimer !== null) return
+    resizeSendTimer = window.setTimeout(() => {
+      resizeSendTimer = null
+      void send({ type: 'updateUi', ui })
+    }, delay)
+  }
+
+  function onSidebarResizeDown(e: PointerEvent) {
+    if (e.button !== 0) return
+    e.preventDefault()
+    e.stopPropagation()
+    try {
+      ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+    } catch {
+      /* older engines: keep drag without capture */
+    }
+    resizeCtx = { pointerId: e.pointerId, startX: e.clientX, startWidth: ui.sidebarWidth }
+    resizingSidebar = true
+  }
+
+  function onSidebarResizeMove(e: PointerEvent) {
+    const ctx = resizeCtx
+    if (!ctx || e.pointerId !== ctx.pointerId) return
+    // Dragging the inner edge away from the sidebar's side widens it.
+    const delta = sideRight ? ctx.startX - e.clientX : e.clientX - ctx.startX
+    const width = clampSidebarWidth(ctx.startWidth + delta)
+    if (width === ui.sidebarWidth) return
+    ui = { ...ui, sidebarWidth: width }
+    queueUiSend()
+  }
+
+  function onSidebarResizeUp(e: PointerEvent) {
+    const ctx = resizeCtx
+    if (!ctx || e.pointerId !== ctx.pointerId) return
+    resizeCtx = null
+    resizingSidebar = false
+    try {
+      ;(e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId)
+    } catch {
+      /* ignore */
+    }
+    if (resizeSendTimer !== null) {
+      clearTimeout(resizeSendTimer)
+      resizeSendTimer = null
+    }
+    // Final authoritative send with the clamped width.
+    void send({ type: 'updateUi', ui })
+  }
+
+  function onSidebarResizeKey(e: KeyboardEvent) {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+    e.preventDefault()
+    // Right arrow moves the divider right: wider on a left sidebar, narrower on a right one.
+    const grow = e.key === (sideRight ? 'ArrowLeft' : 'ArrowRight')
+    const next = clampSidebarWidth(ui.sidebarWidth + (grow ? 12 : -12))
+    if (next !== ui.sidebarWidth) updateUi({ sidebarWidth: next })
+  }
+
+  function resetSidebarWidth() {
+    if (ui.sidebarWidth !== DEFAULT_UI.sidebarWidth) updateUi({ sidebarWidth: DEFAULT_UI.sidebarWidth })
+  }
+
+  const searching = $derived(settingsQuery.trim().length > 0)
+  const settingsTitle = $derived(
+    searching ? 'Search' : (SETTINGS_NAV.find((n) => n.id === settingsTab)?.label ?? 'General'),
+  )
+  const visibleGroups = $derived.by(() => {
+    const q = settingsQuery.trim().toLowerCase()
+    const source = q
+      ? SETTINGS_ITEMS.filter((item) =>
+          `${item.label} ${item.hint ?? ''} ${item.keywords ?? ''}`.toLowerCase().includes(q),
+        )
+      : SETTINGS_ITEMS.filter((item) => item.cat === settingsTab)
+    const groups: { name: string; items: SettingItem[] }[] = []
+    for (const item of source) {
+      const last = groups[groups.length - 1]
+      if (last && last.name === item.group) last.items.push(item)
+      else groups.push({ name: item.group, items: [item] })
+    }
+    return groups
+  })
 
   const activeTab = $derived(tabs.find((t) => t.id === activeId) ?? null)
   const isNewTab = $derived(!activeTab || activeTab.url === NEWTAB_URL)
@@ -15,6 +404,10 @@
   const blocked = $derived(activeTab?.blocked ?? 0)
   const shieldOn = $derived(activeTab?.shieldEnabled ?? true)
   const canToggleShield = $derived(!!activeTab && activeTab.url !== NEWTAB_URL)
+  const sideRight = $derived(ui.sidebarSide === 'right')
+  const shellStyle = $derived(
+    `--sidebar-w:${ui.sidebarWidth}px;--toolbar-h:${ui.toolbarHeight}px;--tab-h:${ui.tabHeight}px`,
+  )
 
   onMount(() => {
     window.__bamEmit = (event: ShellEvent) => applyEvent(event)
@@ -27,29 +420,109 @@
   })
 
   function applyEvent(event: ShellEvent) {
+    if (event.type === 'uiChanged') {
+      // While the user is dragging the sidebar edge, ignore echoes carrying an
+      // older width (snapshots in flight) so the edge never jumps back.
+      ui =
+        resizingSidebar && resizeCtx
+          ? { ...event.ui, sidebarWidth: ui.sidebarWidth }
+          : event.ui
+      adblockEnabled = event.adblockEnabled
+      return
+    }
     if (event.type !== 'tabsChanged') return
+    const previousActive = activeId
     tabs = event.tabs
     activeId = event.active
+    // The shell drops its overlay whenever the active tab changes (new tab,
+    // popup link, ...): close the panel locally to stay in sync.
+    if (panel !== 'none' && event.active !== previousActive) panel = 'none'
   }
 
   function control(action: WindowAction) {
     void send({ type: 'windowControl', action })
   }
 
+  // Any tab-strip action first closes an open panel. Always tell the shell
+  // too: e.g. clicking the already-active tab does not trigger a shell
+  // activation, so without `setOverlay(false)` the content browser would stay
+  // hidden behind the closed panel.
+  function dismissPanel() {
+    closePanel()
+  }
+
   function selectTab(id: number) {
+    dismissPanel()
     if (id !== activeId) void send({ type: 'activateTab', tabId: id })
   }
 
   function closeTab(id: number) {
+    dismissPanel()
     void send({ type: 'closeTab', tabId: id })
   }
 
   function addTab() {
+    dismissPanel()
     void send({ type: 'newTab' })
   }
 
   function toggleShield() {
     if (canToggleShield) void send({ type: 'toggleShield' })
+  }
+
+  function setShieldEnabled(enabled: boolean) {
+    adblockEnabled = enabled
+    void send({ type: 'setShieldEnabled', enabled })
+  }
+
+  function updateUi(patch: Partial<UiState>) {
+    ui = { ...ui, ...patch }
+    void send({ type: 'updateUi', ui })
+  }
+
+  function resetUi() {
+    updateUi({ ...DEFAULT_UI })
+  }
+
+  function openPanel(name: Exclude<Panel, 'none'>) {
+    if (panel === name) {
+      closePanel()
+      return
+    }
+    const wasNone = panel === 'none'
+    panel = name
+    if (wasNone) void send({ type: 'setOverlay', visible: true })
+  }
+
+  function closePanel() {
+    if (panel === 'none') return
+    panel = 'none'
+    void send({ type: 'setOverlay', visible: false })
+  }
+
+  function pickSettingsTab(id: SettingsTab) {
+    settingsTab = id
+    settingsQuery = ''
+  }
+
+  function settingNumber(id: SettingId | undefined): number {
+    if (id === 'sidebarWidth') return ui.sidebarWidth
+    if (id === 'toolbarHeight') return ui.toolbarHeight
+    if (id === 'tabHeight') return ui.tabHeight
+    return 0
+  }
+
+  function setSettingNumber(id: SettingId | undefined, value: number) {
+    if (id === 'sidebarWidth') updateUi({ sidebarWidth: value })
+    else if (id === 'toolbarHeight') updateUi({ toolbarHeight: value })
+    else if (id === 'tabHeight') updateUi({ tabHeight: value })
+  }
+
+  function onSettingsKeydown(e: KeyboardEvent) {
+    if (e.key !== 'Escape') return
+    e.stopPropagation()
+    if (settingsQuery) settingsQuery = ''
+    else closePanel()
   }
 
   function focusOmnibox() {
@@ -85,6 +558,7 @@
     const value = (editing ? omniboxValue : (activeTab?.url ?? '')).trim()
     editing = false
     omniboxEl?.blur()
+    dismissPanel()
     if (value) void send({ type: 'navigate', url: value })
   }
 
@@ -94,7 +568,7 @@
   function startDrag(e: PointerEvent) {
     if (e.button !== 0) return
     const target = e.target as HTMLElement | null
-    if (target?.closest('button, input, form, .tab, a')) return
+    if (target?.closest('button, input, form, .tab, a, label')) return
     const startX = e.clientX
     const startY = e.clientY
     const onMove = (ev: PointerEvent) => {
@@ -126,7 +600,27 @@
   }
 </script>
 
-<div class="shell">
+{#snippet navIcon(name: string)}
+  {#if name === 'general'}
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2 4.5h5M10.5 4.5h3.5M2 11.5h2.5M8 11.5h6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /><circle cx="8.8" cy="4.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.4" /><circle cx="6.2" cy="11.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.4" /></svg>
+  {:else if name === 'appearance'}
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="2" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M2 6.1h12M5.9 6.1v7.3" stroke="currentColor" stroke-width="1.4" /></svg>
+  {:else if name === 'privacy'}
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="3.4" y="7" width="9.2" height="6.6" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M5.4 7V5.2a2.6 2.6 0 0 1 5.2 0V7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg>
+  {:else if name === 'shortcuts'}
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="1.8" y="3.8" width="12.4" height="8.4" rx="2" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M4.4 6.5h1M7.5 6.5h1M10.6 6.5h1M5.2 9.6h5.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
+  {:else if name === 'about'}
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M8 7.4v3.4M8 5.2h.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
+  {/if}
+{/snippet}
+
+<div
+  class="shell"
+  class:side-right={sideRight}
+  class:narrow={ui.sidebarWidth < 240}
+  class:resizing={resizingSidebar}
+  style={shellStyle}
+>
   <aside class="sidebar">
     <div
       class="brand-row"
@@ -137,17 +631,6 @@
       <div class="brand">
         <img class="brand-icon" src="./bam-icon.png" alt="" aria-hidden="true" draggable="false" />
         <span class="brand-name">Bam</span>
-      </div>
-      <div class="window-controls">
-        <button class="win-btn" aria-label="Minimize" onclick={() => control('minimize')}>
-          <svg viewBox="0 0 12 12" width="12" height="12"><path d="M2 6h8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" /></svg>
-        </button>
-        <button class="win-btn" aria-label="Maximize" onclick={() => control('maximizeToggle')}>
-          <svg viewBox="0 0 12 12" width="12" height="12"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.3" /></svg>
-        </button>
-        <button class="win-btn close" aria-label="Close" onclick={() => control('close')}>
-          <svg viewBox="0 0 12 12" width="12" height="12"><path d="M2.6 2.6l6.8 6.8M9.4 2.6L2.6 9.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" /></svg>
-        </button>
       </div>
     </div>
 
@@ -195,34 +678,83 @@
     <div class="sidebar-spacer" onpointerdown={startDrag} role="presentation"></div>
 
     <div class="sidebar-footer">
-      <button
-        class="shield-card"
-        class:off={!shieldOn}
-        disabled={!canToggleShield}
-        title={canToggleShield
-          ? shieldOn
-            ? 'Pause shield on this site'
-            : 'Enable shield on this site'
-          : 'Shield'}
-        onclick={toggleShield}
-      >
-        <span class="shield-icon" aria-hidden="true">
-          <svg viewBox="0 0 16 16" width="15" height="15"><path d="M8 1.6l5 1.9v4.3c0 3-2.1 5.2-5 6.6-2.9-1.4-5-3.6-5-6.6V3.5l5-1.9z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></svg>
-        </span>
-        <span class="shield-text">
-          <span class="shield-title">Shield</span>
-          <span class="shield-sub">
-            {#if shieldOn}
-              {blocked} {blocked === 1 ? 'request' : 'requests'} blocked
-            {:else}
-              Paused on this site
-            {/if}
+      {#if ui.sidebarShieldWidget}
+        <button
+          class="shield-card"
+          class:off={!shieldOn}
+          disabled={!canToggleShield}
+          title={canToggleShield
+            ? shieldOn
+              ? 'Pause shield on this site'
+              : 'Enable shield on this site'
+            : 'Shield'}
+          onclick={toggleShield}
+        >
+          <span class="shield-icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" width="15" height="15"><path d="M8 1.6l5 1.9v4.3c0 3-2.1 5.2-5 6.6-2.9-1.4-5-3.6-5-6.6V3.5l5-1.9z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></svg>
           </span>
-        </span>
-        <span class="switch" aria-hidden="true"><span class="switch-knob"></span></span>
-      </button>
+          <span class="shield-text">
+            <span class="shield-title">Shield</span>
+            <span class="shield-sub">
+              {#if !adblockEnabled}
+                Shield paused
+              {:else if shieldOn}
+                {blocked} {blocked === 1 ? 'request' : 'requests'} blocked
+              {:else}
+                Paused on this site
+              {/if}
+            </span>
+          </span>
+          <span class="switch" aria-hidden="true"><span class="switch-knob"></span></span>
+        </button>
+      {/if}
+
+      <div class="launchers">
+        <button
+          class="launcher"
+          class:active={panel === 'widgets'}
+          title="Widgets"
+          aria-label="Widgets"
+          onclick={() => openPanel('widgets')}
+        >
+          <svg viewBox="0 0 16 16" width="15" height="15"><rect x="2" y="2" width="5" height="5" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4" /><rect x="9" y="2" width="5" height="5" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4" /><rect x="2" y="9" width="5" height="5" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4" /><rect x="9" y="9" width="5" height="5" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4" /></svg>
+          {#if blocked > 0 && !ui.sidebarShieldWidget}
+            <span class="launcher-badge" aria-hidden="true">{blocked > 99 ? '99+' : blocked}</span>
+          {/if}
+        </button>
+        <button
+          class="launcher"
+          class:active={panel === 'customize'}
+          title="Customize"
+          aria-label="Customize"
+          onclick={() => openPanel('customize')}
+        >
+          <svg viewBox="0 0 16 16" width="15" height="15"><path d="M2 4.5h5M10.5 4.5h3.5M2 11.5h2.5M8 11.5h6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /><circle cx="8.8" cy="4.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.4" /><circle cx="6.2" cy="11.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.4" /></svg>
+        </button>
+      </div>
     </div>
   </aside>
+
+  <!-- WAI-ARIA window splitter: a focusable separator with pointer + arrow-key resizing. -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+  <div
+    class="sidebar-resizer"
+    class:active={resizingSidebar}
+    role="separator"
+    aria-orientation="vertical"
+    aria-label="Resize sidebar"
+    aria-valuemin={UI_LIMITS.sidebarWidth.min}
+    aria-valuemax={UI_LIMITS.sidebarWidth.max}
+    aria-valuenow={ui.sidebarWidth}
+    tabindex="0"
+    title="Drag to resize the sidebar — double-click to reset"
+    onpointerdown={onSidebarResizeDown}
+    onpointermove={onSidebarResizeMove}
+    onpointerup={onSidebarResizeUp}
+    onpointercancel={onSidebarResizeUp}
+    ondblclick={resetSidebarWidth}
+    onkeydown={onSidebarResizeKey}
+  ></div>
 
   <section class="main">
     <header
@@ -274,18 +806,221 @@
           class:on={shieldOn}
           class:off={!shieldOn}
           aria-label="Shield"
+          title="Pause / enable the shield on this site"
           onclick={toggleShield}
         >
           <svg viewBox="0 0 16 16" width="15" height="15"><path d="M8 1.6l5 1.9v4.3c0 3-2.1 5.2-5 6.6-2.9-1.4-5-3.6-5-6.6V3.5l5-1.9z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></svg>
         </button>
-        <button class="tool-btn" aria-label="Menu">
+        <button
+          class="tool-btn"
+          aria-label="Widgets and menu"
+          title="Widgets"
+          onclick={() => openPanel('widgets')}
+        >
           <svg viewBox="0 0 16 16" width="15" height="15"><circle cx="8" cy="3.6" r="1.3" fill="currentColor" /><circle cx="8" cy="8" r="1.3" fill="currentColor" /><circle cx="8" cy="12.4" r="1.3" fill="currentColor" /></svg>
         </button>
       </div>
     </header>
 
     <main class="viewport">
-      {#if isNewTab}
+      {#if panel === 'widgets'}
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Widgets</h2>
+              <p class="panel-sub">Tools that live inside Bam. Pin the ones you want to the sidebar.</p>
+            </div>
+            <button class="panel-close" aria-label="Close" onclick={closePanel}>
+              <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+            </button>
+          </div>
+
+          <div class="widget-grid">
+            <section class="widget-card" class:off={!shieldOn}>
+              <header class="widget-head">
+                <span class="widget-icon" aria-hidden="true">
+                  <svg viewBox="0 0 16 16" width="17" height="17"><path d="M8 1.6l5 1.9v4.3c0 3-2.1 5.2-5 6.6-2.9-1.4-5-3.6-5-6.6V3.5l5-1.9z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></svg>
+                </span>
+                <div>
+                  <h3>Shield</h3>
+                  <p>
+                    {#if !adblockEnabled}
+                      Shield is paused everywhere
+                    {:else if shieldOn}
+                      {blocked} {blocked === 1 ? 'request' : 'requests'} blocked on this page
+                    {:else}
+                      Paused on this site
+                    {/if}
+                  </p>
+                </div>
+                <span class="pill" class:ok={shieldOn && adblockEnabled}>
+                  {#if !adblockEnabled}paused everywhere{:else if shieldOn}active{:else}paused here{/if}
+                </span>
+              </header>
+              <div class="widget-actions">
+                <button class="btn" disabled={!canToggleShield} onclick={toggleShield}>
+                  {shieldOn ? 'Pause on this site' : 'Enable on this site'}
+                </button>
+                <button class="btn" onclick={() => setShieldEnabled(!adblockEnabled)}>
+                  {adblockEnabled ? 'Pause everywhere' : 'Enable everywhere'}
+                </button>
+              </div>
+              <label class="check">
+                <input
+                  type="checkbox"
+                  checked={ui.sidebarShieldWidget}
+                  onchange={(e) => updateUi({ sidebarShieldWidget: e.currentTarget.checked })}
+                />
+                Pin Shield to the sidebar
+              </label>
+            </section>
+
+            <section class="widget-card muted">
+              <header class="widget-head">
+                <span class="widget-icon" aria-hidden="true">
+                  <svg viewBox="0 0 16 16" width="17" height="17"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
+                </span>
+                <div>
+                  <h3>Room for more</h3>
+                  <p>New widgets will land here.</p>
+                </div>
+              </header>
+              <p class="widget-note">
+                Widgets stay out of the way: they live in this panel and in the sidebar only when pinned.
+              </p>
+            </section>
+          </div>
+        </div>
+      {:else if panel === 'customize'}
+        <div class="panel settings-panel">
+          <aside class="set-nav">
+            <div class="set-search">
+              <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><circle cx="7.2" cy="7.2" r="4.2" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M10.4 10.4l3 3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg>
+              <input
+                class="set-search-input"
+                type="text"
+                placeholder="Search settings"
+                aria-label="Search settings"
+                spellcheck="false"
+                autocomplete="off"
+                bind:value={settingsQuery}
+                onkeydown={onSettingsKeydown}
+              />
+              {#if settingsQuery}
+                <button class="set-search-clear" aria-label="Clear search" onclick={() => (settingsQuery = '')}>×</button>
+              {/if}
+            </div>
+            <nav class="set-nav-list" aria-label="Settings sections">
+              {#each primaryNav as nav (nav.id)}
+                <button
+                  class="set-nav-item"
+                  class:active={!searching && settingsTab === nav.id}
+                  aria-current={!searching && settingsTab === nav.id ? 'page' : undefined}
+                  onclick={() => pickSettingsTab(nav.id)}
+                >
+                  {@render navIcon(nav.icon)}
+                  <span>{nav.label}</span>
+                </button>
+              {/each}
+              <div class="set-nav-sep" role="presentation"></div>
+              {#each secondaryNav as nav (nav.id)}
+                <button
+                  class="set-nav-item"
+                  class:active={!searching && settingsTab === nav.id}
+                  aria-current={!searching && settingsTab === nav.id ? 'page' : undefined}
+                  onclick={() => pickSettingsTab(nav.id)}
+                >
+                  {@render navIcon(nav.icon)}
+                  <span>{nav.label}</span>
+                </button>
+              {/each}
+            </nav>
+          </aside>
+
+          <section class="set-content">
+            <button class="panel-close set-close" aria-label="Close settings" title="Close (Esc)" onclick={closePanel}>
+              <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+            </button>
+            <div class="set-scroll">
+              <div class="set-inner">
+                <h2 class="set-title">{settingsTitle}</h2>
+                {#if searching && visibleGroups.length === 0}
+                  <p class="set-empty">No settings match “{settingsQuery.trim()}”.</p>
+                {/if}
+                {#each visibleGroups as group (group.name)}
+                  <h3 class="set-group">{group.name}</h3>
+                  <div class="set-card">
+                    {#each group.items as item (item.label)}
+                      <div class="set-row">
+                        <div class="set-row-text">
+                          <span class="set-row-label">{item.label}</span>
+                          {#if item.hint}
+                            <span class="set-row-hint">{item.hint}</span>
+                          {/if}
+                        </div>
+                        <div class="set-row-control">
+                          {#if item.kind === 'seg'}
+                            <div class="segmented set-seg" role="group" aria-label={item.label}>
+                              <button class:active={ui.sidebarSide === 'left'} onclick={() => updateUi({ sidebarSide: 'left' })}>Left</button>
+                              <button class:active={ui.sidebarSide === 'right'} onclick={() => updateUi({ sidebarSide: 'right' })}>Right</button>
+                            </div>
+                          {:else if item.kind === 'range'}
+                            <input
+                              class="set-range"
+                              type="range"
+                              aria-label={item.label}
+                              min={item.min}
+                              max={item.max}
+                              step={item.step}
+                              value={settingNumber(item.id)}
+                              oninput={(e) => setSettingNumber(item.id, Number(e.currentTarget.value))}
+                            />
+                            <b class="set-value">{settingNumber(item.id)}px</b>
+                          {:else if item.kind === 'toggle'}
+                            {#if item.id === 'adblockEnabled'}
+                              <button
+                                class="toggle"
+                                class:on={adblockEnabled}
+                                role="switch"
+                                aria-checked={adblockEnabled}
+                                aria-label={item.label}
+                                onclick={() => setShieldEnabled(!adblockEnabled)}
+                              >
+                                <span class="toggle-knob"></span>
+                              </button>
+                            {:else if item.id === 'sidebarShieldWidget'}
+                              <button
+                                class="toggle"
+                                class:on={ui.sidebarShieldWidget}
+                                role="switch"
+                                aria-checked={ui.sidebarShieldWidget}
+                                aria-label={item.label}
+                                onclick={() => updateUi({ sidebarShieldWidget: !ui.sidebarShieldWidget })}
+                              >
+                                <span class="toggle-knob"></span>
+                              </button>
+                            {/if}
+                          {:else if item.kind === 'status'}
+                            <span class="set-status" class:ok={item.tone === 'ok'}>{item.status}</span>
+                          {:else if item.kind === 'action'}
+                            <button class="btn" onclick={resetUi}>Reset to defaults</button>
+                          {:else if item.kind === 'keys'}
+                            <span class="keys">
+                              {#each item.keys ?? [] as key (key)}
+                                <kbd class="key">{key}</kbd>
+                              {/each}
+                            </span>
+                          {/if}
+                        </div>
+                      </div>
+                    {/each}
+                  </div>
+                {/each}
+              </div>
+            </div>
+          </section>
+        </div>
+      {:else if isNewTab}
         <div class="backdrop">
           <div class="glow"></div>
           <div class="backdrop-inner">
@@ -298,14 +1033,100 @@
       {/if}
     </main>
   </section>
+
+  <div class="window-controls" role="presentation" onpointerdown={startDrag} ondblclick={() => control('maximizeToggle')}>
+    <button class="win-btn" aria-label="Minimize" title="Minimize" onclick={() => control('minimize')}>
+      <svg viewBox="0 0 12 12" width="12" height="12"><path d="M2 6h8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" /></svg>
+    </button>
+    <button class="win-btn" aria-label="Maximize" title="Maximize" onclick={() => control('maximizeToggle')}>
+      <svg viewBox="0 0 12 12" width="12" height="12"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.3" /></svg>
+    </button>
+    <button class="win-btn close" aria-label="Close" title="Close" onclick={() => control('close')}>
+      <svg viewBox="0 0 12 12" width="12" height="12"><path d="M2.6 2.6l6.8 6.8M9.4 2.6L2.6 9.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" /></svg>
+    </button>
+  </div>
 </div>
 
 <style>
   .shell {
+    position: relative;
     display: grid;
-    grid-template-columns: 256px 1fr;
+    grid-template-columns: var(--sidebar-w) 1fr;
     height: 100%;
     background: var(--bg);
+  }
+
+  .shell.side-right {
+    grid-template-columns: 1fr var(--sidebar-w);
+  }
+
+  .shell.side-right .sidebar {
+    order: 2;
+    border-right: none;
+    border-left: 1px solid var(--border);
+  }
+
+  .shell.side-right .main {
+    order: 1;
+  }
+
+  /* Drag handle on the sidebar's inner edge. It lives entirely inside the
+     sidebar strip (the content browser window starts at the boundary), so
+     the whole handle stays reachable. */
+  .sidebar-resizer {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 8px;
+    z-index: 18;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: col-resize;
+    touch-action: none;
+    outline: none;
+  }
+
+  .shell:not(.side-right) .sidebar-resizer {
+    left: calc(var(--sidebar-w) - 8px);
+  }
+
+  .shell.side-right .sidebar-resizer {
+    right: calc(var(--sidebar-w) - 8px);
+  }
+
+  .sidebar-resizer::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: var(--border);
+    transition: background 120ms ease, box-shadow 120ms ease;
+  }
+
+  .shell:not(.side-right) .sidebar-resizer::after {
+    right: 0;
+  }
+
+  .shell.side-right .sidebar-resizer::after {
+    left: 0;
+  }
+
+  .sidebar-resizer:hover::after,
+  .sidebar-resizer:focus-visible::after,
+  .sidebar-resizer.active::after {
+    background: var(--accent);
+    box-shadow: 0 0 8px rgba(157, 184, 255, 0.55);
+  }
+
+  .sidebar-resizer:focus-visible {
+    background: rgba(157, 184, 255, 0.08);
+  }
+
+  .shell.resizing {
+    cursor: col-resize;
   }
 
   /* ── Sidebar ─────────────────────────────────────────── */
@@ -322,8 +1143,28 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    height: 46px;
-    padding: 0 10px 0 14px;
+    flex: none;
+    height: var(--toolbar-h);
+    padding: 0 14px;
+  }
+
+  .shell.side-right .brand-row {
+    padding-right: 150px;
+  }
+
+  /* Narrow sidebar: the classic window buttons (138 px) sit inside the
+     sidebar's top row when it is on the right — keep only the logo and give
+     the controls their full room. */
+  .shell.side-right.narrow .brand-row {
+    padding: 0 142px 0 10px;
+  }
+
+  .shell.side-right.narrow .brand-name {
+    display: none;
+  }
+
+  .shell.narrow .new-tab kbd {
+    display: none;
   }
 
   .brand {
@@ -347,36 +1188,12 @@
     color: var(--text);
   }
 
-  .window-controls {
-    display: flex;
-    gap: 2px;
-  }
-
-  .win-btn {
-    display: grid;
-    place-items: center;
-    width: 26px;
-    height: 26px;
-    border-radius: 7px;
-    color: var(--muted);
-    transition: background 120ms ease, color 120ms ease;
-  }
-
-  .win-btn:hover {
-    background: var(--surface-hover);
-    color: var(--text);
-  }
-
-  .win-btn.close:hover {
-    background: rgba(255, 110, 110, 0.16);
-    color: var(--danger);
-  }
-
   .new-tab {
     display: flex;
     align-items: center;
     gap: 9px;
-    margin: 6px 10px 2px;
+    flex: none;
+    margin: 4px 10px 2px;
     padding: 8px 10px;
     border-radius: 10px;
     border: 1px dashed var(--border-strong);
@@ -400,7 +1217,7 @@
   }
 
   .section-label {
-    padding: 16px 18px 6px;
+    padding: 14px 18px 6px;
     font-size: 10.5px;
     font-weight: 600;
     letter-spacing: 0.12em;
@@ -422,7 +1239,8 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    height: 36px;
+    flex: none;
+    height: var(--tab-h);
     padding: 0 8px 0 9px;
     border-radius: 10px;
     color: var(--text-soft);
@@ -446,8 +1264,8 @@
     content: '';
     position: absolute;
     left: 0;
-    top: 9px;
-    bottom: 9px;
+    top: max(4px, calc((var(--tab-h) - 18px) / 2));
+    bottom: max(4px, calc((var(--tab-h) - 18px) / 2));
     width: 2.5px;
     border-radius: 3px;
     background: var(--accent);
@@ -525,13 +1343,62 @@
 
   .sidebar-spacer {
     flex: 1;
-    min-height: 24px;
+    min-height: 16px;
   }
 
   .sidebar-footer {
-    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 10px 10px;
   }
 
+  .launchers {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .launcher {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 32px;
+    border-radius: 9px;
+    color: var(--text-soft);
+    transition: background 120ms ease, color 120ms ease;
+  }
+
+  .launcher:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+
+  .launcher.active {
+    background: var(--surface-active);
+    color: var(--accent);
+    box-shadow: inset 0 0 0 1px rgba(157, 184, 255, 0.16);
+  }
+
+  .launcher-badge {
+    position: absolute;
+    top: 1px;
+    right: 0;
+    display: grid;
+    place-items: center;
+    min-width: 15px;
+    height: 15px;
+    padding: 0 4px;
+    border-radius: 8px;
+    background: var(--accent);
+    color: #0f1220;
+    font-size: 9.5px;
+    font-weight: 700;
+    line-height: 1;
+  }
+
+  /* Optional pinned Shield widget */
   .shield-card {
     display: flex;
     align-items: center;
@@ -557,6 +1424,36 @@
   .shield-card.off .shield-icon {
     background: rgba(255, 255, 255, 0.06);
     color: var(--muted);
+  }
+
+  .shield-icon {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 28px;
+    height: 28px;
+    border-radius: 9px;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .shield-text {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .shield-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .shield-sub {
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
   }
 
   .switch {
@@ -591,34 +1488,6 @@
     background: var(--muted);
   }
 
-  .shield-icon {
-    display: grid;
-    place-items: center;
-    width: 28px;
-    height: 28px;
-    border-radius: 9px;
-    background: var(--accent-soft);
-    color: var(--accent);
-  }
-
-  .shield-text {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-    min-width: 0;
-  }
-
-  .shield-title {
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--text);
-  }
-
-  .shield-sub {
-    font-size: 11px;
-    color: var(--muted);
-  }
-
   /* ── Main column ─────────────────────────────────────── */
 
   .main {
@@ -632,11 +1501,17 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    height: 44px;
+    height: var(--toolbar-h);
     flex: none;
-    padding: 0 10px 0 8px;
+    padding: 0 8px;
     background: var(--bg);
     border-bottom: 1px solid var(--border);
+  }
+
+  /* Classic window buttons sit at the window's top-right corner; keep the
+     toolbar tools clear of them when the toolbar owns that corner. */
+  .shell:not(.side-right) .toolbar {
+    padding-right: 148px;
   }
 
   .nav-group,
@@ -663,6 +1538,10 @@
     color: var(--text);
   }
 
+  .nav-btn:disabled {
+    color: rgba(124, 131, 153, 0.42);
+  }
+
   .tool-btn.on {
     color: var(--accent);
   }
@@ -671,17 +1550,13 @@
     color: var(--muted);
   }
 
-  .nav-btn:disabled {
-    color: rgba(124, 131, 153, 0.42);
-  }
-
   .omnibox {
     display: flex;
     align-items: center;
     gap: 9px;
     flex: 1;
     min-width: 0;
-    height: 30px;
+    height: min(30px, calc(var(--toolbar-h) - 8px));
     padding: 0 8px 0 11px;
     border-radius: 10px;
     background: var(--surface);
@@ -741,6 +1616,39 @@
     font-size: 10.5px;
     color: var(--muted);
   }
+
+  /* ── Classic window buttons (top-right corner of the window) ── */
+
+  .window-controls {
+    position: absolute;
+    top: 0;
+    right: 0;
+    z-index: 20;
+    display: flex;
+    height: var(--toolbar-h);
+  }
+
+  .win-btn {
+    display: grid;
+    place-items: center;
+    width: 46px;
+    height: 100%;
+    border-radius: 0;
+    color: var(--text-soft);
+    transition: background 100ms ease, color 100ms ease;
+  }
+
+  .win-btn:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+  }
+
+  .win-btn.close:hover {
+    background: #e81123;
+    color: #ffffff;
+  }
+
+  /* ── Viewport: backdrop + panels ─────────────────────── */
 
   .viewport {
     position: relative;
@@ -810,5 +1718,516 @@
     font-size: 11px;
     letter-spacing: 0.06em;
     color: rgba(124, 131, 153, 0.7);
+  }
+
+  /* ── In-UI panels (Widgets / Customize) ──────────────── */
+
+  .panel {
+    position: absolute;
+    inset: 0;
+    overflow-y: auto;
+    padding: 30px 36px 40px;
+    background:
+      radial-gradient(900px 420px at 50% 0%, rgba(125, 156, 240, 0.1), transparent 70%),
+      linear-gradient(180deg, #10121a 0%, #12141d 100%);
+  }
+
+  .panel-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    max-width: 900px;
+    margin: 0 auto 20px;
+  }
+
+  .panel-head h2 {
+    margin: 0;
+    font-size: 24px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    color: var(--text);
+  }
+
+  .panel-sub {
+    margin: 5px 0 0;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+
+  .panel-close {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    color: var(--muted);
+    transition: background 120ms ease, color 120ms ease;
+  }
+
+  .panel-close:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+
+  .widget-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 14px;
+    max-width: 900px;
+    margin: 0 auto;
+  }
+
+  .widget-card {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 16px 18px 18px;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid var(--border);
+  }
+
+  .widget-card.muted {
+    opacity: 0.72;
+    border-style: dashed;
+  }
+
+  .widget-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .widget-head h3 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .widget-head p {
+    margin: 2px 0 0;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .widget-icon {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 36px;
+    height: 36px;
+    border-radius: 11px;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .widget-card.off .widget-icon {
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--muted);
+  }
+
+  .pill {
+    margin-left: auto;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .pill.ok {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .widget-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .widget-note {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--muted);
+  }
+
+  .btn {
+    padding: 7px 12px;
+    border-radius: 9px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text-soft);
+    font-size: 12.5px;
+    transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+
+  .btn:hover:not(:disabled) {
+    background: var(--surface-hover);
+    border-color: var(--border-strong);
+    color: var(--text);
+  }
+
+  .btn:disabled {
+    opacity: 0.45;
+  }
+
+  .check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--text-soft);
+  }
+
+  .check input {
+    width: 14px;
+    height: 14px;
+    margin: 0;
+    accent-color: var(--accent);
+  }
+
+  .segmented {
+    display: flex;
+    gap: 3px;
+    padding: 3px;
+    border-radius: 10px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+  }
+
+  .segmented button {
+    flex: 1;
+    padding: 6px 0;
+    border-radius: 7px;
+    font-size: 12.5px;
+    color: var(--text-soft);
+    transition: background 120ms ease, color 120ms ease;
+  }
+
+  .segmented button:hover {
+    color: var(--text);
+  }
+
+  .segmented button.active {
+    background: var(--surface-active);
+    color: var(--text);
+    box-shadow: inset 0 0 0 1px rgba(157, 184, 255, 0.18);
+  }
+
+  /* ── Settings panel (Zen-style: nav rail + section cards) ─────────── */
+
+  .settings-panel {
+    display: flex;
+    padding: 0;
+    overflow: hidden;
+  }
+
+  .set-nav {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    flex: none;
+    width: 218px;
+    padding: 14px 10px;
+    border-right: 1px solid var(--border);
+    background: rgba(10, 12, 18, 0.45);
+    overflow-y: auto;
+  }
+
+  .set-search {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+    height: 34px;
+    padding: 0 8px 0 10px;
+    border-radius: 9px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    color: var(--muted);
+    transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+  }
+
+  .set-search:focus-within {
+    border-color: rgba(157, 184, 255, 0.45);
+    background: var(--surface-hover);
+    color: var(--text-soft);
+  }
+
+  .set-search-input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  .set-search-input::placeholder {
+    color: rgba(124, 131, 153, 0.85);
+  }
+
+  .set-search-clear {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    color: var(--muted);
+    font-size: 15px;
+    line-height: 1;
+  }
+
+  .set-search-clear:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+  }
+
+  .set-nav-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .set-nav-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 9px;
+    color: var(--text-soft);
+    font-size: 13px;
+    text-align: left;
+    transition: background 120ms ease, color 120ms ease;
+  }
+
+  .set-nav-item svg {
+    flex: none;
+    color: var(--muted);
+    transition: color 120ms ease;
+  }
+
+  .set-nav-item:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+
+  .set-nav-item:hover svg {
+    color: var(--text-soft);
+  }
+
+  .set-nav-item.active {
+    background: var(--surface-active);
+    color: var(--text);
+    box-shadow: inset 0 0 0 1px rgba(157, 184, 255, 0.14);
+  }
+
+  .set-nav-item.active svg {
+    color: var(--accent);
+  }
+
+  .set-nav-sep {
+    height: 1px;
+    margin: 8px 6px;
+    background: var(--border);
+  }
+
+  .set-content {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .set-close {
+    position: absolute;
+    top: 14px;
+    right: 16px;
+    z-index: 2;
+  }
+
+  .set-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 28px 36px 44px;
+  }
+
+  .set-inner {
+    max-width: 720px;
+    margin: 0 auto;
+  }
+
+  .set-title {
+    margin: 0 44px 22px 0;
+    font-size: 26px;
+    font-weight: 600;
+    letter-spacing: 0.005em;
+    color: var(--text);
+  }
+
+  .set-group {
+    margin: 0 0 9px 2px;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text-soft);
+  }
+
+  .set-card {
+    margin-bottom: 22px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid var(--border);
+    overflow: hidden;
+  }
+
+  .set-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+    min-height: 54px;
+    padding: 10px 16px;
+  }
+
+  .set-row + .set-row {
+    border-top: 1px solid var(--border);
+  }
+
+  .set-row-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .set-row-label {
+    font-size: 13.5px;
+    color: var(--text);
+  }
+
+  .set-row-hint {
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+
+  .set-row-control {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: none;
+  }
+
+  .set-range {
+    width: 190px;
+    margin: 0;
+    accent-color: var(--accent);
+  }
+
+  .set-value {
+    width: 44px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+
+  .set-seg {
+    width: 152px;
+  }
+
+  .set-status {
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .set-status.ok {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .set-empty {
+    margin: 4px 0 0;
+    font-size: 13px;
+    color: var(--muted);
+  }
+
+  .keys {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .key {
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.055);
+    border: 1px solid var(--border);
+    font-family: inherit;
+    font-size: 11px;
+    color: var(--text-soft);
+    white-space: nowrap;
+  }
+
+  /* Pill switch (on = accent track, dark knob; off = gray track) */
+  .toggle {
+    position: relative;
+    flex: none;
+    width: 38px;
+    height: 22px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.12);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+    transition: background 140ms ease;
+  }
+
+  .toggle:hover {
+    background: rgba(255, 255, 255, 0.17);
+  }
+
+  .toggle-knob {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #aab2c7;
+    transition: transform 140ms ease, background 140ms ease;
+  }
+
+  .toggle.on {
+    background: var(--accent);
+    box-shadow: none;
+  }
+
+  .toggle.on:hover {
+    background: #afc6ff;
+  }
+
+  .toggle.on .toggle-knob {
+    transform: translateX(16px);
+    background: #10121a;
   }
 </style>
