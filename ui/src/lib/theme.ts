@@ -13,7 +13,8 @@ type Rgb = [number, number, number]
 const DARK_BASE: Rgb = [29, 24, 48] // #1d1830
 const INK_DARK = '#10121a'
 const INK_LIGHT = '#ffffff'
-const LIGHT_BG: Rgb = [245, 240, 248] // #f5f0f8
+const LIGHT_BG: Rgb = [251, 245, 241] // #fbf5f1 (pastel light --bg)
+const PASTEL_DARK_BG: Rgb = [35, 29, 46] // #231d2e (pastel dark --bg)
 const DARK_BG: Rgb = [18, 19, 26] // #12131a
 const MIN_TEXT_CONTRAST = 4.6
 
@@ -81,7 +82,11 @@ export function applyTheme(root: HTMLElement, accentInput: string, surface: stri
   const ink = contrast(fill, darkInk) >= contrast(fill, lightInk) ? INK_DARK : INK_LIGHT
   root.style.setProperty('--accent-ink', ink)
 
-  const bg = light ? LIGHT_BG : DARK_BG
+  const bg = light
+    ? LIGHT_BG
+    : surface === 'pastel' && pastel === 'dark'
+      ? PASTEL_DARK_BG
+      : DARK_BG
   const towards = light ? DARK_BASE : lightInk
   let text = fill
   for (let i = 0; i < 24 && contrast(text, bg) < MIN_TEXT_CONTRAST; i++) {

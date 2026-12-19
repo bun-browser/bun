@@ -16,8 +16,9 @@
 //!   being idle): title/url are known, no browser exists, and the browser is
 //!   created on first activation.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
 use cef::*;
@@ -63,8 +64,9 @@ pub struct Tab {
     pub browser_id: Option<i32>,
     /// Restored/unloaded: no browser yet, created when the tab is activated.
     pub suspended: bool,
-    /// Requests blocked by the shield on this tab's current page.
-    pub blocked: u32,
+    /// Requests blocked by the shield on this tab's current page. Atomic so
+    /// CEF's IO thread can increment it without taking the registry mutex.
+    pub blocked: Arc<AtomicU32>,
     /// When the tab was last active (drives idle unloading).
     pub last_active: Instant,
 }
@@ -81,7 +83,7 @@ impl Tab {
             browser: None,
             browser_id: None,
             suspended: false,
-            blocked: 0,
+            blocked: Arc::new(AtomicU32::new(0)),
             last_active: Instant::now(),
         }
     }
@@ -93,7 +95,7 @@ impl Tab {
             url: self.url.clone(),
             loading: self.loading,
             suspended: self.suspended,
-            blocked: self.blocked,
+            blocked: self.blocked.load(Ordering::Relaxed),
             shield_enabled,
         }
     }
@@ -193,8 +195,58 @@ static START_URL: Mutex<Option<(WindowId, String)>> = Mutex::new(None);
 /// Last window that handled a command / key press (used where no window
 /// context is available, e.g. transfer dialogs).
 static LAST_WINDOW: AtomicU64 = AtomicU64::new(0);
-/// Last time a blocked-request counter update was pushed to the UI.
-static LAST_BLOCK_PUSH: Mutex<Option<Instant>> = Mutex::new(None);
+/// Monotonic timestamp (ms since startup) of the last blocked-counter push.
+static LAST_BLOCK_PUSH_MS: AtomicU64 = AtomicU64::new(0);
+static PROCESS_START: OnceLock<Instant> = OnceLock::new();
+
+/// Immutable snapshot of the Shield/privacy switches for the CEF IO thread.
+/// Reads never touch the main registry mutex; writers swap the whole `Arc`
+/// whenever settings change.
+struct ShieldSnapshot {
+    adblock_enabled: bool,
+    disabled_sites: HashSet<String>,
+    block_third_party_cookies: bool,
+    send_dnt: bool,
+}
+
+static SHIELD_SNAPSHOT: RwLock<Option<Arc<ShieldSnapshot>>> = RwLock::new(None);
+
+fn publish_shield_snapshot(settings: &Settings) {
+    let snapshot = ShieldSnapshot {
+        adblock_enabled: settings.adblock_enabled,
+        disabled_sites: settings.disabled_sites.iter().cloned().collect(),
+        block_third_party_cookies: settings.block_third_party_cookies,
+        send_dnt: settings.send_dnt,
+    };
+    if let Ok(mut guard) = SHIELD_SNAPSHOT.write() {
+        *guard = Some(Arc::new(snapshot));
+    }
+}
+
+fn shield_snapshot() -> Option<Arc<ShieldSnapshot>> {
+    SHIELD_SNAPSHOT.read().ok().and_then(|guard| guard.clone())
+}
+
+/// `browser_id -> (window, blocked counter)` map for lock-free IO-thread
+/// accounting. Only rebuilt when content browsers attach/detach.
+static BLOCKED_COUNTERS: RwLock<Option<HashMap<i32, (WindowId, Arc<AtomicU32>)>>> =
+    RwLock::new(None);
+
+fn register_blocked_counter(browser_id: i32, window: WindowId, counter: Arc<AtomicU32>) {
+    if let Ok(mut guard) = BLOCKED_COUNTERS.write() {
+        guard
+            .get_or_insert_with(HashMap::new)
+            .insert(browser_id, (window, counter));
+    }
+}
+
+fn unregister_blocked_counter(browser_id: i32) {
+    if let Ok(mut guard) = BLOCKED_COUNTERS.write() {
+        if let Some(map) = guard.as_mut() {
+            map.remove(&browser_id);
+        }
+    }
+}
 
 // ── Files & small helpers ───────────────────────────────────────────────
 
@@ -212,6 +264,9 @@ fn settings_file() -> std::path::PathBuf {
 }
 
 fn save_settings_to_disk(settings: &Settings) {
+    // Publish the IO-thread snapshot first so every settings change (including
+    // imports) applies to requests immediately, even if the disk write fails.
+    publish_shield_snapshot(settings);
     if let Err(err) = settings.save(&settings_file()) {
         host::host_log(&format!("settings save failed: {err}"));
     }
@@ -400,22 +455,14 @@ pub fn ui_state() -> UiState {
 }
 
 pub fn block_third_party_cookies() -> bool {
-    REGISTRY
-        .lock()
-        .ok()
-        .and_then(|guard| {
-            guard
-                .as_ref()
-                .map(|reg| reg.settings.block_third_party_cookies)
-        })
+    shield_snapshot()
+        .map(|snapshot| snapshot.block_third_party_cookies)
         .unwrap_or(true)
 }
 
 pub fn send_dnt() -> bool {
-    REGISTRY
-        .lock()
-        .ok()
-        .and_then(|guard| guard.as_ref().map(|reg| reg.settings.send_dnt))
+    shield_snapshot()
+        .map(|snapshot| snapshot.send_dnt)
         .unwrap_or(true)
 }
 
@@ -597,6 +644,7 @@ pub fn init(start_url: Option<String>, session: Option<Session>) -> Vec<WindowBo
             *slot = Some((first_id, url));
         }
     }
+    publish_shield_snapshot(&settings);
     if let Ok(mut guard) = REGISTRY.lock() {
         *guard = Some(Registry {
             settings,
@@ -1647,13 +1695,13 @@ fn shield_enabled_for(settings: &Settings, url: &str) -> bool {
 /// Thread-safe (IO thread) check used before blocking a request or injecting
 /// cosmetic CSS.
 pub fn shield_active_for_url(page_url: &str) -> bool {
-    let Ok(guard) = REGISTRY.lock() else {
+    let Some(snapshot) = shield_snapshot() else {
         return true;
     };
-    let Some(reg) = guard.as_ref() else {
-        return true;
-    };
-    shield_enabled_for(&reg.settings, page_url)
+    match bam_core::url::site_key_of(page_url) {
+        Some(site) => snapshot.adblock_enabled && !snapshot.disabled_sites.contains(&site),
+        None => snapshot.adblock_enabled,
+    }
 }
 
 /// Pauses/resumes the shield for the active tab's site, persists the change
@@ -1679,9 +1727,7 @@ pub fn toggle_shield(window: WindowId) -> Result<(), String> {
         ));
         (browser, reg.settings.clone())
     };
-    if let Err(err) = settings.save(&settings_file()) {
-        host::host_log(&format!("settings save failed: {err}"));
-    }
+    save_settings_to_disk(&settings);
     emit_tabs(window);
     if let Some(browser) = reload {
         browser.reload();
@@ -1690,43 +1736,26 @@ pub fn toggle_shield(window: WindowId) -> Result<(), String> {
 }
 
 /// Called from CEF's IO thread for every request cancelled by the shield.
+/// Uses only the lock-free atomic counter snapshot (no registry mutex).
 pub fn on_request_blocked(browser_id: i32) {
-    let counted_in = {
-        let Ok(mut guard) = REGISTRY.lock() else {
-            return;
-        };
-        let Some(reg) = guard.as_mut() else {
-            return;
-        };
-        match reg.find_browser(browser_id) {
-            Some((window, index)) => {
-                let state = reg.window_mut(window).expect("window of found tab");
-                let tab = &mut state.tabs[index];
-                tab.blocked = tab.blocked.saturating_add(1);
-                Some(window)
-            }
-            None => None,
-        }
-    };
-    let Some(window) = counted_in else {
+    let counted_in = BLOCKED_COUNTERS.read().ok().and_then(|guard| {
+        guard
+            .as_ref()
+            .and_then(|map| map.get(&browser_id).cloned())
+    });
+    let Some((window, counter)) = counted_in else {
         return;
     };
+    counter.fetch_add(1, Ordering::Relaxed);
     // Pages with many trackers cancel dozens of requests in a burst; push
     // the counter at most every 250 ms (the final value is pushed when the
     // loading state changes).
-    let should_push = {
-        let Ok(mut last) = LAST_BLOCK_PUSH.lock() else {
-            return;
-        };
-        let now = Instant::now();
-        match *last {
-            Some(previous) if now.duration_since(previous) < std::time::Duration::from_millis(250) => false,
-            _ => {
-                *last = Some(now);
-                true
-            }
-        }
-    };
+    let now = PROCESS_START.get_or_init(Instant::now).elapsed().as_millis() as u64;
+    let previous = LAST_BLOCK_PUSH_MS.load(Ordering::Relaxed);
+    let should_push = now.saturating_sub(previous) >= 250
+        && LAST_BLOCK_PUSH_MS
+            .compare_exchange(previous, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok();
     if should_push {
         let mut task = EmitTabsTask::new(window);
         post_task(ThreadId::UI, Some(&mut task));
@@ -1889,7 +1918,7 @@ fn resume_active_if_suspended(window: WindowId) -> bool {
             Some(tab) if tab.suspended && tab.browser.is_none() => {
                 tab.suspended = false;
                 tab.loading = true;
-                tab.blocked = 0;
+                tab.blocked.store(0, Ordering::Relaxed);
                 tab.last_active = Instant::now();
                 Some((tab.id, tab.url.clone()))
             }
@@ -1922,7 +1951,7 @@ pub fn navigate_active(window: WindowId, input: &str) -> Result<(), String> {
 
     if url == bam_core::url::NEWTAB_URL {
         // Turn the active tab back into a new-tab page; a split view closes.
-        let (old_browser, hide) = {
+        let (old_browser, old_browser_id, hide) = {
             let mut guard = REGISTRY.lock().map_err(|_| "tabs state poisoned")?;
             let reg = guard.as_mut().ok_or("tabs not initialized")?;
             let state = reg.window_mut(window).ok_or("window not found")?;
@@ -1932,15 +1961,18 @@ pub fn navigate_active(window: WindowId, input: &str) -> Result<(), String> {
             state.split = None;
             let tab = state.tab_mut(active).ok_or("no active tab")?;
             let old = tab.browser.take();
-            tab.browser_id = None;
+            let old_id = tab.browser_id.take();
             tab.suspended = false;
             tab.title = NEWTAB_TITLE.to_string();
             tab.url = bam_core::url::NEWTAB_URL.to_string();
             tab.loading = false;
             tab.can_go_back = false;
             tab.can_go_forward = false;
-            (old, hide)
+            (old, old_id, hide)
         };
+        if let Some(id) = old_browser_id {
+            unregister_blocked_counter(id);
+        }
         for (tab_id, browser) in hide {
             host::show_content_browser(window, tab_id, &browser, false);
         }
@@ -1963,7 +1995,7 @@ pub fn navigate_active(window: WindowId, input: &str) -> Result<(), String> {
         tab.loading = true;
         tab.suspended = false;
         // The shield counter belongs to the current document.
-        tab.blocked = 0;
+        tab.blocked.store(0, Ordering::Relaxed);
         if tab.browser.is_none() {
             // Title will be replaced by the document title once it loads.
             tab.title = url.clone();
@@ -2285,11 +2317,16 @@ pub fn close_tab(window: WindowId, tab_id: TabId) {
 // ── Sleeping tabs (memory optimization) ─────────────────────────────────
 
 fn idle_suspend_secs() -> u64 {
-    std::env::var("BAM_TAB_IDLE_SECS")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|secs| *secs > 0)
-        .unwrap_or(TAB_IDLE_SUSPEND_SECS)
+    if super::dev_hooks_enabled() {
+        if let Some(secs) = std::env::var("BAM_TAB_IDLE_SECS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|secs| *secs > 0)
+        {
+            return secs;
+        }
+    }
+    TAB_IDLE_SUSPEND_SECS
 }
 
 /// Unloads content browsers of inactive tabs that have been idle for too
@@ -2300,7 +2337,7 @@ pub fn suspend_idle_tabs() {
     let idle_limit = std::time::Duration::from_secs(idle_suspend_secs());
     let now = Instant::now();
 
-    let (to_destroy, changed_windows) = {
+    let (to_destroy, to_unregister, changed_windows) = {
         let Ok(mut guard) = REGISTRY.lock() else {
             return;
         };
@@ -2308,6 +2345,7 @@ pub fn suspend_idle_tabs() {
             return;
         };
         let mut to_destroy = Vec::new();
+        let mut to_unregister = Vec::new();
         let mut changed_windows = Vec::new();
         for state in &mut reg.windows {
             let active = state.active;
@@ -2336,7 +2374,9 @@ pub fn suspend_idle_tabs() {
             for &index in &chosen {
                 let tab = &mut state.tabs[index];
                 if let Some(browser) = tab.browser.take() {
-                    tab.browser_id = None;
+                    if let Some(id) = tab.browser_id.take() {
+                        to_unregister.push(id);
+                    }
                     tab.suspended = true;
                     tab.loading = false;
                     tab.can_go_back = false;
@@ -2348,9 +2388,12 @@ pub fn suspend_idle_tabs() {
                 changed_windows.push(state.id);
             }
         }
-        (to_destroy, changed_windows)
+        (to_destroy, to_unregister, changed_windows)
     };
 
+    for id in to_unregister {
+        unregister_blocked_counter(id);
+    }
     for browser in to_destroy {
         host::destroy_browser(&browser);
     }
@@ -2716,20 +2759,22 @@ pub fn attach_browser(tab_id: TabId, browser: Browser) {
                         tab.browser_id = Some(browser.identifier());
                         tab.browser = Some(browser.clone());
                         tab.suspended = false;
-                        tab.blocked = 0;
+                        tab.blocked.store(0, Ordering::Relaxed);
                         tab.last_active = Instant::now();
+                        let counter = tab.blocked.clone();
                         visible = !state.overlay_visible && state.is_visible(tab_id);
+                        Some((window, visible, counter))
                     }
                     None => return,
                 }
-                Some((window, visible))
             }
             None => None,
         }
     };
 
     match outcome {
-        Some((window, visible)) => {
+        Some((window, visible, counter)) => {
+            register_blocked_counter(browser.identifier(), window, counter);
             host::show_content_browser(window, tab_id, &browser, visible);
             emit_tabs(window);
         }
@@ -2743,6 +2788,7 @@ pub fn attach_browser(tab_id: TabId, browser: Browser) {
 /// Called when a content browser is about to be destroyed.
 pub fn detach_browser(tab_id: TabId, browser: &mut Browser) {
     let id = browser.identifier();
+    unregister_blocked_counter(id);
     let outcome = {
         let Ok(mut guard) = REGISTRY.lock() else {
             return;
@@ -2853,7 +2899,7 @@ pub fn on_loading_state_change(
         if loading && !tab.loading {
             // A new main-frame document started loading: the shield counter
             // belongs to the page, so it starts from zero.
-            tab.blocked = 0;
+            tab.blocked.store(0, Ordering::Relaxed);
         }
         tab.loading = loading;
         tab.can_go_back = can_go_back;

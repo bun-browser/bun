@@ -287,8 +287,9 @@
     показывается модалка подтверждения (иконка, версия, описание, разрешения
     и хосты) → `ConfirmExtensionInstall`; расширение кладётся в
     `profile/extensions/<id>/`, состояние — `extensions.json`, storage —
-    `ext-storage/<id>.json`; запрос `storeInstall` принимается только от
-    main-frame на `https://chromewebstore.google.com/`;
+    `ext-storage/<id>.json` (in-memory кэш на время работы, атомарная запись
+    при изменениях); запрос `storeInstall` принимается только от main-frame на
+    `https://chromewebstore.google.com/`;
   - **манифест (MV2/MV3-подмножество):** `content_scripts` (`matches`/
     `exclude_matches`, `js`, `css`; порт в host-паттерне игнорируется),
     `action`/`browser_action` (`default_popup`, `default_icon`, `default_title`),
@@ -328,12 +329,18 @@
     extension-сервером под секретным префиксом с инжектом `ext-shim.js`;
     popup сам подгоняет размер под контент (`popup.resize`), закрывается при
     потере активации/смене вкладки/навигации/открытии меню или overlay;
-  - **фон:** скрытый дочерний CEF-браузер (`Role::ExtBackground`) с
+  - **фон (ленивый):** скрытый дочерний CEF-браузер (`Role::ExtBackground`) с
     `ext-bg/<id>.html` (шим + background scripts/service worker как page
-    script) на extension-origin; один background на расширение, переезжает в
-    другое окно при закрытии окна-родителя; `chrome.runtime.sendMessage` из
-    popup/content ходит в background и возвращает ответ (callback/Promise),
-    `chrome.tabs.sendMessage` — обратно в content;
+    script) на extension-origin; один background на расширение. Он **не
+    запускается при старте браузера**: первый `chrome.runtime.sendMessage`
+    (из content/popup) или открытие popup расширения стартует его, а
+    сообщения, пришедшие до `on_load_end` background-страницы, ставятся в
+    очередь и доставляются после загрузки скриптов; если background уже
+    работал, при закрытии окна-родителя он переезжает в другое окно;
+    `chrome.runtime.sendMessage` из popup/content ходит в background и
+    возвращает ответ (callback/Promise), `chrome.tabs.sendMessage` — обратно в
+    content; бейдж из `action.setBadgeText` появляется после первого запуска
+    background (лениво);
   - **UI:** иконки включённых расширений в тулбаре (иконка или буква, бейдж из
     `action.setBadgeText`; клик открывает popup у иконки, без popup — страницу
     Extensions), пункт **Extensions** в меню «⋮» и страница Extensions:
@@ -357,22 +364,29 @@
     (MV3 service worker запускается как обычный скрипт), content scripts не
     инжектятся в подфреймы, `on_load_end` вместо `document_start`; в
     `--ephemeral` расширения отключены, Transfer их не переносит.
-- **Темы и акцентный цвет — готово:** Settings → Appearance → «Color & finish»:
-  выбор акцентного цвета (8 свотчей + `<input type=color>` + hex-поле; значение
-  нормализуется в `#rrggbb` и хранится в `ui.accentColor`) и 4 стиля поверхности
-  `ui.surfaceStyle`: **Matte** (по умолчанию), **Glass** (полупрозрачные панели с
-  blur), **Pastel** (светлая/тёмная база, `ui.pastelMode` = `light`/`dark`;
+- **Темы, шрифт и акцентный цвет — готово:** Settings → Appearance → «Color & finish»:
+  выбор акцентного цвета (8 мягких пастельных свотчей + `<input type=color>` +
+  hex-поле; значение нормализуется в `#rrggbb` и хранится в `ui.accentColor`) и
+  4 стиля поверхности `ui.surfaceStyle`: **Matte** (по умолчанию), **Glass**
+  (полупрозрачные панели с blur), **Pastel** (приятная светлая кремово-розовая
+  и тёмная сливово-сумеречная палитры, `ui.pastelMode` = `light`/`dark`;
   на светлой пастели акцент затемняется, приглушённый текст и danger/success
-  имеют контраст ≥ 4.5:1), **Ribbed** (ребристая текстура). Токены темы — в
-  `ui/src/app.css` (`--panel-grad`, `--sidebar-grad`, `--backdrop-grad`,
-  `--chrome-blur`, `--ribs`, `--grain`, `--accent` и производные через
-  `color-mix`); общий `ui/src/lib/theme.ts` вычисляет `--accent`,
-  `--accent-text` (контрастный акцент для текста/иконок на выбранной
-  поверхности) и `--accent-ink` (цвет текста на заливке акцентом), поэтому
-  светлые/тёмные акценты остаются читаемыми в любой теме. Popup-страницы
-  (`menu.html`, `findbar.html`, `bookmarks.html`) — отдельные документы и
-  получают тему через query-параметры URL. Кнопка «Reset to defaults»
-  возвращает тему и раскладку.
+  имеют контраст ≥ 4.5:1), **Ribbed** (мягкая ребристая текстура). Все градиенты
+  переведены на плавные многоточечные переходы с широкими мягкими остановками
+  без резких стыков; радиусы скругления увеличены и унифицированы по всем
+  элементам (карточка контента 16 px, меню/попапы 18 px, кнопки/поля 11–14 px,
+  плитки закладок 15–19 px). Шрифт — локально встроенный **Rubik** (OFL,
+  латиница + кириллица, вариативные веса 300–700, `ui/src/assets/fonts/`),
+  слегка скруглённый и минималистичный; сетевых запросов за шрифтом нет.
+  Токены темы — в `ui/src/app.css` (`--panel-grad`, `--sidebar-grad`,
+  `--backdrop-grad`, `--chrome-blur`, `--ribs`, `--grain`, `--accent` и
+  производные через `color-mix`); общий `ui/src/lib/theme.ts` вычисляет
+  `--accent`, `--accent-text` (контрастный акцент для текста/иконок на
+  выбранной поверхности) и `--accent-ink` (цвет текста на заливке акцентом),
+  поэтому светлые/тёмные акценты остаются читаемыми в любой теме.
+  Popup-страницы (`menu.html`, `findbar.html`, `bookmarks.html`) — отдельные
+  документы и получают тему через query-параметры URL. Кнопка «Reset to
+  defaults» возвращает тему и раскладку.
 - **Поисковики — готово:** Settings → **Search** (отдельный раздел): карточки
   Google (по умолчанию), DuckDuckGo, Startpage, Swisscows, Perplexity,
   Yahoo! JAPAN. Выбор сохраняется в `settings.json` (`search_engine`), shell
@@ -412,15 +426,18 @@
   следующих посещениях, пока закладку не переименовали вручную
   (`customTitle: true`). Иконка сайта берётся из `<link rel="icon">` /
   `apple-touch-icon` (страница сообщает URL через `pageIcon`-запрос) либо из
-  `<origin>/favicon.ico`, скачивается один раз через WinHTTP (лимит 32 КБ) и
-  кэшируется как `data:` URL в `bookmarks.json`; при недоступности — буква на
-  цветной плитке. Старые `bookmarks.json` без `icon`/`customTitle` читаются
-  как есть, иконки для них догружаются лениво при открытии окна/посещении.
-  Панель закладок под тулбаром и полная страница Bookmarks удалены
-  (`showBookmarksBar` убран из `UiState`); `bookmarksChanged` рассылается в UI
-  и открытое окно закладок, `bookmarks.json`
-  (`id/title/url/createdAt/icon/customTitle`) переносится Transfer'ом вместе с
-  иконками.
+  `<origin>/favicon.ico`, скачивается один раз через WinHTTP (лимит 32 КБ,
+  общая WinHTTP-сессия, до 4 параллельных загрузок) и кэшируется как `data:`
+  URL в отдельном файле `bookmark-icons.json` (ключ — URL закладки), поэтому
+  `bookmarks.json` остаётся маленьким и не перезаписывается при кэшировании
+  иконок; при недоступности — буква на цветной плитке. Старые `bookmarks.json`
+  с inline `icon`/без `customTitle` читаются и при первом обращении
+  мигрируются в `bookmark-icons.json`; иконки догружаются лениво при открытии
+  окна/посещении. Панель закладок под тулбаром и полная страница Bookmarks
+  удалены (`showBookmarksBar` убран из `UiState`); `bookmarksChanged`
+  рассылается в UI и открытое окно закладок, `bookmarks.json`
+  (`id/title/url/createdAt/customTitle`) переносится Transfer'ом; иконки —
+  локальный кэш и после импорта догружаются заново.
 - **История — готово:** собственный журнал `history.jsonl` в корне профиля
   (append-only JSON lines; запись при смене заголовка веб-страницы, дедуп
   повторов в пределах 10 с, компакция при размере > 4 МБ до 4000 последних
@@ -540,10 +557,36 @@ HWND поверх UI-браузера, поэтому меню и find bar — �
 часть UI-страницы: контент-браузер лежит отдельным HWND поверх UI-браузера,
 поэтому меню рисуется в собственном popup-окне поверх всего.
 
-- **UI-бандл** (`ui/dist`) отдаётся крошечным loopback-HTTP-сервером внутри
-  браузерного процесса: `http://127.0.0.1:<эпhemeral-port>/s/<random-token>/`.
-  Так UI получает нормальный origin (ES-модули работают без флагов), а сервер
+- **UI-бандл** (`ui/dist`) отдаётся loopback-HTTP-сервером внутри браузерного
+  процесса: `http://127.0.0.1:<ephemeral-port>/s/<random-token>/`. Фиксированный
+  пул из 4 воркеров на каждый loopback-сервер и ограниченная очередь (64
+  соединения) исключают неограниченное создание потоков; UI-ответы несут CSP,
+  `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `nosniff`. Так UI
+  получает нормальный origin (ES-модули работают без флагов), а сервер
   недоступен извне и не угадывается другими локальными процессами.
+- **Дистрибутив без исходников и отладочных утечек:** production-сборка UI
+  минифицируется без source maps/комментариев; `xtask bundle` удаляет из
+  `target/bundle` `*.pdb`, `debug.log`, `libcef.lib`, `CMakeLists.txt`,
+  `archive.json`; release-сборка компилируется с `--remap-path-prefix`
+  (абсолютные пути пользователя/`.cargo`/`.rustup` не попадают в `bam.dll`),
+  `strip = true`, `panic = "abort"`. `env!("CARGO_MANIFEST_DIR")` из runtime
+  убран. Секреты/API-ключи в репозиторий и бандл не встраиваются: `.env*`,
+  `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.secret`, `*.credentials`, `*.crx`,
+  `*.bam`, `*.pdb`, `*.log`, локальный `/docs` — в `.gitignore`; серверные
+  токены/секреты расширений генерируются CSPRNG в рантайме и не логируются.
+  Перед запуском CEF из окружения браузерного процесса удаляются переменные с
+  именами, похожими на API-ключи/секреты (`*KEY*`, `*TOKEN*`, `*SECRET*`,
+  `*PASS*`, `*CREDENTIAL*`, `*AUTH*`), чтобы они не наследовались
+  renderer/GPU/utility-процессами и не попадали в crash-дампы.
+  `debug.log` рядом с exe от старых сборок удаляется при старте, а
+  `root_cache_path`/`cache_path` настроены корректно (кэш CEF снова работает
+  на диске, без ошибок в лог).
+- **Горячий путь IO-потока:** проверки Shield/приватности
+  (`shield_active_for_url`, `block_third_party_cookies`, `send_dnt`) читают
+  неизменяемый `Arc`-снапшот настроек через отдельный `RwLock`, а счётчик
+  заблокированных запросов — `AtomicU32` по `browser_id`; мьютекс основного
+  реестра окон на CEF IO-потоке больше не берётся. Storage расширений
+  зеркалируется в памяти (`STORAGE_CACHE`) с атомарной записью на диск.
 - **Почему не `bam://`:** в CEF 156 и 158 (проверено, sandbox и non-sandbox)
   регистрация *любой* кастомной схемы ломает network service
   (`NetworkContext` → `VALIDATION_ERROR_DESERIALIZATION_FAILED`), и страницы
@@ -578,23 +621,28 @@ npm.cmd run build          # -> ui/dist/index.html
 
 # 2. Бандл: target/bundle/{bam.exe (bootstrap), bam.dll, CEF 156, bam.exe.manifest, ui/}
 cd ..
-cargo run -p bam-xtask -- bundle          # debug; добавь --release для релиза
+# Релиз для распространения: минифицирует UI, собирает release с
+# --remap-path-prefix и вычищает PDB/debug.log/lib/CMake/archive из бандла.
+powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1
+# Для локальной debug-сборки: cargo run -p bam-xtask -- bundle
 
 # 3. Запуск
 .\target\bundle\bam.exe
 .\target\bundle\bam.exe --url=https://example.com/   # открыть URL при старте
 ```
 
-Полезные ключи: `--ui=<dir>` / `BAM_UI_DIR` — свой каталог UI;
+Полезные ключи: `--ui=<dir>` / `BAM_UI_DIR`, `--lists=<dir>` /
+`BAM_LISTS_DIR`, `BAM_TAB_IDLE_SECS=<сек>`, `BAM_ADBLOCK_LOG=1`,
+`BAM_DIALOG_PATH=<файл|папка>` — dev-хуки для отладки и автотестов. В
+release-сборке они игнорируются при обычном запуске и включаются только в
+debug-бинарнике или при явном `--remote-debugging-port=...` (тесты/E2E);
+рандомный пользовательский env не может подменить UI или каталог списков.
 `--remote-debugging-port=9333` — CDP для отладки обеих страниц
-(`http://127.0.0.1:9333/json/list`); `BAM_TAB_IDLE_SECS=<сек>` — сократить
-таймаут засыпания вкладок для тестов; `--url=<url>` — стартовать с указанной
+(`http://127.0.0.1:9333/json/list`); `--url=<url>` — стартовать с указанной
 страницы без восстановления сессии; `--ephemeral` (или `--private`) —
-одноразовый профиль в `%TEMP%`, удаляется после выхода;
-`BAM_ADBLOCK_LOG=1` — подробный лог блокировок и косметики;
-`BAM_DIALOG_PATH=<файл|папка>` — dev-хук: диалоги Transfer, а также
-`Load unpacked…` (папка) и `Install from file…` (файл) сразу возвращают этот
-путь (для автотестов).
+одноразовый профиль в `%TEMP%`, удаляется после выхода. `BAM_DIALOG_PATH`
+подменяет диалоги Transfer, `Load unpacked…` и `Install from file…` (для
+автотестов).
 
 Лог хоста: `%LOCALAPPDATA%\Bam\profiles\default\logs\host.log`
 (создание/закрытие браузеров, команды, старт/выход). CEF-лог (WARNING+):
@@ -614,10 +662,12 @@ v2 (несколько окон, миграция v1, битый/чужой фа
 настройки профиля (дефолты и приватность, частичный/битый файл, тумблер
 сайтов, поисковики, `UiState` и его клампы 180–480 / 36–64 / 28–48,
 `sidebarSide` top/left/right, темы/акцент, camelCase),
-библиотека (`bookmarks.json`: toggle/rename/remove, иконки `icon`,
-`customTitle` и авто-обновление заголовка, legacy-файлы без новых полей,
-`history.jsonl`: append/load/remove/clear/prune, `downloads.json`: round-trip
-и `interrupted` при загрузке), нормализация URL для всех 6 поисковиков;
+библиотека (`bookmarks.json`: toggle/rename/remove, `customTitle` и
+авто-обновление заголовка, legacy-файлы с inline `icon` читаются, но больше
+не сериализуются; отдельный кэш `bookmark-icons.json` round-trip/set/clear/
+retain; `history.jsonl`: append/load/remove/clear/prune, `downloads.json`:
+round-trip и `interrupted` при загрузке), нормализация URL для всех 6
+поисковиков;
 `bam-ipc`: round-trip
 и точный JSON-формат команд (camelCase, `tabId`, `toggleShield`,
 `setShieldEnabled`, `updateUi`, `setOverlay`, `setSearchEngine`, `toggleMenu`,
@@ -645,7 +695,7 @@ Bam Extensions (match-паттерны, SHA-256/base64, id, парсинг ма�
 shell-логов, проверка заголовка Host, отказ HTTPS→HTTP-редиректов, CSPRNG
 токены; вспомогательные функции иконок закладок (sniff/data URL, origin, кэш
 pageIcon).
-Всего 47 + 10 + 13 + 17 + 19 = 106 тестов (bam lib запускается дважды как
+Всего 48 + 10 + 13 + 17 + 19 = 107 тестов (bam lib запускается дважды как
 lib и bin-таргет с одинаковым набором).
 
 ## Известные ограничения
@@ -674,12 +724,15 @@ lib и bin-таргет с одинаковым набором).
   переносятся; между разными версиями Chromium часть site storage может быть
   несовместима (манифест фиксирует версию Bam/формата, но не блокирует импорт);
   хранятся 3 последних автобэкапа в `backups/`; диалоги можно подменить
-  dev-хуком `BAM_DIALOG_PATH` (для автотестов).
+  dev-хуком `BAM_DIALOG_PATH` (только debug или запуск с
+  `--remote-debugging-port`, для автотестов).
 - **Закладки:** иконка сайта скачивается один раз через WinHTTP из
-  `<link rel="icon">`/`/favicon.ico` (лимит 32 КБ; PNG/ICO/JPEG/GIF/WebP/SVG);
-  если сайт недоступен или иконка больше лимита — буква на цветной плитке.
-  Окно закладок — ещё один CEF-браузер (как меню), поэтому на время его
-  открытия появляется дополнительный renderer.
+  `<link rel="icon">`/`/favicon.ico` (лимит 32 КБ; PNG/ICO/JPEG/GIF/WebP/SVG;
+  общая WinHTTP-сессия, до 4 параллельных загрузок) и хранится отдельно в
+  `bookmark-icons.json`, а не в `bookmarks.json`. Если сайт недоступен или
+  иконка больше лимита — буква на цветной плитке. Окно закладок — ещё один
+  CEF-браузер (как меню), поэтому на время его открытия появляется
+  дополнительный renderer.
 - **Narrow-сайдбар:** при ширине < 240 px и сайдбаре справа (или в Top-режиме)
   бренд «Bam» скрывается (остаётся иконка), чтобы не пересекаться с кнопками окна.
 - **Меню «⋮» и Settings:** меню — отдельное popup-окно с CEF-браузером (на

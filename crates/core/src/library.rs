@@ -44,9 +44,10 @@ pub struct Bookmark {
     pub title: String,
     pub url: String,
     pub created_at: i64,
-    /// Site icon cached locally as a `data:` URL (fetched once, no third-party
-    /// requests when the bookmarks window opens).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Legacy site icon from older `bookmarks.json` files. New icons live in
+    /// the separate `bookmark-icons.json` cache and are never serialized here,
+    /// so edits to titles/bookmarks don't rewrite base64 icon data.
+    #[serde(default, skip_serializing)]
     pub icon: Option<String>,
     /// True once the user renamed the bookmark by hand; automatic title
     /// updates from visited pages leave it alone afterwards.
@@ -146,20 +147,6 @@ impl Bookmarks {
         }
     }
 
-    /// Stores (or clears) the locally cached site icon of bookmark `id`.
-    pub fn set_icon(&mut self, id: u64, icon: Option<String>) -> bool {
-        match self.items.iter_mut().find(|b| b.id == id) {
-            Some(bookmark) => {
-                if bookmark.icon == icon {
-                    return false;
-                }
-                bookmark.icon = icon;
-                true
-            }
-            None => false,
-        }
-    }
-
     /// Updates the title of the bookmark for `url` from a visited page title,
     /// unless the user renamed that bookmark manually.
     pub fn update_auto_title(&mut self, url: &str, title: &str) -> bool {
@@ -174,6 +161,76 @@ impl Bookmarks {
             }
             _ => false,
         }
+    }
+}
+
+// ── Bookmark icons cache ─────────────────────────────────────────────────
+
+/// File name of the local site-icon cache (next to `bookmarks.json`).
+pub const BOOKMARK_ICONS_FILE: &str = "bookmark-icons.json";
+
+/// Separate cache of locally fetched site icons keyed by bookmark URL.
+///
+/// Keeping icons out of `bookmarks.json` means renaming, reordering or adding
+/// a bookmark only rewrites a tiny titles file instead of megabytes of base64
+/// image data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BookmarkIcons {
+    pub version: u32,
+    pub icons: std::collections::BTreeMap<String, String>,
+}
+
+impl Default for BookmarkIcons {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            icons: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+impl BookmarkIcons {
+    /// Loads the icon cache; a missing or malformed file yields an empty map.
+    pub fn load(path: &Path) -> BookmarkIcons {
+        let Ok(text) = fs::read_to_string(path) else {
+            return BookmarkIcons::default();
+        };
+        let mut icons: BookmarkIcons = serde_json::from_str(&text).unwrap_or_default();
+        icons.icons.retain(|url, icon| !url.is_empty() && !icon.is_empty());
+        icons
+    }
+
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        write_atomic(path, &json)
+    }
+
+    pub fn get(&self, url: &str) -> Option<&str> {
+        self.icons.get(url).map(String::as_str)
+    }
+
+    /// Stores (or clears) the icon for `url`; returns `true` if it changed.
+    pub fn set(&mut self, url: &str, icon: Option<&str>) -> bool {
+        let icon = icon.map(str::trim).filter(|value| !value.is_empty());
+        match icon {
+            Some(icon) => {
+                if self.icons.get(url).map(String::as_str) == Some(icon) {
+                    return false;
+                }
+                self.icons.insert(url.to_string(), icon.to_string());
+                true
+            }
+            None => self.icons.remove(url).is_some(),
+        }
+    }
+
+    /// Drops cached icons whose URLs are no longer bookmarked.
+    pub fn retain_urls<'a, I: IntoIterator<Item = &'a str>>(&mut self, urls: I) -> bool {
+        let keep: std::collections::HashSet<&str> = urls.into_iter().collect();
+        let before = self.icons.len();
+        self.icons.retain(|url, _| keep.contains(url.as_str()));
+        self.icons.len() != before
     }
 }
 
@@ -401,10 +458,6 @@ mod tests {
         assert_eq!(b.items[0].title, "Old — new title");
         assert!(!b.update_auto_title("https://old.example/", "  "), "blank ignored");
         assert!(!b.update_auto_title("https://missing.example/", "Nope"));
-        assert!(b.items[0].icon.is_none());
-        assert!(b.set_icon(1, Some("data:image/png;base64,AAAA".into())));
-        assert!(!b.set_icon(1, Some("data:image/png;base64,AAAA".into())));
-        assert!(!b.set_icon(99, Some("data:image/png;base64,AAAA".into())));
         b.add("https://b.example/", "Bee", 20);
         assert!(!b.items[1].custom_title);
         assert!(b.rename(2, "Custom Bee"));
@@ -413,10 +466,50 @@ mod tests {
         assert_eq!(b.items[1].title, "Custom Bee");
         b.save(&path).unwrap();
         let raw = fs::read_to_string(&path).unwrap();
-        assert!(raw.contains("\"icon\": \"data:image/png;base64,AAAA\""), "{raw}");
         assert!(raw.contains("\"customTitle\": true"), "{raw}");
+        assert!(!raw.contains("\"icon\""), "icons must stay out of bookmarks.json: {raw}");
         let loaded = Bookmarks::load(&path);
         assert_eq!(loaded, b);
+
+        // Legacy inline icons still deserialize so the app can migrate them
+        // into the separate cache, but saving never writes them back.
+        fs::write(
+            &path,
+            r#"{"version":1,"items":[{"id":1,"title":"Old","url":"https://old.example/","createdAt":5,"icon":"data:image/png;base64,AAAA"}]}"#,
+        )
+        .unwrap();
+        let legacy = Bookmarks::load(&path);
+        assert_eq!(legacy.items[0].icon.as_deref(), Some("data:image/png;base64,AAAA"));
+        legacy.save(&path).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("\"icon\""));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bookmark_icons_cache_round_trip_and_prune() {
+        let dir = temp_dir("bookmark-icons");
+        let path = dir.join(BOOKMARK_ICONS_FILE);
+        assert!(BookmarkIcons::load(&path).icons.is_empty());
+        let mut icons = BookmarkIcons::load(&path);
+        assert!(icons.set("https://a.example/", Some("data:image/png;base64,AAAA")));
+        assert!(!icons.set("https://a.example/", Some("data:image/png;base64,AAAA")));
+        assert!(icons.set("https://b.example/", Some("data:image/png;base64,BBBB")));
+        assert_eq!(icons.get("https://a.example/"), Some("data:image/png;base64,AAAA"));
+        icons.save(&path).unwrap();
+        let mut loaded = BookmarkIcons::load(&path);
+        assert_eq!(loaded, icons);
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("https://a.example/"), "{raw}");
+        assert!(loaded.retain_urls(["https://a.example/"]));
+        assert!(!loaded.retain_urls(["https://a.example/"]));
+        assert!(loaded.get("https://b.example/").is_none());
+        let mut cleared = loaded;
+        assert!(cleared.set("https://a.example/", None));
+        assert!(!cleared.set("https://a.example/", None));
+        assert!(cleared.icons.is_empty());
+        // Malformed cache file -> empty map.
+        fs::write(&path, b"{oops").unwrap();
+        assert!(BookmarkIcons::load(&path).icons.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 
 use cef::*;
 use bam_core::library::{
-    append_history, clear_history, load_history, prune_history, remove_history_entry, Bookmarks,
-    DownloadRecord, Downloads, HistoryEntry, HISTORY_KEEP_ENTRIES, HISTORY_MAX_BYTES,
+    append_history, clear_history, load_history, prune_history, remove_history_entry, BookmarkIcons,
+    Bookmarks, DownloadRecord, Downloads, HistoryEntry, BOOKMARK_ICONS_FILE, HISTORY_KEEP_ENTRIES,
+    HISTORY_MAX_BYTES,
 };
 use bam_ipc::{BookmarkInfo, DownloadInfo, HistoryEntryInfo, ShellEvent};
 
@@ -31,6 +32,54 @@ pub fn bookmarks_path() -> PathBuf {
     root().join("bookmarks.json")
 }
 
+pub fn bookmark_icons_path() -> PathBuf {
+    root().join(BOOKMARK_ICONS_FILE)
+}
+
+/// Loads bookmarks plus the separate icon cache, migrating legacy inline
+/// icons out of `bookmarks.json` once (then rewriting the tiny titles file
+/// without base64 payloads).
+fn load_bookmarks_and_icons() -> (Bookmarks, BookmarkIcons) {
+    let bpath = bookmarks_path();
+    let ipath = bookmark_icons_path();
+    let mut bookmarks = Bookmarks::load(&bpath);
+    let mut icons = BookmarkIcons::load(&ipath);
+    let mut icons_changed = false;
+    for bookmark in &bookmarks.items {
+        if let Some(icon) = bookmark.icon.as_deref() {
+            if icons.get(&bookmark.url).is_none() && icons.set(&bookmark.url, Some(icon)) {
+                icons_changed = true;
+            }
+        }
+    }
+    if icons_changed {
+        if let Err(err) = icons.save(&ipath) {
+            host::host_log(&format!("bookmark icons save failed: {err}"));
+            // Keep inline legacy icons untouched if the cache couldn't be
+            // persisted, so no icon is lost.
+            return (bookmarks, BookmarkIcons::load(&ipath));
+        }
+    }
+    if bookmarks.items.iter().any(|b| b.icon.is_some()) {
+        for bookmark in &mut bookmarks.items {
+            bookmark.icon = None;
+        }
+        if let Err(err) = bookmarks.save(&bpath) {
+            host::host_log(&format!("bookmarks save failed: {err}"));
+        }
+    }
+    (bookmarks, icons)
+}
+
+fn save_icons_if_changed(icons: &BookmarkIcons, changed: bool) {
+    if !changed {
+        return;
+    }
+    if let Err(err) = icons.save(&bookmark_icons_path()) {
+        host::host_log(&format!("bookmark icons save failed: {err}"));
+    }
+}
+
 pub fn history_path() -> PathBuf {
     root().join("history.jsonl")
 }
@@ -46,7 +95,7 @@ fn unix_now() -> i64 {
 // ── Bookmarks ───────────────────────────────────────────────────────────
 
 pub fn emit_bookmarks() {
-    let bookmarks = Bookmarks::load(&bookmarks_path());
+    let (bookmarks, icons) = load_bookmarks_and_icons();
     bridge::broadcast(ShellEvent::BookmarksChanged {
         bookmarks: bookmarks
             .items
@@ -56,13 +105,13 @@ pub fn emit_bookmarks() {
                 title: bookmark.title.clone(),
                 url: bookmark.url.clone(),
                 created_at: bookmark.created_at,
-                icon: bookmark.icon.clone(),
+                icon: icons.get(&bookmark.url).map(str::to_string),
             })
             .collect(),
     });
 }
 
-// ── Site icons (local cache stored as data: URLs in bookmarks.json) ─────
+// ── Site icons (separate bookmark-icons.json cache, data: URLs) ─────────
 
 /// Largest accepted favicon payload in raw bytes.
 const MAX_ICON_BYTES: usize = 32 * 1024;
@@ -316,17 +365,18 @@ wrap_task! {
             let Some(icon) = &self.icon else {
                 return;
             };
-            let path = bookmarks_path();
-            let mut bookmarks = Bookmarks::load(&path);
+            let bookmarks = Bookmarks::load(&bookmarks_path());
             let Some(bookmark) = bookmarks.items.iter().find(|b| b.id == self.id) else {
                 return;
             };
             if bookmark.url != self.url {
                 return;
             }
-            if bookmarks.set_icon(self.id, Some(icon.clone())) {
-                if let Err(err) = bookmarks.save(&path) {
-                    host::host_log(&format!("bookmarks save failed: {err}"));
+            // Only the small icon cache is rewritten, never bookmarks.json.
+            let mut icons = BookmarkIcons::load(&bookmark_icons_path());
+            if icons.set(&self.url, Some(icon)) {
+                if let Err(err) = icons.save(&bookmark_icons_path()) {
+                    host::host_log(&format!("bookmark icons save failed: {err}"));
                     return;
                 }
                 host::host_log("bookmark icon cached");
@@ -365,11 +415,26 @@ fn schedule_icon_fetches(targets: Vec<(u64, String)>) {
     let spawn = std::thread::Builder::new()
         .name("bam-bookmark-icons".to_string())
         .spawn(move || {
-            for (id, url) in todo {
-                let icon = fetch_icon(&url);
-                let mut task = SetBookmarkIconTask::new(id, url, icon);
-                post_task(ThreadId::UI, Some(&mut task));
-            }
+            // Fetch several bookmarks at once (bounded fan-out) using the
+            // shared WinHTTP session, then deliver each icon to the UI thread.
+            let workers = todo.len().clamp(1, 4);
+            std::thread::scope(|scope| {
+                for worker in 0..workers {
+                    let chunk: Vec<(u64, String)> = todo
+                        .iter()
+                        .skip(worker)
+                        .step_by(workers)
+                        .cloned()
+                        .collect();
+                    scope.spawn(move || {
+                        for (id, url) in chunk {
+                            let icon = fetch_icon(&url);
+                            let mut task = SetBookmarkIconTask::new(id, url, icon);
+                            post_task(ThreadId::UI, Some(&mut task));
+                        }
+                    });
+                }
+            });
         });
     if let Err(err) = spawn {
         host::host_log(&format!("bookmark icon worker failed: {err}"));
@@ -379,11 +444,11 @@ fn schedule_icon_fetches(targets: Vec<(u64, String)>) {
 /// Fetches icons for existing bookmarks that were saved before icons were
 /// cached (or by an older Bam version). Called when the bookmarks window opens.
 pub fn ensure_bookmark_icons() {
-    let bookmarks = Bookmarks::load(&bookmarks_path());
+    let (bookmarks, icons) = load_bookmarks_and_icons();
     let targets: Vec<(u64, String)> = bookmarks
         .items
         .iter()
-        .filter(|b| b.icon.is_none())
+        .filter(|b| icons.get(&b.url).is_none())
         .map(|b| (b.id, b.url.clone()))
         .collect();
     schedule_icon_fetches(targets);
@@ -396,11 +461,15 @@ pub fn toggle_bookmark_active(window: WindowId) {
         return;
     };
     let path = bookmarks_path();
-    let mut bookmarks = Bookmarks::load(&path);
+    let (mut bookmarks, mut icons) = load_bookmarks_and_icons();
     let added = bookmarks.toggle(&url, &title, unix_now());
     if let Err(err) = bookmarks.save(&path) {
         host::host_log(&format!("bookmarks save failed: {err}"));
         return;
+    }
+    if !added {
+        let changed = icons.set(&url, None);
+        save_icons_if_changed(&icons, changed);
     }
     host::host_log(&format!(
         "bookmark {}",
@@ -416,9 +485,18 @@ pub fn toggle_bookmark_active(window: WindowId) {
 
 pub fn remove_bookmark(id: u64) {
     let path = bookmarks_path();
-    let mut bookmarks = Bookmarks::load(&path);
+    let (mut bookmarks, mut icons) = load_bookmarks_and_icons();
+    let removed_url = bookmarks
+        .items
+        .iter()
+        .find(|b| b.id == id)
+        .map(|b| b.url.clone());
     if bookmarks.remove(id) {
         let _ = bookmarks.save(&path);
+        if let Some(url) = removed_url {
+            let changed = icons.set(&url, None);
+            save_icons_if_changed(&icons, changed);
+        }
         emit_bookmarks();
     }
 }
@@ -429,7 +507,7 @@ pub fn rename_bookmark(id: u64, title: &str) {
         return;
     }
     let path = bookmarks_path();
-    let mut bookmarks = Bookmarks::load(&path);
+    let (mut bookmarks, _icons) = load_bookmarks_and_icons();
     if bookmarks.rename(id, title) {
         let _ = bookmarks.save(&path);
         emit_bookmarks();
@@ -465,11 +543,20 @@ pub fn record_visit(url: &str, title: &str) {
     // lazily fetch missing icons for bookmarked sites.
     if !page_title.is_empty() {
         let path = bookmarks_path();
-        let mut bookmarks = Bookmarks::load(&path);
+        let raw = Bookmarks::load(&path);
+        // Avoid reading the (potentially larger) icon cache on every ordinary
+        // page visit: only bookmarked URLs or legacy inline icons need it.
+        let needs_icons =
+            raw.find_by_url(url).is_some() || raw.items.iter().any(|b| b.icon.is_some());
+        let (mut bookmarks, icons) = if needs_icons {
+            load_bookmarks_and_icons()
+        } else {
+            (raw, BookmarkIcons::default())
+        };
         let changed = bookmarks.update_auto_title(url, page_title);
         let missing_icon = bookmarks
             .find_by_url(url)
-            .filter(|b| b.icon.is_none())
+            .filter(|b| icons.get(&b.url).is_none())
             .map(|b| (b.id, b.url.clone()));
         if changed {
             if let Err(err) = bookmarks.save(&path) {

@@ -45,6 +45,21 @@ fn bundle(release: bool) {
         }
     };
 
+    // Never ship build-system or debug artifacts: PDB symbols expose function
+    // names/source paths, debug.log leaks local profile paths, and the import
+    // library / CMake metadata are only needed while building CEF apps.
+    for stale in ["bam.pdb", "debug.log", "libcef.lib", "CMakeLists.txt", "archive.json"] {
+        let _ = std::fs::remove_file(out.join(stale));
+    }
+    if let Ok(entries) = std::fs::read_dir(&out) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if name.ends_with(".pdb") || name.ends_with(".log") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
     // The UI bundle (`ui/dist`) is served by the loopback UI server from
     // `<bundle>/ui`; `bam.ico` from the same directory becomes the window
     // (taskbar) icon.

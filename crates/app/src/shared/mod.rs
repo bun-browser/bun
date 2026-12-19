@@ -28,17 +28,33 @@ fn switch_value(cmd: &CommandLine, name: &str) -> String {
     CefString::from(&cmd.switch_value(Some(&key))).to_string()
 }
 
+/// Development-only overrides (`--ui`, `--lists`, `BAM_UI_DIR`, ...) are
+/// honoured in debug builds or when the process was explicitly launched with
+/// remote debugging enabled (automation/tests). A normal release launch
+/// ignores environment variables so a hostile local environment can never
+/// redirect the trusted UI to attacker-controlled code.
+pub fn dev_hooks_enabled() -> bool {
+    if cfg!(debug_assertions) {
+        return true;
+    }
+    std::env::args().any(|arg| {
+        arg == "--remote-debugging-port" || arg.starts_with("--remote-debugging-port=")
+    })
+}
+
 /// Directory with the built Svelte UI (contains `index.html`).
 ///
-/// Priority: `--ui=<dir|index.html>`, `BAM_UI_DIR`, `<exe dir>/ui` (written
-/// by `xtask bundle`), then the dev build output `ui/dist` in the source tree.
+/// Priority: `--ui=<dir|index.html>` / `BAM_UI_DIR` (dev only), `<exe dir>/ui`
+/// (written by `xtask bundle`), then a relative `ui/dist` dev build output.
 fn resolve_ui_dir(cmd: &CommandLine) -> PathBuf {
-    let from_switch = PathBuf::from(switch_value(cmd, "ui"));
-    if !from_switch.as_os_str().is_empty() {
-        return normalize_ui_dir(from_switch);
-    }
-    if let Some(dir) = std::env::var_os("BAM_UI_DIR").filter(|v| !v.is_empty()) {
-        return normalize_ui_dir(PathBuf::from(dir));
+    if dev_hooks_enabled() {
+        let from_switch = PathBuf::from(switch_value(cmd, "ui"));
+        if !from_switch.as_os_str().is_empty() {
+            return normalize_ui_dir(from_switch);
+        }
+        if let Some(dir) = std::env::var_os("BAM_UI_DIR").filter(|v| !v.is_empty()) {
+            return normalize_ui_dir(PathBuf::from(dir));
+        }
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -48,11 +64,7 @@ fn resolve_ui_dir(cmd: &CommandLine) -> PathBuf {
             }
         }
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("ui")
-        .join("dist")
+    PathBuf::from("ui").join("dist")
 }
 
 fn normalize_ui_dir(path: PathBuf) -> PathBuf {
@@ -65,15 +77,17 @@ fn normalize_ui_dir(path: PathBuf) -> PathBuf {
 
 /// Directory with the adblock filter lists (`*.txt`).
 ///
-/// Priority: `--lists=<dir>`, `BAM_LISTS_DIR`, `<exe dir>/lists` (written by
-/// `xtask bundle`), then the `lists/` directory in the source tree.
+/// Priority: `--lists=<dir>` / `BAM_LISTS_DIR` (dev only), `<exe dir>/lists`
+/// (written by `xtask bundle`), then a relative `lists/` dev directory.
 fn resolve_lists_dir(cmd: &CommandLine) -> PathBuf {
-    let from_switch = PathBuf::from(switch_value(cmd, "lists"));
-    if !from_switch.as_os_str().is_empty() {
-        return from_switch;
-    }
-    if let Some(dir) = std::env::var_os("BAM_LISTS_DIR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(dir);
+    if dev_hooks_enabled() {
+        let from_switch = PathBuf::from(switch_value(cmd, "lists"));
+        if !from_switch.as_os_str().is_empty() {
+            return from_switch;
+        }
+        if let Some(dir) = std::env::var_os("BAM_LISTS_DIR").filter(|v| !v.is_empty()) {
+            return PathBuf::from(dir);
+        }
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -83,10 +97,7 @@ fn resolve_lists_dir(cmd: &CommandLine) -> PathBuf {
             }
         }
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("lists")
+    PathBuf::from("lists")
 }
 
 /// `--url=<...>` target opened at startup, if any.
@@ -96,6 +107,25 @@ fn start_url(cmd: &CommandLine) -> Option<String> {
         None
     } else {
         Some(url)
+    }
+}
+
+/// Strips API-key-like variables from this process environment before CEF
+/// spawns renderer/GPU/utility child processes (they inherit the environment
+/// block). Bam itself never needs such variables; keeping them out of child
+/// processes limits the blast radius of a renderer compromise or crash dump.
+fn sanitize_environment() {
+    const SENSITIVE: &[&str] = &["KEY", "TOKEN", "SECRET", "PASS", "CREDENTIAL", "AUTH"];
+    let names: Vec<std::ffi::OsString> = std::env::vars_os()
+        .map(|(name, _)| name)
+        .filter(|name| {
+            let upper = name.to_string_lossy().to_ascii_uppercase();
+            !upper.starts_with("BAM_")
+                && SENSITIVE.iter().any(|needle| upper.contains(needle))
+        })
+        .collect();
+    for name in names {
+        std::env::remove_var(&name);
     }
 }
 
@@ -181,10 +211,20 @@ pub fn run_main(main_args: &MainArgs, cmd_line: &CommandLine, sandbox_info: *mut
         no_sandbox: !cfg!(feature = "sandbox") as _,
         ..Default::default()
     };
+    sanitize_environment();
     settings.cache_path = CefString::from(profile.cache.to_string_lossy().as_ref());
-    settings.root_cache_path = CefString::from(profile.data.to_string_lossy().as_ref());
+    // CEF requires cache_path to live below root_cache_path; the profile root
+    // is the common parent of both `cache/` and `data/`.
+    settings.root_cache_path = CefString::from(profile.root.to_string_lossy().as_ref());
     settings.log_file = CefString::from(profile.logs.join("cef.log").to_string_lossy().as_ref());
     settings.log_severity = LogSeverity::WARNING;
+    // Remove a stale CEF debug.log next to the executable (older builds wrote
+    // one there with local profile paths in it).
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let _ = std::fs::remove_file(dir.join("debug.log"));
+        }
+    }
 
     assert_eq!(
         initialize(Some(main_args), Some(&settings), Some(&mut app), sandbox_info),

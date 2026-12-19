@@ -153,6 +153,7 @@ pub fn on_browser_created(window: WindowId, browser: Browser) {
             .unwrap_or(0);
         state.browser = Some(browser.clone());
         if let Some(h) = browser.host() {
+            h.was_hidden(0);
             h.set_focus(1);
         }
         eval_in(Some(&browser), "window.__bamFindFocus && window.__bamFindFocus();");

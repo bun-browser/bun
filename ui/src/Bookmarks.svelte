@@ -166,18 +166,31 @@
     // The popup is a separate document: the shell passes the active theme in
     // the URL (?accent=%23rrggbb&style=...&pastel=...).
     applyThemeFromParams(document.documentElement)
-    window.__bamEmit = (event: ShellEvent) => {
-      if (event.type === 'bookmarksChanged') bookmarks = event.bookmarks
-    }
-    window.addEventListener('keydown', onKeydown)
-    window.addEventListener('pointerdown', onWindowPointerDown)
-    void send({ type: 'requestBookmarks' })
-
     const report = () => {
       if (!panelEl) return
       const height = Math.ceil(panelEl.getBoundingClientRect().height)
       if (height > 0) void send({ type: 'resizeBookmarksPanel', height })
     }
+    window.__bamEmit = (event: ShellEvent) => {
+      if (event.type === 'bookmarksChanged') {
+        bookmarks = event.bookmarks
+        // Re-measure after the list re-renders; needed when rAF/ResizeObserver
+        // are paused for an occluded/hidden popup window.
+        void tick().then(report)
+        setTimeout(report, 60)
+      }
+    }
+    window.addEventListener('keydown', onKeydown)
+    window.addEventListener('pointerdown', onWindowPointerDown)
+    void send({ type: 'requestBookmarks' })
+
+    // Chromium pauses rAF/ResizeObserver while a window is considered
+    // occluded/hidden; report synchronously and after layout/fonts as well so
+    // the native popup always hugs its content.
+    report()
+    queueMicrotask(report)
+    const reportTimer = setTimeout(report, 120)
+    void document.fonts?.ready.then(report).catch(() => {})
     requestAnimationFrame(report)
     const observer = new ResizeObserver(report)
     if (panelEl) {
@@ -187,6 +200,7 @@
       panelEl.focus()
     }
     return () => {
+      clearTimeout(reportTimer)
       window.removeEventListener('keydown', onKeydown)
       window.removeEventListener('pointerdown', onWindowPointerDown)
       window.__bamEmit = undefined
@@ -345,7 +359,7 @@
     width: 26px;
     height: 26px;
     margin-left: auto;
-    border-radius: 8px;
+    border-radius: 11px;
     color: var(--text-soft);
     transition: background 110ms ease, color 110ms ease;
   }
@@ -380,7 +394,7 @@
     width: 100%;
     min-width: 0;
     padding: 6px 2px 5px;
-    border-radius: 12px;
+    border-radius: 15px;
     cursor: pointer;
     outline: none;
     transition: background 110ms ease;
@@ -401,7 +415,7 @@
     flex: none;
     width: 56px;
     height: 56px;
-    border-radius: 15px;
+    border-radius: 19px;
     overflow: hidden;
     background: hsl(var(--tile-hue) 42% 38%);
     color: #ffffff;
@@ -420,7 +434,7 @@
     height: 100%;
     object-fit: contain;
     pointer-events: none;
-    border-radius: 7px;
+    border-radius: 10px;
   }
 
   .bm-letter {
@@ -448,7 +462,7 @@
     width: 100%;
     height: 23px;
     padding: 0 4px;
-    border-radius: 6px;
+    border-radius: 9px;
     border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent);
     background: var(--surface);
     color: var(--text);
@@ -493,7 +507,7 @@
     gap: 2px;
     min-width: 124px;
     padding: 4px;
-    border-radius: 10px;
+    border-radius: 13px;
     border: 1px solid var(--border);
     background: var(--sidebar);
     box-shadow: 0 12px 34px rgba(0, 0, 0, 0.48);
@@ -501,7 +515,7 @@
 
   .bm-context-item {
     padding: 6px 9px;
-    border-radius: 7px;
+    border-radius: 10px;
     color: var(--text);
     font-size: 12.5px;
     text-align: left;

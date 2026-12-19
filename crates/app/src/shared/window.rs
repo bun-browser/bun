@@ -672,6 +672,9 @@ mod imp {
     /// Dev/test hook: `BAM_DIALOG_PATH=<file>` makes both transfer dialogs
     /// return that path without showing the native common dialog.
     fn dialog_override() -> Option<PathBuf> {
+        if !super::super::dev_hooks_enabled() {
+            return None;
+        }
         std::env::var_os("BAM_DIALOG_PATH")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)

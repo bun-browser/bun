@@ -1,6 +1,42 @@
+/* Rubik (OFL): soft, slightly rounded UI typeface bundled locally so the
+   browser never fetches fonts from the network. Subsets: Latin, Latin-Ext,
+   Cyrillic, Cyrillic-Ext. */
+@font-face {
+  font-family: 'Rubik';
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: swap;
+  src: url('./assets/fonts/rubik-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Rubik';
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: swap;
+  src: url('./assets/fonts/rubik-cyrillic-ext.woff2') format('woff2');
+  unicode-range: U+0460-052F, U+1C80-1C8A, U+20B4, U+2DE0-2DFF, U+A640-A69F, U+FE2E-FE2F;
+}
+@font-face {
+  font-family: 'Rubik';
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: swap;
+  src: url('./assets/fonts/rubik-cyrillic.woff2') format('woff2');
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+  font-family: 'Rubik';
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: swap;
+  src: url('./assets/fonts/rubik-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
 :root {
   color-scheme: dark;
-  font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  font-family: 'Rubik', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -10,11 +46,11 @@
   --surface: #1d2030;
   --surface-hover: #252a3d;
   --surface-active: #2b3148;
-  --border: rgba(255, 255, 255, 0.07);
-  --border-strong: rgba(255, 255, 255, 0.12);
+  --border: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.13);
   --text: #e8eaf2;
-  --text-soft: #b4b9cc;
-  --muted: #7c8399;
+  --text-soft: #b9bfd2;
+  --muted: #858ca3;
   --accent: #9db8ff;
   --accent-soft: color-mix(in srgb, var(--accent) 15%, transparent);
   --accent-hover: color-mix(in srgb, var(--accent) 80%, #ffffff);
@@ -24,16 +60,17 @@
   --danger: #ff8a8a;
   --success: #7fe0a5;
 
-  /* Finish tokens, overridden per data-surface below. */
+  /* Finish tokens, overridden per data-surface below. Gradients use several
+     gentle stops and wide, low-opacity transitions instead of hard stops. */
   --window-border: rgba(255, 255, 255, 0.09);
-  --shadow-strong: 0 30px 90px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(0, 0, 0, 0.45);
+  --shadow-strong: 0 30px 90px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(0, 0, 0, 0.42);
   --panel-grad:
-    radial-gradient(900px 420px at 50% 0%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 70%),
-    linear-gradient(180deg, #10121a 0%, #12141d 100%);
-  --sidebar-grad: linear-gradient(180deg, #181b26 0%, var(--sidebar) 42%, #141620 100%);
+    radial-gradient(1200px 640px at 50% -10%, color-mix(in srgb, var(--accent) 10%, transparent) 0%, transparent 74%),
+    linear-gradient(180deg, #131622 0%, #11131c 55%, #10121a 100%);
+  --sidebar-grad: linear-gradient(180deg, #1a1d2b 0%, #181b28 42%, var(--sidebar) 70%, #141621 100%);
   --backdrop-grad:
-    radial-gradient(900px 480px at 50% 30%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 70%),
-    linear-gradient(180deg, #10121a 0%, #12141d 100%);
+    radial-gradient(1100px 600px at 50% 20%, color-mix(in srgb, var(--accent) 11%, transparent) 0%, transparent 76%),
+    linear-gradient(180deg, #121521 0%, #10121a 60%, #0e1017 100%);
   --chrome-blur: none;
   --ribs: none;
   --grain: none;
@@ -43,26 +80,32 @@
      (menu, find bar) use `--sidebar`, which is tinted the same way below. */
   --chrome-panel:
     var(--grain), var(--ribs),
-    linear-gradient(180deg, color-mix(in srgb, var(--accent) 9%, #181b27) 0%, color-mix(in srgb, var(--accent) 5%, #10121a) 100%);
+    linear-gradient(180deg,
+      color-mix(in srgb, var(--accent) 8%, #181b27) 0%,
+      color-mix(in srgb, var(--accent) 6%, #151825) 48%,
+      color-mix(in srgb, var(--accent) 3%, #11131c) 100%);
   /* Rounded page card in side layouts (mirrors bam-shell CONTENT_GAP /
      CONTENT_RADIUS). */
   --content-gap: 8px;
-  --content-radius: 12px;
+  --content-radius: 16px;
   --content-ring: inset 0 0 0 1px var(--border);
 }
 
-/* Matte (default): flat, quiet surfaces without gradients or gloss. */
+/* Matte (default): flat, quiet surfaces without gloss. */
 :root[data-surface='matte'] {
   --sidebar: color-mix(in srgb, var(--accent) 8%, #171923);
   --panel-grad: #10121a;
   --sidebar-grad: var(--sidebar);
   --backdrop-grad:
-    radial-gradient(720px 360px at 50% 28%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 72%),
+    radial-gradient(760px 400px at 50% 26%, color-mix(in srgb, var(--accent) 9%, transparent) 0%, transparent 76%),
     #10121a;
-  --shadow-strong: 0 18px 54px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(0, 0, 0, 0.42);
+  --shadow-strong: 0 18px 54px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(0, 0, 0, 0.40);
   --chrome-panel:
     var(--grain), var(--ribs),
-    linear-gradient(180deg, color-mix(in srgb, var(--accent) 9%, #181b27) 0%, color-mix(in srgb, var(--accent) 5%, #10121a) 100%);
+    linear-gradient(180deg,
+      color-mix(in srgb, var(--accent) 8%, #181b27) 0%,
+      color-mix(in srgb, var(--accent) 5%, #151824) 50%,
+      color-mix(in srgb, var(--accent) 3%, #12141d) 100%);
 }
 
 /* Glass: translucent frosted layers. */
@@ -76,91 +119,116 @@
   --border-strong: rgba(255, 255, 255, 0.22);
   --window-border: rgba(255, 255, 255, 0.18);
   --panel-grad:
-    radial-gradient(900px 420px at 50% 0%, color-mix(in srgb, var(--accent) 24%, transparent), transparent 70%),
-    linear-gradient(180deg, rgba(24, 29, 46, 0.72) 0%, rgba(14, 17, 28, 0.68) 100%);
-  --sidebar-grad: linear-gradient(180deg, rgba(34, 40, 60, 0.62) 0%, rgba(18, 22, 35, 0.58) 100%);
+    radial-gradient(1200px 680px at 50% -8%, color-mix(in srgb, var(--accent) 20%, transparent) 0%, transparent 76%),
+    radial-gradient(900px 560px at 84% 100%, color-mix(in srgb, #b99cff 12%, transparent) 0%, transparent 74%),
+    linear-gradient(180deg, rgba(25, 30, 47, 0.70) 0%, rgba(19, 23, 37, 0.68) 52%, rgba(14, 17, 28, 0.66) 100%);
+  --sidebar-grad: linear-gradient(180deg, rgba(35, 41, 62, 0.60) 0%, rgba(25, 30, 46, 0.58) 48%, rgba(18, 22, 35, 0.56) 100%);
   --backdrop-grad:
-    radial-gradient(900px 480px at 50% 30%, color-mix(in srgb, var(--accent) 26%, transparent), transparent 70%),
-    linear-gradient(180deg, rgba(16, 19, 31, 0.86) 0%, rgba(11, 13, 21, 0.82) 100%);
-  --shadow-strong: 0 30px 90px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    radial-gradient(1100px 620px at 50% 22%, color-mix(in srgb, var(--accent) 22%, transparent) 0%, transparent 76%),
+    radial-gradient(820px 520px at 82% 90%, color-mix(in srgb, #b99cff 12%, transparent) 0%, transparent 74%),
+    linear-gradient(180deg, rgba(17, 20, 33, 0.88) 0%, rgba(13, 16, 25, 0.84) 56%, rgba(10, 12, 20, 0.82) 100%);
+  --shadow-strong: 0 30px 90px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.12);
   --chrome-blur: blur(18px) saturate(1.25);
   --chrome-panel:
     var(--grain), var(--ribs),
-    radial-gradient(900px 420px at 50% 0%, color-mix(in srgb, var(--accent) 26%, transparent), transparent 70%),
-    linear-gradient(180deg, color-mix(in srgb, var(--accent) 10%, rgba(26, 31, 48, 0.74)) 0%, color-mix(in srgb, var(--accent) 6%, rgba(14, 17, 28, 0.70)) 100%);
+    radial-gradient(900px 440px at 50% 0%, color-mix(in srgb, var(--accent) 22%, transparent) 0%, transparent 76%),
+    linear-gradient(180deg,
+      color-mix(in srgb, var(--accent) 9%, rgba(27, 33, 51, 0.72)) 0%,
+      color-mix(in srgb, var(--accent) 6%, rgba(20, 25, 40, 0.69)) 50%,
+      color-mix(in srgb, var(--accent) 4%, rgba(14, 17, 28, 0.66)) 100%);
 }
 
-/* Pastel: soft low-contrast palette, dark or light base. */
+/* Pastel: airy cream/rose light finish and a soft plum night finish. */
 :root[data-surface='pastel'][data-pastel='dark'] {
-  --bg: #1e1c29;
-  --sidebar: #262335;
-  --surface: #302c43;
-  --surface-hover: #3a3551;
-  --surface-active: #453f60;
-  --border: rgba(255, 255, 255, 0.09);
-  --border-strong: rgba(255, 255, 255, 0.17);
-  --text: #f2eefb;
-  --text-soft: #cbc4e0;
-  --muted: #9c94b7;
+  color-scheme: dark;
+  --bg: #231d2e;
+  --sidebar: #2b2439;
+  --surface: #352d45;
+  --surface-hover: #403653;
+  --surface-active: #4a3f60;
+  --border: rgba(255, 255, 255, 0.085);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text: #f6f0fb;
+  --text-soft: #d3c7e4;
+  --muted: #a99ec0;
   --panel-grad:
-    radial-gradient(900px 420px at 50% 0%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 70%),
-    linear-gradient(180deg, #211e2e 0%, #1a1825 100%);
-  --sidebar-grad: linear-gradient(180deg, #2b273b 0%, #232032 45%, #1c1a29 100%);
+    radial-gradient(1200px 640px at 50% -8%, color-mix(in srgb, var(--accent) 14%, transparent) 0%, transparent 74%),
+    radial-gradient(900px 520px at 86% 100%, color-mix(in srgb, #ffb7d5 13%, transparent) 0%, transparent 72%),
+    linear-gradient(180deg, #272033 0%, #231d2e 55%, #201a29 100%);
+  --sidebar-grad: linear-gradient(180deg,
+    color-mix(in srgb, var(--accent) 8%, #30283f) 0%,
+    color-mix(in srgb, #ffb7d5 5%, #2a2337) 48%,
+    #241e2f 100%);
   --backdrop-grad:
-    radial-gradient(900px 480px at 50% 30%, color-mix(in srgb, var(--accent) 20%, transparent), transparent 70%),
-    linear-gradient(180deg, #232030 0%, #1a1825 100%);
-  --sidebar: color-mix(in srgb, var(--accent) 12%, #262335);
+    radial-gradient(1000px 560px at 50% 24%, color-mix(in srgb, var(--accent) 17%, transparent) 0%, transparent 76%),
+    radial-gradient(820px 500px at 84% 90%, color-mix(in srgb, #ffb7d5 12%, transparent) 0%, transparent 74%),
+    linear-gradient(180deg, #2a2337 0%, #231d2e 58%, #1f1a28 100%);
+  --shadow-strong: 0 30px 90px rgba(20, 12, 30, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.04);
+  --sidebar: color-mix(in srgb, var(--accent) 11%, #2b2439);
   --chrome-panel:
     var(--grain), var(--ribs),
-    linear-gradient(180deg, color-mix(in srgb, var(--accent) 12%, #2b273c) 0%, color-mix(in srgb, var(--accent) 7%, #1f1c2d) 100%);
+    linear-gradient(180deg,
+      color-mix(in srgb, var(--accent) 10%, #322a40) 0%,
+      color-mix(in srgb, #ffb7d5 4%, #2a2337) 50%,
+      color-mix(in srgb, var(--accent) 5%, #221c2c) 100%);
 }
 
 :root[data-surface='pastel'][data-pastel='light'] {
   color-scheme: light;
-  --bg: #f5f0f8;
-  --sidebar: #ece4f3;
-  --surface: #ffffff;
-  --surface-hover: #f5eefb;
-  --surface-active: #e9def6;
-  --border: rgba(64, 44, 92, 0.12);
-  --border-strong: rgba(64, 44, 92, 0.24);
-  --text: #2f2642;
-  --text-soft: #574d6f;
-  --muted: #675c80;
+  --bg: #fbf5f1;
+  --sidebar: #f6ece8;
+  --surface: #fffdfb;
+  --surface-hover: #fbf1ed;
+  --surface-active: #f4e4e6;
+  --border: rgba(90, 62, 86, 0.12);
+  --border-strong: rgba(90, 62, 86, 0.24);
+  --text: #3b2f42;
+  --text-soft: #66566d;
+  --muted: #6f6078;
   --danger: #b32636;
   --success: #1c7246;
-  --window-border: rgba(64, 44, 92, 0.16);
+  --window-border: rgba(90, 62, 86, 0.16);
   --panel-grad:
-    radial-gradient(900px 420px at 50% 0%, color-mix(in srgb, var(--accent) 24%, transparent), transparent 70%),
-    linear-gradient(180deg, #f8f3fb 0%, #efe7f5 100%);
-  --sidebar-grad: linear-gradient(180deg, #f1e9f8 0%, #e9def3 50%, #e2d7ee 100%);
+    radial-gradient(1200px 640px at 50% -8%, color-mix(in srgb, var(--accent) 18%, transparent) 0%, transparent 76%),
+    radial-gradient(900px 520px at 86% 100%, color-mix(in srgb, #ffd3c2 22%, transparent) 0%, transparent 74%),
+    linear-gradient(180deg, #fffaf7 0%, #fbf2ee 52%, #f7ecea 100%);
+  --sidebar-grad: linear-gradient(180deg,
+    color-mix(in srgb, var(--accent) 10%, #fbf1ed) 0%,
+    color-mix(in srgb, #ffd3c2 10%, #f6eae7) 48%,
+    #f3e5e6 100%);
   --backdrop-grad:
-    radial-gradient(900px 480px at 50% 30%, color-mix(in srgb, var(--accent) 32%, transparent), transparent 70%),
-    linear-gradient(180deg, #f6f0fa 0%, #ece3f4 100%);
-  --shadow-strong: 0 30px 90px rgba(60, 40, 90, 0.22), 0 0 0 1px rgba(60, 40, 90, 0.08);
-  --sidebar: color-mix(in srgb, var(--accent) 12%, #ece4f3);
+    radial-gradient(1000px 560px at 50% 22%, color-mix(in srgb, var(--accent) 26%, transparent) 0%, transparent 78%),
+    radial-gradient(820px 500px at 84% 88%, color-mix(in srgb, #ffd3c2 30%, transparent) 0%, transparent 76%),
+    linear-gradient(180deg, #fdf7f4 0%, #f8efeb 55%, #f3e7e6 100%);
+  --shadow-strong: 0 30px 90px rgba(90, 60, 86, 0.20), 0 0 0 1px rgba(90, 60, 86, 0.07);
+  --sidebar: color-mix(in srgb, var(--accent) 10%, #f6ebe7);
   --chrome-panel:
     var(--grain), var(--ribs),
-    linear-gradient(180deg, color-mix(in srgb, var(--accent) 16%, #f3edf9) 0%, color-mix(in srgb, var(--accent) 9%, #eae1f3) 100%);
+    linear-gradient(180deg,
+      color-mix(in srgb, var(--accent) 14%, #fbf3ef) 0%,
+      color-mix(in srgb, #ffd3c2 8%, #f7ece9) 50%,
+      color-mix(in srgb, var(--accent) 7%, #f2e4e4) 100%);
 }
 
 /* Ribbed: matte base with fine ribs and grain. */
 :root[data-surface='ribbed'] {
   --sidebar: color-mix(in srgb, var(--accent) 9%, #1c1e2a);
   --panel-grad: #14151d;
-  --sidebar-grad: linear-gradient(180deg, #1c1e2a 0%, #161821 100%);
+  --sidebar-grad: linear-gradient(180deg, #1d202c 0%, #1a1c27 52%, #161821 100%);
   --backdrop-grad: #101119;
   --chrome-panel:
     var(--grain), var(--ribs),
-    linear-gradient(180deg, color-mix(in srgb, var(--accent) 9%, #1d1f2b) 0%, color-mix(in srgb, var(--accent) 5%, #12141c) 100%);
+    linear-gradient(180deg,
+      color-mix(in srgb, var(--accent) 8%, #1d1f2b) 0%,
+      color-mix(in srgb, var(--accent) 5%, #181a25) 50%,
+      color-mix(in srgb, var(--accent) 3%, #12141c) 100%);
   --ribs: repeating-linear-gradient(
     0deg,
-    color-mix(in srgb, var(--text) 4.5%, transparent) 0px,
-    color-mix(in srgb, var(--text) 4.5%, transparent) 1px,
+    color-mix(in srgb, var(--text) 3.5%, transparent) 0px,
     transparent 1px,
     transparent 4px
   );
-  --grain: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.055 0'/></filter><rect width='140' height='140' filter='url(%23n)'/></svg>");
+  --grain: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.048 0'/></filter><rect width='140' height='140' filter='url(%23n)'/></svg>");
 }
 
 /* Frosted glass applies to the main chrome surfaces (the Zen-style side
@@ -198,13 +266,21 @@ body,
 
 body {
   color: var(--text);
+  font-family: inherit;
   user-select: none;
   -webkit-user-select: none;
   cursor: default;
 }
 
-button {
+button,
+input,
+select,
+textarea {
   font: inherit;
+  font-family: inherit;
+}
+
+button {
   color: inherit;
   background: none;
   border: 0;

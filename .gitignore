@@ -2,4 +2,25 @@
 node_modules/
 /ui/dist
 *.log
+*.pdb
+*.lib
 .DS_Store
+
+# Local research/notes: never ship or accidentally commit
+/docs
+
+# Secrets: keep API keys and credentials out of the repository
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+*.secret
+*.credentials
+
+# Test artifacts / archives
+*.crx
+*.bam
+*.tmp

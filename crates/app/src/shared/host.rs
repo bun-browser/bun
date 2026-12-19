@@ -356,7 +356,7 @@ pub fn open_window() -> Option<WindowId> {
 
 fn ticker_interval_ms() -> i64 {
     // Tests shorten the idle timeout with BAM_TAB_IDLE_SECS; poll faster too.
-    if std::env::var_os("BAM_TAB_IDLE_SECS").is_some() {
+    if super::dev_hooks_enabled() && std::env::var_os("BAM_TAB_IDLE_SECS").is_some() {
         2_000
     } else {
         30_000
@@ -562,6 +562,11 @@ wrap_load_handler! {
                 return;
             }
             let page_url = CefString::from(&frame.url()).to_string();
+            // A lazily-started background browser finished loading its
+            // scripts: flush messages queued while it was starting.
+            if let Some((ext_id, false)) = ext_browser_info(browser.identifier()) {
+                extensions::on_background_ready(&ext_id);
+            }
             // Extension pages and popups served by our loopback server never
             // get content scripts or shield filtering.
             if is_internal_url(&page_url) {
@@ -1254,7 +1259,6 @@ fn on_browser_created(role: Role, browser: Browser) {
             if let Some(host) = browser.host() {
                 host.set_focus(1);
             }
-            extensions::start_backgrounds(window);
             let mut task = StartUrlTask::new(window);
             post_task(ThreadId::UI, Some(&mut task));
         }
@@ -1267,6 +1271,7 @@ fn on_browser_created(role: Role, browser: Browser) {
                     .unwrap_or(0);
                 state.browser = Some(browser.clone());
                 if let Some(host) = browser.host() {
+                    host.was_hidden(0);
                     host.set_focus(1);
                 }
             } else if let Some(host) = browser.host() {
@@ -1287,6 +1292,10 @@ fn on_browser_created(role: Role, browser: Browser) {
                     .unwrap_or(0);
                 state.browser = Some(browser.clone());
                 if let Some(host) = browser.host() {
+                    // The popup window is already shown by the time CEF reports
+                    // the browser: notify CEF so rAF/ResizeObserver run (the
+                    // page auto-sizes the native popup to its content).
+                    host.was_hidden(0);
                     host.set_focus(1);
                 }
             } else if let Some(host) = browser.host() {
@@ -1350,7 +1359,9 @@ fn on_browser_closed(browser: &mut Browser) {
             }
         }
         Some(Role::ExtPopup(window, hash)) => extensions::on_popup_browser_closed(window, hash),
-        Some(Role::ExtBackground(_window, hash)) => extensions::on_background_closed(hash),
+        Some(Role::ExtBackground(_window, hash)) => {
+            extensions::on_background_closed(hash, browser.identifier())
+        }
         _ => {}
     }
     if remaining == 0 {

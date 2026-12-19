@@ -17,9 +17,10 @@
 //!   "Install in Bam" button and downloads the CRX from Google's update
 //!   service, followed by an in-UI confirmation prompt.
 //!
-//! Extension pages are served under the same loopback origin as the UI but
-//! never get access to the shell IPC: they talk to the browser process only
-//! through the `extRpc` handler in `bridge.rs`.
+//! Extension pages are served from a separate loopback origin with their own
+//! per-launch token and per-extension secret, and never get access to the
+//! shell IPC: they talk to the browser process only through the `extRpc`
+//! handler in `bridge.rs`.
 
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
@@ -1937,7 +1938,7 @@ fn store_helper_script() -> &'static str {
       btn = document.createElement('button');
       btn.id = 'bam-store-install';
       btn.type = 'button';
-      btn.style.cssText = 'position:fixed;right:24px;bottom:24px;z-index:2147483640;display:flex;align-items:center;gap:8px;padding:12px 18px;border:0;border-radius:12px;background:#1f2430;color:#e8eaf2;font:600 14px system-ui,sans-serif;cursor:pointer;box-shadow:0 10px 30px rgba(0,0,0,.45),inset 0 0 0 1px rgba(255,255,255,.12);';
+      btn.style.cssText = 'position:fixed;right:24px;bottom:24px;z-index:2147483640;display:flex;align-items:center;gap:8px;padding:12px 18px;border:0;border-radius:16px;background:#1f2430;color:#e8eaf2;font:600 14px system-ui,sans-serif;cursor:pointer;box-shadow:0 10px 30px rgba(0,0,0,.45),inset 0 0 0 1px rgba(255,255,255,.12);';
       btn.addEventListener('click', onClick);
       document.documentElement.appendChild(btn);
     }
@@ -1963,57 +1964,133 @@ struct BgEntry {
     window: WindowId,
     ext_id: String,
     browser: Browser,
+    /// Background scripts finished loading (`on_load_end`): queued messages
+    /// can be dispatched now.
+    ready: bool,
+}
+
+struct QueuedBgMessage {
+    ext_id: String,
+    message: serde_json::Value,
+    token: String,
 }
 
 static BACKGROUNDS: Mutex<Vec<BgEntry>> = Mutex::new(Vec::new());
+/// Extension ids whose hidden background browser is being created right now.
+static BG_PENDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// `runtime.sendMessage` payloads waiting for a lazy background to finish
+/// loading its scripts.
+static BG_QUEUE: Mutex<Vec<QueuedBgMessage>> = Mutex::new(Vec::new());
 
-fn background_browsers_for(ext_id: &str) -> Vec<Browser> {
-    BACKGROUNDS
-        .lock()
-        .ok()
-        .map(|list| {
-            list.iter()
-                .filter(|b| b.ext_id == ext_id)
-                .map(|b| b.browser.clone())
-                .collect()
-        })
-        .unwrap_or_default()
+fn has_background(ext_id: &str) -> bool {
+    with_registry(|items| {
+        items
+            .iter()
+            .any(|e| e.id == ext_id && e.enabled && e.manifest.background.is_some())
+    })
+    .unwrap_or(false)
 }
 
-/// Starts hidden background browsers for all enabled extensions with a
-/// background in `window` (called once the window's UI browser exists).
-pub fn start_backgrounds(window: WindowId) {
+fn background_is_starting(ext_id: &str) -> bool {
+    let loaded = BACKGROUNDS
+        .lock()
+        .map(|list| list.iter().any(|b| b.ext_id == ext_id))
+        .unwrap_or(false);
+    if loaded {
+        return true;
+    }
+    BG_PENDING
+        .lock()
+        .map(|pending| pending.iter().any(|id| id == ext_id))
+        .unwrap_or(false)
+}
+
+fn take_queued_messages(ext_id: &str) -> Vec<QueuedBgMessage> {
+    let Ok(mut queue) = BG_QUEUE.lock() else {
+        return Vec::new();
+    };
+    let mut ready = Vec::new();
+    let mut keep = Vec::new();
+    for msg in queue.drain(..) {
+        if msg.ext_id == ext_id {
+            ready.push(msg);
+        } else {
+            keep.push(msg);
+        }
+    }
+    *queue = keep;
+    ready
+}
+
+fn dispatch_background_message(browser: &Browser, message: QueuedBgMessage) {
+    let js = format!(
+        "window.__bamExtDispatchMessage && window.__bamExtDispatchMessage({ext}, {message}, {token});",
+        ext = serde_json::to_string(&message.ext_id).unwrap_or_default(),
+        message = json_for_js(&message.message),
+        token = serde_json::to_string(&message.token).unwrap_or_default()
+    );
+    eval_in_browser(browser, &js);
+}
+
+/// Fails queued `runtime.sendMessage` calls (resolves them as `null`) when a
+/// lazy background could not start or was stopped.
+fn reject_queued_messages(ext_id: &str) {
+    for message in take_queued_messages(ext_id) {
+        let callback = PENDING_REPLIES.lock().ok().and_then(|mut list| {
+            list.iter()
+                .position(|p| {
+                    p.token == message.token
+                        && p.ext_id == message.ext_id
+                        && p.source == ReplySource::Background
+                })
+                .map(|pos| list.remove(pos).callback)
+        });
+        if let Some(cb) = callback {
+            respond(&cb, &serde_json::Value::Null);
+        }
+    }
+}
+
+/// Starts the hidden background browser for `ext_id` in `window_hint` (or the
+/// first window with a native handle). Backgrounds are lazy: they start on
+/// the first popup open or the first `runtime.sendMessage`, never eagerly for
+/// every installed extension at browser startup.
+fn ensure_background(ext_id: &str, window_hint: Option<WindowId>) {
+    if !has_background(ext_id) || background_is_starting(ext_id) {
+        return;
+    }
+    let Some(window) = window_hint
+        .filter(|w| tabs::window_hwnd(*w) != 0)
+        .or_else(|| {
+            tabs::window_ids()
+                .into_iter()
+                .find(|w| tabs::window_hwnd(*w) != 0)
+        })
+    else {
+        return;
+    };
     let hwnd = tabs::window_hwnd(window);
     if hwnd == 0 {
         return;
     }
-    if ext_prefix().is_none() {
-        return;
-    }
-    let ext_ids: Vec<String> = with_registry(|items| {
-        items
-            .iter()
-            .filter(|e| e.enabled && e.manifest.background.is_some())
-            .map(|e| e.id.clone())
-            .collect()
-    })
-    .unwrap_or_default();
-    for ext_id in ext_ids {
-        spawn_background(window, hwnd, &ext_id);
-    }
+    spawn_background(window, hwnd, ext_id);
 }
 
 fn spawn_background(window: WindowId, hwnd: isize, ext_id: &str) {
-    let already = BACKGROUNDS
-        .lock()
-        .map(|list| list.iter().any(|b| b.ext_id == ext_id))
-        .unwrap_or(false);
-    if already {
+    if hwnd == 0 || !has_background(ext_id) || background_is_starting(ext_id) {
         return;
     }
     let Some(url) = ext_url(ext_id, &format!("ext-bg/{ext_id}.html")) else {
         return;
     };
+    if let Ok(mut pending) = BG_PENDING.lock() {
+        if pending.iter().any(|id| id == ext_id) {
+            return;
+        }
+        pending.push(ext_id.to_string());
+    } else {
+        return;
+    }
     let bounds = Rect {
         x: 0,
         y: 0,
@@ -2039,16 +2116,24 @@ fn spawn_background(window: WindowId, hwnd: isize, ext_id: &str) {
 }
 
 pub fn on_background_created(window: WindowId, hash: u64, browser: Browser) {
-    let Some(ext_id) = with_registry(|items| {
+    let Some((ext_id, enabled)) = with_registry(|items| {
         items
             .iter()
             .find(|e| fnv64(&e.id) == hash)
-            .map(|e| e.id.clone())
+            .map(|e| (e.id.clone(), e.enabled && e.manifest.background.is_some()))
     })
     .flatten() else {
         host::destroy_browser(&browser);
         return;
     };
+    if let Ok(mut pending) = BG_PENDING.lock() {
+        pending.retain(|id| id != &ext_id);
+    }
+    if !enabled {
+        // Disabled/removed while the browser was starting.
+        host::destroy_browser(&browser);
+        return;
+    }
     if let Some(h) = browser.host() {
         let child = host::raw_window(h.window_handle());
         window::set_child_visible(child, false);
@@ -2060,13 +2145,47 @@ pub fn on_background_created(window: WindowId, hash: u64, browser: Browser) {
             window,
             ext_id,
             browser,
+            ready: false,
         });
     }
 }
 
-pub fn on_background_closed(hash: u64) {
+/// Called from `on_load_end` for an extension background browser: its scripts
+/// have registered listeners, so flush queued `runtime.sendMessage` payloads.
+pub fn on_background_ready(ext_id: &str) {
+    let browser = {
+        let Ok(mut list) = BACKGROUNDS.lock() else {
+            return;
+        };
+        let Some(entry) = list.iter_mut().find(|b| b.ext_id == ext_id) else {
+            return;
+        };
+        entry.ready = true;
+        entry.browser.clone()
+    };
+    for message in take_queued_messages(ext_id) {
+        dispatch_background_message(&browser, message);
+    }
+}
+
+pub fn on_background_closed(hash: u64, browser_id: i32) {
+    let ext_id = ext_id_for_hash(hash);
+    let mut removed = false;
     if let Ok(mut list) = BACKGROUNDS.lock() {
-        list.retain(|b| fnv64(&b.ext_id) != hash);
+        let before = list.len();
+        list.retain(|b| {
+            !(fnv64(&b.ext_id) == hash && b.browser.identifier() == browser_id)
+        });
+        removed = list.len() != before;
+    }
+    if removed {
+        if let Some(id) = ext_id {
+            // A newer lazy instance may already be starting; only fail queued
+            // messages when nothing is left to take over.
+            if !background_is_starting(&id) {
+                reject_queued_messages(&id);
+            }
+        }
     }
 }
 
@@ -2087,8 +2206,8 @@ pub fn keep_hidden(browser: &Browser) {
     }
 }
 
-fn stop_backgrounds(window: Option<WindowId>) {
-    let removed: Vec<BgEntry> = match BACKGROUNDS.lock() {
+fn take_backgrounds(window: Option<WindowId>) -> Vec<BgEntry> {
+    match BACKGROUNDS.lock() {
         Ok(mut list) => {
             let mut keep = Vec::new();
             let mut take = Vec::new();
@@ -2103,8 +2222,15 @@ fn stop_backgrounds(window: Option<WindowId>) {
             take
         }
         Err(_) => Vec::new(),
-    };
-    for entry in removed {
+    }
+}
+
+fn stop_backgrounds(window: Option<WindowId>) {
+    for entry in take_backgrounds(window) {
+        if let Ok(mut pending) = BG_PENDING.lock() {
+            pending.retain(|id| id != &entry.ext_id);
+        }
+        reject_queued_messages(&entry.ext_id);
         host::destroy_browser(&entry.browser);
     }
 }
@@ -2139,6 +2265,9 @@ pub fn open_popup(window: WindowId, ext_id: &str, anchor: Option<MenuAnchor>) ->
     .ok_or("extension has no popup")?;
     let url = ext_url(ext_id, &format!("ext-page/{popup_path}"))
         .ok_or("extension server not running")?;
+    // Popup open is an explicit extension activation: start its lazy
+    // background too (if it has one) so messaging works immediately.
+    ensure_background(ext_id, Some(window));
     let scale = window::dpi_scale(owner);
     let px = |v: i32| (v as f32 * scale).round() as i32;
     let width = px(POPUP_WIDTH_CSS).max(120);
@@ -2215,6 +2344,7 @@ pub fn on_popup_created(window: WindowId, hash: u64, browser: Browser) {
             .unwrap_or(0);
         state.browser = Some(browser.clone());
         if let Some(h) = browser.host() {
+            h.was_hidden(0);
             h.set_focus(1);
         }
     } else if let Some(h) = browser.host() {
@@ -2311,6 +2441,10 @@ pub fn resize_popup(width_css: i32, height_css: i32) {
 /// Destroys hidden background browsers of one extension (before its files
 /// are replaced or it is disabled).
 fn stop_backgrounds_for(ext_id: &str) {
+    if let Ok(mut pending) = BG_PENDING.lock() {
+        pending.retain(|id| id != ext_id);
+    }
+    reject_queued_messages(ext_id);
     let removed: Vec<BgEntry> = BACKGROUNDS
         .lock()
         .map(|mut list| {
@@ -2332,9 +2466,29 @@ fn stop_backgrounds_for(ext_id: &str) {
     }
 }
 
+wrap_task! {
+    struct RehostBackgroundsTask {
+        window: WindowId,
+        ext_ids: Vec<String>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let hwnd = tabs::window_hwnd(self.window);
+            if hwnd == 0 {
+                return;
+            }
+            for ext_id in &self.ext_ids {
+                spawn_background(self.window, hwnd, ext_id);
+            }
+        }
+    }
+}
+
 /// Closes the popup and stops background browsers when a window closes. If
-/// other windows remain, their extensions keep running: backgrounds are
-/// re-hosted in the next window (their native window is the parent HWND).
+/// other windows remain, backgrounds that were actually running are re-hosted
+/// in the next window after the old native children finish closing. Lazy,
+/// never-started backgrounds stay stopped.
 pub fn on_window_closing(window: WindowId) {
     let popup_here = POPUP
         .lock()
@@ -2343,9 +2497,19 @@ pub fn on_window_closing(window: WindowId) {
     if popup_here {
         close_popup();
     }
-    stop_backgrounds(Some(window));
+    let running: Vec<String> = take_backgrounds(Some(window))
+        .into_iter()
+        .map(|entry| {
+            host::destroy_browser(&entry.browser);
+            entry.ext_id
+        })
+        .collect();
+    if running.is_empty() {
+        return;
+    }
     if let Some(other) = tabs::window_ids().into_iter().find(|w| *w != window) {
-        start_backgrounds(other);
+        let mut task = RehostBackgroundsTask::new(other, running);
+        post_delayed_task(ThreadId::UI, Some(&mut task), 120);
     }
 }
 
@@ -2478,16 +2642,13 @@ fn storage_path(ext_id: &str) -> PathBuf {
     storage_dir().join(format!("{ext_id}.json"))
 }
 
-fn load_storage(ext_id: &str) -> serde_json::Value {
-    let path = storage_path(ext_id);
-    let text = match std::fs::metadata(&path) {
-        Ok(meta) if meta.len() <= MAX_STORAGE_BYTES as u64 => {
-            std::fs::read_to_string(&path).unwrap_or_default()
-        }
-        _ => String::new(),
-    };
-    let mut value: serde_json::Value =
-        serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({}));
+/// In-memory mirror of extension storage. `storage.get`/`set`/`remove` RPCs
+/// run on the UI thread and previously re-read `ext-storage/<id>.json` for
+/// every call; the cache avoids that disk traffic while `save_storage` still
+/// persists atomically to disk on every mutation.
+static STORAGE_CACHE: Mutex<Option<HashMap<String, serde_json::Value>>> = Mutex::new(None);
+
+fn normalize_storage(mut value: serde_json::Value) -> serde_json::Value {
     if !value.is_object() {
         value = serde_json::json!({});
     }
@@ -2499,6 +2660,47 @@ fn load_storage(ext_id: &str) -> serde_json::Value {
     value
 }
 
+fn cached_storage(ext_id: &str) -> Option<serde_json::Value> {
+    STORAGE_CACHE
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().and_then(|map| map.get(ext_id).cloned()))
+}
+
+fn cache_storage(ext_id: &str, value: serde_json::Value) {
+    if let Ok(mut guard) = STORAGE_CACHE.lock() {
+        guard
+            .get_or_insert_with(HashMap::new)
+            .insert(ext_id.to_string(), value);
+    }
+}
+
+fn forget_cached_storage(ext_id: &str) {
+    if let Ok(mut guard) = STORAGE_CACHE.lock() {
+        if let Some(map) = guard.as_mut() {
+            map.remove(ext_id);
+        }
+    }
+}
+
+fn load_storage(ext_id: &str) -> serde_json::Value {
+    if let Some(value) = cached_storage(ext_id) {
+        return value;
+    }
+    let path = storage_path(ext_id);
+    let text = match std::fs::metadata(&path) {
+        Ok(meta) if meta.len() <= MAX_STORAGE_BYTES as u64 => {
+            std::fs::read_to_string(&path).unwrap_or_default()
+        }
+        _ => String::new(),
+    };
+    let value = normalize_storage(
+        serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({})),
+    );
+    cache_storage(ext_id, value.clone());
+    value
+}
+
 fn save_storage(ext_id: &str, value: &serde_json::Value) {
     let Ok(json) = serde_json::to_vec(value) else {
         return;
@@ -2506,6 +2708,7 @@ fn save_storage(ext_id: &str, value: &serde_json::Value) {
     if json.len() > MAX_STORAGE_BYTES {
         return;
     }
+    cache_storage(ext_id, value.clone());
     let path = storage_path(ext_id);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -2657,11 +2860,10 @@ pub fn handle_rpc(
             respond(&callback, &serde_json::Value::Null);
         }
         "runtime.sendMessage" => {
-            let backgrounds = background_browsers_for(&ext_id);
-            let Some(bg) = backgrounds.into_iter().next() else {
+            if !has_background(&ext_id) {
                 respond(&callback, &serde_json::Value::Null);
                 return;
-            };
+            }
             let token = ui_server::random_hex(16);
             if let Ok(mut pending) = PENDING_REPLIES.lock() {
                 prune_pending_replies(&mut pending);
@@ -2672,15 +2874,56 @@ pub fn handle_rpc(
                     at: Instant::now(),
                     callback,
                 });
+            } else {
+                return;
             }
             let message = params.get("message").cloned().unwrap_or(serde_json::Value::Null);
-            let js = format!(
-                "window.__bamExtDispatchMessage && window.__bamExtDispatchMessage({ext}, {message}, {token});",
-                ext = serde_json::to_string(&ext_id).unwrap_or_default(),
-                message = json_for_js(&message),
-                token = serde_json::to_string(&token).unwrap_or_default()
-            );
-            eval_in_browser(&bg, &js);
+            // Lazy start: spawn the hidden background only when it's needed.
+            let window_hint = host::window_of_browser(browser_id);
+            ensure_background(&ext_id, window_hint);
+            let ready = BACKGROUNDS.lock().ok().and_then(|list| {
+                list.iter()
+                    .find(|b| b.ext_id == ext_id && b.ready)
+                    .map(|b| b.browser.clone())
+            });
+            if let Some(bg) = ready {
+                dispatch_background_message(
+                    &bg,
+                    QueuedBgMessage {
+                        ext_id: ext_id.clone(),
+                        message,
+                        token,
+                    },
+                );
+            } else if background_is_starting(&ext_id) {
+                // Still loading (or starting): queue until `on_background_ready`.
+                let queued = BG_QUEUE.lock().map(|mut queue| {
+                    queue.push(QueuedBgMessage {
+                        ext_id: ext_id.clone(),
+                        message,
+                        token: token.clone(),
+                    });
+                });
+                if queued.is_err() {
+                    let cb = PENDING_REPLIES.lock().ok().and_then(|mut list| {
+                        list.iter()
+                            .position(|p| p.token == token && p.ext_id == ext_id)
+                            .map(|pos| list.remove(pos).callback)
+                    });
+                    if let Some(cb) = cb {
+                        respond(&cb, &serde_json::Value::Null);
+                    }
+                }
+            } else {
+                let cb = PENDING_REPLIES.lock().ok().and_then(|mut list| {
+                    list.iter()
+                        .position(|p| p.token == token && p.ext_id == ext_id)
+                        .map(|pos| list.remove(pos).callback)
+                });
+                if let Some(cb) = cb {
+                    respond(&cb, &serde_json::Value::Null);
+                }
+            }
         }
         "runtime.reply" | "runtime.replyContent" => {
             let expected_source = if method == "runtime.reply" {
@@ -3057,11 +3300,9 @@ pub fn confirm_install(window: WindowId, ext_id: &str) -> Result<(), String> {
         let _ = std::fs::remove_dir_all(&prepared.temp_dir);
     }
     install_registered(dest, &prepared.id, &prepared.source)?;
-    // Restart background browsers so the new extension's background starts.
+    // Backgrounds are lazy: drop any old instance; the new extension's
+    // background starts on its first popup open / message.
     stop_backgrounds_for(&prepared.id);
-    for window in tabs::window_ids() {
-        start_backgrounds(window);
-    }
     emit_extensions();
     let _ = window;
     Ok(())
@@ -3193,9 +3434,6 @@ pub fn load_unpacked_folder(window: WindowId, folder: &Path) {
         Ok(()) => {
             host::host_log(&format!("unpacked extension installed: {} ({id})", manifest.name));
             stop_backgrounds_for(&id);
-            for window_id in tabs::window_ids() {
-                start_backgrounds(window_id);
-            }
             emit_extensions();
         }
         Err(err) => {
@@ -3309,32 +3547,10 @@ pub fn set_enabled(window: WindowId, ext_id: &str, enabled: bool) {
         close_popup();
     }
     if enabled {
-        let windows = tabs::window_ids();
-        if windows.contains(&window) {
-            start_backgrounds(window);
-        } else if let Some(first) = windows.first().copied() {
-            start_backgrounds(first);
-        }
+        // Lazy: do not start the background until the first popup/message.
+        let _ = window;
     } else {
-        let removed: Vec<BgEntry> = BACKGROUNDS
-            .lock()
-            .map(|mut list| {
-                let mut keep = Vec::new();
-                let mut take = Vec::new();
-                for entry in list.drain(..) {
-                    if entry.ext_id == ext_id {
-                        take.push(entry);
-                    } else {
-                        keep.push(entry);
-                    }
-                }
-                *list = keep;
-                take
-            })
-            .unwrap_or_default();
-        for entry in removed {
-            host::destroy_browser(&entry.browser);
-        }
+        stop_backgrounds_for(ext_id);
     }
     emit_extensions();
 }
@@ -3383,6 +3599,7 @@ pub fn remove(ext_id: &str) {
             let _ = std::fs::remove_dir_all(dir);
         }
         let _ = std::fs::remove_file(storage_path(ext_id));
+        forget_cached_storage(ext_id);
         forget_secret(ext_id);
         emit_extensions();
     }
@@ -3408,29 +3625,9 @@ pub fn reload_extension(window: WindowId, ext_id: &str) {
     if let Some(Err(err)) = result {
         host::host_log(&format!("extension reload failed: {err}"));
     }
-    // Restart its background browser.
-    let removed: Vec<BgEntry> = BACKGROUNDS
-        .lock()
-        .map(|mut list| {
-            let mut keep = Vec::new();
-            let mut take = Vec::new();
-            for entry in list.drain(..) {
-                if entry.ext_id == ext_id {
-                    take.push(entry);
-                } else {
-                    keep.push(entry);
-                }
-            }
-            *list = keep;
-            take
-        })
-        .unwrap_or_default();
-    for entry in removed {
-        host::destroy_browser(&entry.browser);
-    }
-    if tabs::window_ids().contains(&window) {
-        start_backgrounds(window);
-    }
+    // Drop the old background; it restarts lazily on the next message/popup.
+    let _ = window;
+    stop_backgrounds_for(ext_id);
     emit_extensions();
 }
 

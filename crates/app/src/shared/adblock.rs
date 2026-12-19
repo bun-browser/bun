@@ -67,7 +67,7 @@ pub fn reload_with(disabled: Vec<String>, custom_filters: String, extra_lists: V
 }
 
 fn debug_logging() -> bool {
-    std::env::var_os("BAM_ADBLOCK_LOG").is_some()
+    super::dev_hooks_enabled() && std::env::var_os("BAM_ADBLOCK_LOG").is_some()
 }
 
 /// Which filter lists are enabled and which extra filter rules to apply.
@@ -427,9 +427,9 @@ pub fn element_picker_script(token: &str, hostname: &str) -> String {
   var TOKEN = {token_js};
   var HOST = {host_js};
   var box = document.createElement('div');
-  box.style.cssText = 'position:fixed;z-index:2147483646;pointer-events:none;border:2px solid #4c9aff;background:rgba(76,154,255,0.18);border-radius:4px;display:none;';
+  box.style.cssText = 'position:fixed;z-index:2147483646;pointer-events:none;border:2px solid #4c9aff;background:rgba(76,154,255,0.18);border-radius:8px;display:none;';
   var tip = document.createElement('div');
-  tip.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;background:#111827;color:#fff;font:12px/1.4 system-ui,sans-serif;padding:4px 8px;border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.4);max-width:70vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:none;';
+  tip.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;background:#111827;color:#fff;font:12px/1.4 system-ui,sans-serif;padding:4px 8px;border-radius:10px;box-shadow:0 4px 14px rgba(0,0,0,.4);max-width:70vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:none;';
   (document.documentElement || document.body).appendChild(box);
   (document.documentElement || document.body).appendChild(tip);
   var current = null;

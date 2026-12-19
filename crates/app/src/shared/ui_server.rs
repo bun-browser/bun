@@ -15,12 +15,54 @@
 //! * only `GET`/`HEAD` are answered and paths are validated in
 //!   [`bam_core::assets::resolve_request_path`] (no traversal escapes).
 
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
+
+/// Fixed number of worker threads per loopback server and a bounded pending
+/// connection queue: a burst of local requests can never spawn unbounded
+/// threads. Excess connections are dropped immediately.
+const SERVER_WORKERS: usize = 4;
+const MAX_PENDING_CONNECTIONS: usize = 64;
+
+struct ConnQueue {
+    queue: Mutex<VecDeque<TcpStream>>,
+    ready: Condvar,
+}
+
+impl ConnQueue {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            queue: Mutex::new(VecDeque::new()),
+            ready: Condvar::new(),
+        })
+    }
+
+    fn push(&self, stream: TcpStream) {
+        let Ok(mut queue) = self.queue.lock() else {
+            return;
+        };
+        if queue.len() >= MAX_PENDING_CONNECTIONS {
+            return;
+        }
+        queue.push_back(stream);
+        self.ready.notify_one();
+    }
+
+    fn pop(&self) -> Option<TcpStream> {
+        let mut queue = self.queue.lock().ok()?;
+        loop {
+            if let Some(stream) = queue.pop_front() {
+                return Some(stream);
+            }
+            queue = self.ready.wait(queue).ok()?;
+        }
+    }
+}
 
 /// Handle of the running UI server. Kept alive for the whole process life.
 pub struct UiServer {
@@ -51,23 +93,28 @@ pub fn start(ui_dir: PathBuf) -> Result<UiServer, String> {
     let dir = Arc::new(ui_dir);
     let prefix = Arc::new(prefix);
     let host_header = Arc::new(format!("127.0.0.1:{port}"));
+    let queue = ConnQueue::new();
+    for worker in 0..SERVER_WORKERS {
+        let queue = Arc::clone(&queue);
+        let dir = Arc::clone(&dir);
+        let prefix = Arc::clone(&prefix);
+        let host_header = Arc::clone(&host_header);
+        thread::Builder::new()
+            .name(format!("bam-ui-worker-{worker}"))
+            .spawn(move || {
+                while let Some(stream) = queue.pop() {
+                    let _ = handle_connection(stream, &dir, &prefix, &host_header);
+                }
+            })
+            .map_err(|err| format!("failed to spawn UI worker: {err}"))?;
+    }
     thread::Builder::new()
         .name("bam-ui-server".to_string())
         .spawn(move || {
             for stream in listener.incoming() {
-                let Ok(stream) = stream else {
-                    continue;
-                };
-                let dir = Arc::clone(&dir);
-                let prefix = Arc::clone(&prefix);
-                let host_header = Arc::clone(&host_header);
-                // One short-lived thread per request: the UI loads only a
-                // handful of assets, and this keeps the accept loop simple.
-                let _ = thread::Builder::new()
-                    .name("bam-ui-conn".to_string())
-                    .spawn(move || {
-                        let _ = handle_connection(stream, &dir, &prefix, &host_header);
-                    });
+                if let Ok(stream) = stream {
+                    queue.push(stream);
+                }
             }
         })
         .map_err(|err| format!("failed to spawn UI server thread: {err}"))?;
@@ -100,20 +147,27 @@ pub fn start_extensions() -> Result<ExtServer, String> {
 
     let prefix = Arc::new(prefix);
     let host_header = Arc::new(format!("{bind_ip}:{port}"));
+    let queue = ConnQueue::new();
+    for worker in 0..SERVER_WORKERS {
+        let queue = Arc::clone(&queue);
+        let prefix = Arc::clone(&prefix);
+        let host_header = Arc::clone(&host_header);
+        thread::Builder::new()
+            .name(format!("bam-ext-worker-{worker}"))
+            .spawn(move || {
+                while let Some(stream) = queue.pop() {
+                    let _ = handle_extension_connection(stream, &prefix, &host_header);
+                }
+            })
+            .map_err(|err| format!("failed to spawn extension worker: {err}"))?;
+    }
     thread::Builder::new()
         .name("bam-ext-server".to_string())
         .spawn(move || {
             for stream in listener.incoming() {
-                let Ok(stream) = stream else {
-                    continue;
-                };
-                let prefix = Arc::clone(&prefix);
-                let host_header = Arc::clone(&host_header);
-                let _ = thread::Builder::new()
-                    .name("bam-ext-conn".to_string())
-                    .spawn(move || {
-                        let _ = handle_extension_connection(stream, &prefix, &host_header);
-                    });
+                if let Ok(stream) = stream {
+                    queue.push(stream);
+                }
             }
         })
         .map_err(|err| format!("failed to spawn extension server thread: {err}"))?;
@@ -223,7 +277,7 @@ fn handle_extension_connection(
 }
 
 /// Defense-in-depth for the trusted UI document on the loopback origin.
-const UI_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+const UI_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 fn respond_ui(
     stream: &mut TcpStream,
@@ -262,7 +316,7 @@ fn respond_inner(
         mime.to_string()
     };
     let csp_header = csp
-        .map(|value| format!("Content-Security-Policy: {value}\r\n"))
+        .map(|value| format!("Content-Security-Policy: {value}\r\nX-Frame-Options: DENY\r\n"))
         .unwrap_or_default();
     let header = format!(
         "HTTP/1.1 {status} {reason}\r\n\
@@ -270,6 +324,7 @@ fn respond_inner(
          Content-Length: {}\r\n\
          Cache-Control: no-cache\r\n\
          X-Content-Type-Options: nosniff\r\n\
+         Referrer-Policy: no-referrer\r\n\
          {csp_header}\
          Connection: close\r\n\r\n",
         body.len()

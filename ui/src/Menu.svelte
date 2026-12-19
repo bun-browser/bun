@@ -72,15 +72,34 @@
       void send({ type: 'resizeMenu', height: Math.ceil(menuEl.getBoundingClientRect().height) })
     }
 
+    // Report synchronously too: rAF/ResizeObserver are paused when Chromium
+    // considers the popup window occluded/hidden.
+    let focused = false
+    const focusFirst = () => {
+      if (focused) return
+      focused = true
+      items()[0]?.focus({ preventScroll: true })
+    }
+    report()
+    queueMicrotask(() => {
+      report()
+      focusFirst()
+    })
+    const reportTimer = setTimeout(() => {
+      report()
+      focusFirst()
+    }, 120)
+    void document.fonts?.ready.then(report).catch(() => {})
     requestAnimationFrame(() => {
       report()
-      items()[0]?.focus({ preventScroll: true })
+      focusFirst()
     })
 
     const observer = new ResizeObserver(report)
     if (menuEl) observer.observe(menuEl)
 
     return () => {
+      clearTimeout(reportTimer)
       window.removeEventListener('keydown', onKeydown)
       observer.disconnect()
     }
@@ -142,7 +161,7 @@
     padding: 6px;
     background: var(--sidebar);
     border: 1px solid var(--border);
-    border-radius: 14px;
+    border-radius: 18px;
   }
 
   .menu-head {
@@ -184,7 +203,7 @@
     width: 100%;
     height: 34px;
     padding: 0 10px;
-    border-radius: 8px;
+    border-radius: 11px;
     color: var(--text);
     font-size: 13px;
     text-align: left;

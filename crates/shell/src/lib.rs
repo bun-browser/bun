@@ -56,7 +56,7 @@ pub const MIN_CONTENT_WIDTH: i32 = 320;
 pub const CONTENT_GAP: i32 = 8;
 
 /// Corner radius in logical pixels of the page content card in sidebar layouts.
-pub const CONTENT_RADIUS: i32 = 12;
+pub const CONTENT_RADIUS: i32 = 16;
 
 /// Rectangles for every CEF browser hosted by the main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

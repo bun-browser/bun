@@ -13,6 +13,12 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     target: 'chrome130',
+    // Production bundle for end users: no source maps, comments or readable
+    // source references — only minified hashed assets are shipped in ui/dist.
+    sourcemap: false,
+    minify: true,
+    cssMinify: true,
+    reportCompressedSize: false,
     rollupOptions: {
       input: {
         main: 'index.html',

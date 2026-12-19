@@ -8,6 +8,7 @@
 mod imp {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
+    use std::sync::OnceLock;
 
     use windows_sys::Win32::Networking::WinHttp::{
         WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
@@ -93,6 +94,49 @@ mod imp {
         }
     }
 
+    /// Process-wide WinHTTP session, created once and reused by every request
+    /// (favicons, filter lists, extension downloads, store CRX). The handle is
+    /// intentionally kept for the process lifetime; Windows reclaims it on exit.
+    static SESSION: OnceLock<usize> = OnceLock::new();
+
+    fn shared_session() -> Result<*mut core::ffi::c_void, String> {
+        let raw = *SESSION.get_or_init(|| unsafe {
+            let agent = wide("Bam/0.1");
+            let session = WinHttpOpen(
+                agent.as_ptr(),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            );
+            if session.is_null() {
+                return 0;
+            }
+            let timeout: u32 = 15_000;
+            WinHttpSetOption(
+                session,
+                WINHTTP_OPTION_CONNECT_TIMEOUT,
+                &timeout as *const u32 as *const core::ffi::c_void,
+                4,
+            );
+            WinHttpSetOption(
+                session,
+                WINHTTP_OPTION_RECEIVE_TIMEOUT,
+                &timeout as *const u32 as *const core::ffi::c_void,
+                4,
+            );
+            session as usize
+        });
+        if raw == 0 {
+            Err(format!(
+                "WinHttpOpen failed: {}",
+                std::io::Error::last_os_error()
+            ))
+        } else {
+            Ok(raw as *mut core::ffi::c_void)
+        }
+    }
+
     /// One HTTP exchange: returns `(status, location_header, body)`.
     fn request_once(
         secure: bool,
@@ -102,34 +146,10 @@ mod imp {
         max_bytes: usize,
     ) -> Result<(u32, Option<String>, Vec<u8>), String> {
         unsafe {
-            let agent = wide("Bam/0.1");
-            let session = Handle::new(
-                WinHttpOpen(
-                    agent.as_ptr(),
-                    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                    std::ptr::null(),
-                    std::ptr::null(),
-                    0,
-                ),
-                "WinHttpOpen",
-            )?;
-            let timeout: u32 = 15_000;
-            WinHttpSetOption(
-                session.0,
-                WINHTTP_OPTION_CONNECT_TIMEOUT,
-                &timeout as *const u32 as *const core::ffi::c_void,
-                4,
-            );
-            WinHttpSetOption(
-                session.0,
-                WINHTTP_OPTION_RECEIVE_TIMEOUT,
-                &timeout as *const u32 as *const core::ffi::c_void,
-                4,
-            );
-
+            let session = shared_session()?;
             let host_w = wide(host);
             let connect = Handle::new(
-                WinHttpConnect(session.0, host_w.as_ptr(), port, 0),
+                WinHttpConnect(session, host_w.as_ptr(), port, 0),
                 "WinHttpConnect",
             )?;
             let verb = wide("GET");

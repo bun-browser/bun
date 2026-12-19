@@ -81,6 +81,8 @@
       count = nextCount
       active = nextActive
     }
+    // Focus even if Chromium pauses rAF for an occluded popup window.
+    queueMicrotask(() => inputEl?.focus())
     requestAnimationFrame(() => {
       inputEl?.focus()
     })
@@ -147,7 +149,7 @@
     padding: 0 7px 0 12px;
     background: var(--sidebar);
     border: 1px solid var(--border-strong);
-    border-radius: 14px;
+    border-radius: 18px;
   }
 
   .find-icon {
@@ -197,7 +199,7 @@
     flex: none;
     width: 28px;
     height: 28px;
-    border-radius: 8px;
+    border-radius: 11px;
     color: var(--muted);
     transition: background 110ms ease, color 110ms ease;
   }
