@@ -21,7 +21,8 @@ export type TabInfo = {
   shieldEnabled: boolean
 }
 
-export type Side = 'left' | 'right'
+/** Where the tabs live: classic strip on top (default), or a vertical sidebar. */
+export type Side = 'top' | 'left' | 'right'
 
 /** Layout preferences (camelCase mirrors `bam_core::settings::UiState`). */
 export type UiState = {
@@ -30,14 +31,18 @@ export type UiState = {
   toolbarHeight: number
   tabHeight: number
   sidebarShieldWidget: boolean
+  showNewTabButton: boolean
+  alwaysShowTabClose: boolean
 }
 
 export const DEFAULT_UI: UiState = {
-  sidebarSide: 'left',
+  sidebarSide: 'top',
   sidebarWidth: 256,
   toolbarHeight: 44,
   tabHeight: 36,
   sidebarShieldWidget: false,
+  showNewTabButton: true,
+  alwaysShowTabClose: false,
 }
 
 export const UI_LIMITS = {
@@ -51,6 +56,12 @@ export type ShellEvent =
   | { type: 'uiChanged'; ui: UiState; adblockEnabled: boolean }
 
 export type WindowAction = 'minimize' | 'maximizeToggle' | 'close' | 'dragStart'
+
+/** Anchor rectangle of the "⋮" button (CSS px relative to the UI page). */
+export type MenuAnchor = { x: number; y: number; width: number; height: number }
+
+/** Items of the "⋮" menu popup. */
+export type MenuAction = 'newTab' | 'settings' | 'widgets' | 'about' | 'exit'
 
 export type UiCommand =
   | { type: 'sync' }
@@ -67,6 +78,10 @@ export type UiCommand =
   | { type: 'updateUi'; ui: UiState }
   | { type: 'setOverlay'; visible: boolean }
   | { type: 'windowControl'; action: WindowAction }
+  | { type: 'toggleMenu'; anchor: MenuAnchor }
+  | { type: 'closeMenu' }
+  | { type: 'menuAction'; action: MenuAction }
+  | { type: 'resizeMenu'; height: number }
 
 type CefQueryOptions = {
   request: string
@@ -79,6 +94,10 @@ declare global {
     cefQuery?: (options: CefQueryOptions) => void
     __bamEmit?: (event: ShellEvent) => void
     __bamFocusOmnibox?: () => void
+    /** Opens the Settings dialog on a section (called by the shell). */
+    __bamOpenSettings?: (tab: string) => void
+    /** The "⋮" menu popup was closed (called by the shell). */
+    __bamMenuClosed?: () => void
   }
 }
 

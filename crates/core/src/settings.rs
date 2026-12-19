@@ -6,11 +6,14 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-/// Which window edge the sidebar is attached to.
+/// Where the tabs live: a classic horizontal strip on top, or a vertical
+/// sidebar attached to the left/right window edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum SidebarSide {
+    /// Classic browsers: horizontal tab strip across the top (default).
     #[default]
+    Top,
     Left,
     Right,
 }
@@ -22,29 +25,41 @@ pub const TOOLBAR_HEIGHT_RANGE: (u16, u16) = (36, 64);
 /// Allowed range for [`UiState::tab_height`] in CSS pixels.
 pub const TAB_HEIGHT_RANGE: (u16, u16) = (28, 48);
 
-/// Visual layout preferences, editable live from the in-browser "Customize"
-/// panel. Values are in CSS pixels and scaled by the window DPI on the Rust
-/// side when computing content-browser rectangles.
+/// Visual layout preferences, editable live from the Settings panel (opened
+/// with the "⋮" button). Values are in CSS pixels and scaled by the window DPI
+/// on the Rust side when computing content-browser rectangles.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiState {
+    /// `Top` = classic horizontal tab strip above the toolbar (default);
+    /// `Left` / `Right` = vertical sidebar on that edge.
     pub sidebar_side: SidebarSide,
+    /// Width of the vertical sidebar (ignored in `Top` mode).
     pub sidebar_width: u16,
     pub toolbar_height: u16,
+    /// Row height of a tab in a vertical sidebar, or height of the tab strip
+    /// in `Top` mode.
     pub tab_height: u16,
-    /// Pin the compact Shield widget to the bottom of the sidebar. Off by
-    /// default: the shield lives in the Widgets panel and as a small badge.
+    /// Pin the compact Shield widget to the bottom of the sidebar (side modes).
+    /// Off by default: the shield lives in Settings → Widgets and as a badge.
     pub sidebar_shield_widget: bool,
+    /// Show the "+" new-tab button next to the tab list.
+    pub show_new_tab_button: bool,
+    /// Keep tab close buttons visible all the time (otherwise they show on
+    /// hover and on the active tab).
+    pub always_show_tab_close: bool,
 }
 
 impl Default for UiState {
     fn default() -> Self {
         Self {
-            sidebar_side: SidebarSide::Left,
+            sidebar_side: SidebarSide::Top,
             sidebar_width: 256,
             toolbar_height: 44,
             tab_height: 36,
             sidebar_shield_widget: false,
+            show_new_tab_button: true,
+            always_show_tab_close: false,
         }
     }
 }
@@ -228,6 +243,9 @@ mod tests {
         let raw = r#"{"sidebarSide":"right","sidebarWidth":9999,"toolbarHeight":5,"tabHeight":100,"sidebarShieldWidget":true}"#;
         let ui: UiState = serde_json::from_str(raw).unwrap();
         assert_eq!(ui.sidebar_side, SidebarSide::Right);
+        // Missing appearance switches fall back to their defaults.
+        assert!(ui.show_new_tab_button);
+        assert!(!ui.always_show_tab_close);
         let clamped = ui.clone().sanitized();
         assert_eq!(clamped.sidebar_width, SIDEBAR_WIDTH_RANGE.1);
         assert_eq!(clamped.toolbar_height, TOOLBAR_HEIGHT_RANGE.0);
@@ -246,7 +264,17 @@ mod tests {
         let s = Settings::load(&path);
         assert_eq!(s.ui.sidebar_width, SIDEBAR_WIDTH_RANGE.0);
         assert_eq!(s.ui.toolbar_height, TOOLBAR_HEIGHT_RANGE.1);
-        assert_eq!(s.ui.sidebar_side, SidebarSide::Left);
+        // Missing sidebar position falls back to the classic top tab strip.
+        assert_eq!(s.ui.sidebar_side, SidebarSide::Top);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn sidebar_side_serialises_as_camel_case_and_defaults_to_top() {
+        assert_eq!(SidebarSide::default(), SidebarSide::Top);
+        assert_eq!(serde_json::to_string(&SidebarSide::Top).unwrap(), "\"top\"");
+        assert_eq!(serde_json::to_string(&SidebarSide::Left).unwrap(), "\"left\"");
+        assert_eq!(serde_json::to_string(&SidebarSide::Right).unwrap(), "\"right\"");
+        assert_eq!(serde_json::from_str::<SidebarSide>("\"top\"").unwrap(), SidebarSide::Top);
     }
 }

@@ -119,7 +119,7 @@ impl BrowserSideHandler for ShellHandler {
         let Some(browser) = browser else {
             return false;
         };
-        if Some(browser.identifier()) != super::host::ui_browser_id() {
+        if !super::host::is_trusted_ui(browser.identifier()) {
             return false;
         }
 
@@ -172,8 +172,9 @@ impl BrowserSideHandler for CosmeticHandler {
         let Some(browser) = browser else {
             return false;
         };
-        // The UI browser is driven by `ShellHandler` only.
-        if Some(browser.identifier()) == super::host::ui_browser_id() {
+        // The UI browser (and the menu popup) are driven by `ShellHandler`
+        // only — never by cosmetic queries.
+        if super::host::is_trusted_ui(browser.identifier()) {
             return false;
         }
         let Ok(value) = serde_json::from_str::<serde_json::Value>(request) else {

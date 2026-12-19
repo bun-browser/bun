@@ -17,6 +17,28 @@ pub use bam_core::settings::{SidebarSide, UiState};
 /// Stable identifier of a tab, assigned by the shell.
 pub type TabId = u32;
 
+/// Anchor rectangle of the "⋮" button in CSS pixels relative to the UI page;
+/// the shell positions the menu popup window next to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MenuAnchor {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// Actions selectable in the "⋮" menu popup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MenuAction {
+    NewTab,
+    Settings,
+    Widgets,
+    About,
+    Exit,
+}
+
 /// Operations the UI can ask the shell to perform.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -59,6 +81,15 @@ pub enum UiCommand {
     SetOverlay { visible: bool },
     /// Frameless-window controls.
     WindowControl { action: WindowAction },
+    /// Open the "⋮" menu popup next to `anchor`, or close it if it is open.
+    ToggleMenu { anchor: MenuAnchor },
+    /// Close the menu popup (sent by the menu page itself, e.g. on Esc).
+    CloseMenu,
+    /// An item chosen in the menu popup (sent by the menu page).
+    MenuAction { action: MenuAction },
+    /// The menu page reports its content height (CSS px) so the shell can
+    /// shrink/grow the popup window to fit.
+    ResizeMenu { height: i32 },
 }
 
 /// Window-level actions triggered from the custom title bar.
@@ -145,9 +176,12 @@ mod tests {
         let update = UiCommand::UpdateUi { ui: UiState::default() };
         let json = serde_json::to_string(&update).unwrap();
         assert!(json.contains("\"type\":\"updateUi\""), "{json}");
-        assert!(json.contains("\"sidebarSide\":\"left\""), "{json}");
+        // Default layout: classic tab strip on top.
+        assert!(json.contains("\"sidebarSide\":\"top\""), "{json}");
         assert!(json.contains("\"sidebarWidth\":256"), "{json}");
         assert!(json.contains("\"sidebarShieldWidget\":false"), "{json}");
+        assert!(json.contains("\"showNewTabButton\":true"), "{json}");
+        assert!(json.contains("\"alwaysShowTabClose\":false"), "{json}");
         assert_eq!(serde_json::from_str::<UiCommand>(&json).unwrap(), update);
 
         let ev = ShellEvent::UiChanged {
@@ -158,6 +192,33 @@ mod tests {
         assert!(json.starts_with(r#"{"type":"uiChanged""#), "{json}");
         assert!(json.contains("\"adblockEnabled\":true"), "{json}");
         assert_eq!(serde_json::from_str::<ShellEvent>(&json).unwrap(), ev);
+    }
+
+    #[test]
+    fn menu_commands_use_camel_case() {
+        assert_eq!(
+            serde_json::to_string(&UiCommand::ToggleMenu {
+                anchor: MenuAnchor { x: 10, y: 20, width: 30, height: 40 },
+            })
+            .unwrap(),
+            r#"{"type":"toggleMenu","anchor":{"x":10,"y":20,"width":30,"height":40}}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&UiCommand::MenuAction { action: MenuAction::NewTab }).unwrap(),
+            r#"{"type":"menuAction","action":"newTab"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&UiCommand::MenuAction { action: MenuAction::Exit }).unwrap(),
+            r#"{"type":"menuAction","action":"exit"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&UiCommand::CloseMenu).unwrap(),
+            r#"{"type":"closeMenu"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&UiCommand::ResizeMenu { height: 200 }).unwrap(),
+            r#"{"type":"resizeMenu","height":200}"#
+        );
     }
 
     #[test]
@@ -201,6 +262,8 @@ mod tests {
                     toolbar_height: 48,
                     tab_height: 34,
                     sidebar_shield_widget: true,
+                    show_new_tab_button: false,
+                    always_show_tab_close: true,
                 },
             },
             UiCommand::WindowControl {
@@ -212,6 +275,31 @@ mod tests {
             UiCommand::WindowControl {
                 action: WindowAction::Close,
             },
+            UiCommand::ToggleMenu {
+                anchor: MenuAnchor {
+                    x: 1204,
+                    y: 4,
+                    width: 30,
+                    height: 30,
+                },
+            },
+            UiCommand::CloseMenu,
+            UiCommand::MenuAction {
+                action: MenuAction::NewTab,
+            },
+            UiCommand::MenuAction {
+                action: MenuAction::Settings,
+            },
+            UiCommand::MenuAction {
+                action: MenuAction::Widgets,
+            },
+            UiCommand::MenuAction {
+                action: MenuAction::About,
+            },
+            UiCommand::MenuAction {
+                action: MenuAction::Exit,
+            },
+            UiCommand::ResizeMenu { height: 248 },
         ];
         for cmd in samples {
             let json = serde_json::to_string(&cmd).unwrap();

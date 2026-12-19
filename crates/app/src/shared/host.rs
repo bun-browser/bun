@@ -56,7 +56,25 @@ pub enum Role {
     Ui,
     /// Page content of a tab.
     Content(TabId),
+    /// The "⋮" menu popup (own small top-level window above the main one).
+    Menu,
 }
+
+/// State of the open "⋮" menu popup. `browser` is `None` until CEF reports
+/// `on_after_created` for the popup browser.
+struct MenuState {
+    hwnd: isize,
+    browser: Option<Browser>,
+    browser_hwnd: isize,
+    x: i32,
+    y: i32,
+    width: i32,
+}
+
+static MENU: Mutex<Option<MenuState>> = Mutex::new(None);
+
+const MENU_WIDTH_CSS: i32 = 300;
+const MENU_HEIGHT_CSS: i32 = 320;
 
 struct Entry {
     role: Role,
@@ -721,6 +739,11 @@ wrap_keyboard_handler! {
                         tabs::reload_active();
                         return 1;
                     }
+                    0xBC => {
+                        // Ctrl+, : open Settings
+                        let _ = tabs::open_settings("general");
+                        return 1;
+                    }
                     0x09 => {
                         // Ctrl+Tab / Ctrl+Shift+Tab
                         tabs::cycle_tab(if shift { -1 } else { 1 });
@@ -862,6 +885,22 @@ fn on_browser_created(role: Role, browser: Browser) {
             let mut task = StartUrlTask::new();
             post_task(ThreadId::UI, Some(&mut task));
         }
+        Role::Menu => {
+            let mut guard = MENU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(state) = guard.as_mut() {
+                state.browser_hwnd = browser
+                    .host()
+                    .map(|host| raw_window(host.window_handle()))
+                    .unwrap_or(0);
+                state.browser = Some(browser.clone());
+                if let Some(host) = browser.host() {
+                    host.set_focus(1);
+                }
+            } else if let Some(host) = browser.host() {
+                // The menu was closed before its browser finished starting.
+                window::destroy_child(raw_window(host.window_handle()));
+            }
+        }
         Role::Content(tab_id) => tabs::attach_browser(tab_id, browser),
     }
 }
@@ -891,9 +930,164 @@ fn on_browser_closed(browser: &mut Browser) {
     if let Some(Role::Content(tab_id)) = role {
         tabs::detach_browser(tab_id, browser);
     }
+    if let Some(Role::Menu) = role {
+        if let Ok(mut guard) = MENU.lock() {
+            if let Some(state) = guard.as_mut() {
+                state.browser = None;
+                state.browser_hwnd = 0;
+            }
+        }
+    }
     if remaining == 0 {
         quit_message_loop();
     }
+}
+
+// ── "⋮" menu popup ──────────────────────────────────────────────────────
+
+/// Toggles the "⋮" menu popup next to `anchor` (CSS px relative to the UI
+/// page). Anchored to the button's bottom-right corner and clamped to the
+/// monitor's work area.
+pub fn toggle_menu(anchor: bam_ipc::MenuAnchor) {
+    if MENU.lock().map(|guard| guard.is_some()).unwrap_or(false) {
+        close_menu();
+        return;
+    }
+    if let Err(err) = open_menu(anchor) {
+        host_log(&format!("menu open failed: {err}"));
+    }
+}
+
+fn open_menu(anchor: bam_ipc::MenuAnchor) -> Result<(), String> {
+    let main = main_hwnd();
+    if main == 0 {
+        return Err("no main window".into());
+    }
+    let Some(server) = UI_SERVER.get() else {
+        return Err("ui server not running".into());
+    };
+    let scale = window::dpi_scale();
+    let px = |v: i32| (v as f32 * scale).round() as i32;
+    let width = px(MENU_WIDTH_CSS).max(120);
+    let height = px(MENU_HEIGHT_CSS).max(60);
+    let (mx, my, _mw, _mh) = window::window_rect(main);
+    let (wx, wy, ww, wh) = window::work_area(main);
+    let gap = px(4);
+    let mut x = mx + px(anchor.x) + px(anchor.width) - width;
+    let mut y = my + px(anchor.y) + px(anchor.height) + gap;
+    x = x.clamp(wx + gap, (wx + ww - width - gap).max(wx + gap));
+    if y + height > wy + wh - gap {
+        y = (wy + wh - height - gap).max(wy + gap);
+    }
+    let hwnd = window::create_popup_window(x, y, width, height, main, scale)?;
+    {
+        let mut guard = MENU.lock().map_err(|_| "menu state poisoned")?;
+        *guard = Some(MenuState {
+            hwnd,
+            browser: None,
+            browser_hwnd: 0,
+            x,
+            y,
+            width,
+        });
+    }
+    let menu_url = server.base_url.replace("index.html", "menu.html");
+    host_log(&format!("menu opened at {x},{y} ({width}x{height})"));
+    let bounds = Rect {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    };
+    let window_info = WindowInfo {
+        runtime_style: RuntimeStyle::ALLOY,
+        ..Default::default()
+    }
+    .set_as_child(cef_window(hwnd), &bounds);
+    let browser_settings = BrowserSettings::default();
+    let url = CefString::from(menu_url.as_str());
+    let mut client = BamClient::new(Role::Menu);
+    browser_host_create_browser(
+        Some(&window_info),
+        Some(&mut client),
+        Some(&url),
+        Some(&browser_settings),
+        None,
+        None,
+    );
+    window::show_popup_window(hwnd);
+    Ok(())
+}
+
+/// Closes the "⋮" menu popup, if open, and tells the UI to drop its active
+/// state. Safe to call at any time (no-op when the menu is closed).
+pub fn close_menu() {
+    let state = match MENU.lock() {
+        Ok(mut guard) => guard.take(),
+        Err(_) => None,
+    };
+    let Some(state) = state else {
+        return;
+    };
+    host_log("menu closed");
+    if state.browser_hwnd != 0 {
+        window::destroy_child(state.browser_hwnd);
+    }
+    if state.hwnd != 0 {
+        window::destroy_popup_window(state.hwnd);
+    }
+    ui_eval("window.__bamMenuClosed && window.__bamMenuClosed();");
+}
+
+/// Resizes the menu popup to the height (CSS px) reported by the menu page.
+pub fn resize_menu(height_css: i32) {
+    let scale = window::dpi_scale();
+    let px = |v: i32| (v as f32 * scale).round() as i32;
+    let height = px(height_css.clamp(60, 720)).max(40);
+    let (hwnd, x, y, width, browser_hwnd) = {
+        let Ok(mut guard) = MENU.lock() else {
+            return;
+        };
+        let Some(state) = guard.as_mut() else {
+            return;
+        };
+        let main = main_hwnd();
+        if main != 0 {
+            let (_mx, _my, _mw, _mh) = window::window_rect(main);
+            let (_wx, wy, _ww, wh) = window::work_area(main);
+            let gap = px(4);
+            if state.y + height > wy + wh - gap {
+                state.y = (wy + wh - height - gap).max(wy + gap);
+            }
+        }
+        (state.hwnd, state.x, state.y, state.width, state.browser_hwnd)
+    };
+    window::resize_popup_window(hwnd, x, y, width, height, scale);
+    if browser_hwnd != 0 {
+        window::move_child(
+            browser_hwnd,
+            &bam_shell::Rect {
+                x: 0,
+                y: 0,
+                w: width,
+                h: height,
+            },
+        );
+    }
+}
+
+fn menu_browser_id() -> Option<i32> {
+    MENU.lock().ok().and_then(|guard| {
+        guard
+            .as_ref()
+            .and_then(|state| state.browser.as_ref().map(|browser| browser.identifier()))
+    })
+}
+
+/// Whether `id` belongs to one of the browser's own UI surfaces (the main UI
+/// or the "⋮" menu popup) — the only browsers allowed to drive the shell.
+pub fn is_trusted_ui(id: i32) -> bool {
+    Some(id) == ui_browser_id() || Some(id) == menu_browser_id()
 }
 
 // ── Helpers for tabs / bridge / window ──────────────────────────────────
@@ -1034,14 +1228,21 @@ pub fn set_browser_visible(browser: &Browser, visible: bool) {
 /// Layout for the given client size using the user's customisable chrome
 /// metrics (sidebar side/width, toolbar height) scaled by the window DPI.
 fn current_layout(width: i32, height: i32) -> bam_shell::Layout {
+    use bam_core::settings::SidebarSide;
     let ui = tabs::ui_state();
+    let placement = match ui.sidebar_side {
+        SidebarSide::Top => bam_shell::SidebarPlacement::Top,
+        SidebarSide::Left => bam_shell::SidebarPlacement::Left,
+        SidebarSide::Right => bam_shell::SidebarPlacement::Right,
+    };
     bam_shell::Layout::for_window(
         width,
         height,
         window::dpi_scale(),
         ui.sidebar_width as i32,
         ui.toolbar_height as i32,
-        ui.sidebar_side == bam_core::settings::SidebarSide::Right,
+        ui.tab_height as i32,
+        placement,
     )
 }
 
@@ -1074,6 +1275,9 @@ fn layout_browsers(width: i32, height: i32) {
                 let rect = match entry.role {
                     Role::Ui => layout.ui,
                     Role::Content(_) => layout.content,
+                    // The menu popup lives in its own top-level window and
+                    // manages its own rectangle.
+                    Role::Menu => return None,
                 };
                 if rect.is_empty() {
                     return None;

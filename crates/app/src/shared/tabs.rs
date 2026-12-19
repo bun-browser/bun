@@ -18,7 +18,7 @@ use std::time::Instant;
 use cef::*;
 use bam_core::session::{Session, SessionTab, WindowState};
 use bam_core::settings::{Settings, UiState};
-use bam_ipc::{ShellEvent, TabId, TabInfo, UiCommand, WindowAction};
+use bam_ipc::{MenuAction, ShellEvent, TabId, TabInfo, UiCommand, WindowAction};
 
 use super::{bridge, host, window};
 
@@ -429,7 +429,65 @@ pub fn handle_command(cmd: UiCommand) -> Result<(), String> {
             window_control(action);
             Ok(())
         }
+        UiCommand::ToggleMenu { anchor } => {
+            host::toggle_menu(anchor);
+            Ok(())
+        }
+        UiCommand::CloseMenu => {
+            host::close_menu();
+            Ok(())
+        }
+        UiCommand::ResizeMenu { height } => {
+            host::resize_menu(height);
+            Ok(())
+        }
+        UiCommand::MenuAction { action } => menu_action(action),
     }
+}
+
+/// Runs an item chosen in the "⋮" menu popup. The popup is closed first.
+fn menu_action(action: MenuAction) -> Result<(), String> {
+    host::close_menu();
+    match action {
+        MenuAction::NewTab => {
+            new_tab(None);
+            Ok(())
+        }
+        MenuAction::Settings => open_settings("general"),
+        MenuAction::Widgets => open_settings("widgets"),
+        MenuAction::About => open_settings("about"),
+        MenuAction::Exit => {
+            window_control(WindowAction::Close);
+            Ok(())
+        }
+    }
+}
+
+/// Opens the Settings dialog (a modal overlay drawn by the UI browser, not a
+/// second browser) on the given section. Hides the active content browser
+/// while the dialog is up; the UI closes it with `SetOverlay { visible:false }`.
+pub fn open_settings(section: &str) -> Result<(), String> {
+    host::close_menu();
+    let browser = {
+        let mut guard = STATE.lock().map_err(|_| "tabs state poisoned")?;
+        let state = guard.as_mut().ok_or("tabs not initialized")?;
+        state.overlay_visible = true;
+        let active = state.active;
+        state
+            .tabs
+            .iter()
+            .find(|t| t.id == active)
+            .and_then(|t| t.browser.clone())
+    };
+    if let Some(browser) = browser {
+        host::set_browser_visible(&browser, false);
+    }
+    host::focus_ui();
+    let section: String = section.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    host::ui_eval(&format!(
+        "window.__bamOpenSettings && window.__bamOpenSettings('{section}');"
+    ));
+    Ok(())
 }
 
 // ── Shield (ad/tracker blocking) state ─────────────────────────────────
@@ -589,6 +647,7 @@ fn resume_active_if_suspended() -> bool {
 
 /// Navigates the active tab to `input` (URL or search query).
 pub fn navigate_active(input: &str) -> Result<(), String> {
+    host::close_menu();
     let Some(url) = bam_core::url::normalize_input(input) else {
         return Err("empty address".to_string());
     };
@@ -663,6 +722,7 @@ pub fn navigate_active(input: &str) -> Result<(), String> {
 /// Opens a new tab (and makes it active). The new tab starts on the new-tab
 /// page; `url` navigates it right away when given.
 pub fn new_tab(url: Option<&str>) {
+    host::close_menu();
     let old_browser = {
         let Ok(mut guard) = STATE.lock() else {
             return;
@@ -697,6 +757,7 @@ pub fn new_tab(url: Option<&str>) {
 
 /// Switches to `tab_id`. A sleeping tab gets its browser created here.
 pub fn activate_tab(tab_id: TabId) {
+    host::close_menu();
     let (old_browser, new_browser) = {
         let Ok(mut guard) = STATE.lock() else {
             return;
@@ -874,6 +935,7 @@ pub fn suspend_idle_tabs() {
 // ── Keyboard-driven helpers ─────────────────────────────────────────────
 
 pub fn close_active() {
+    host::close_menu();
     let id = STATE
         .lock()
         .ok()
@@ -884,14 +946,17 @@ pub fn close_active() {
 }
 
 pub fn reload_active() {
+    host::close_menu();
     let _ = history(|b| b.reload());
 }
 
 pub fn back_active() {
+    host::close_menu();
     let _ = history(|b| b.go_back());
 }
 
 pub fn forward_active() {
+    host::close_menu();
     let _ = history(|b| b.go_forward());
 }
 
@@ -938,6 +1003,7 @@ pub fn activate_index(index: i32) {
 
 /// Focuses the UI and asks it to put the cursor into the omnibox.
 pub fn focus_omnibox() {
+    host::close_menu();
     host::focus_ui();
     host::ui_eval("window.__bamFocusOmnibox && window.__bamFocusOmnibox();");
 }

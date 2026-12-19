@@ -1,8 +1,10 @@
 import { svelte } from '@sveltejs/vite-plugin-svelte'
 import { defineConfig } from 'vite'
 
-// The built UI is loaded from disk (file:// or a custom scheme) inside CEF,
-// so every asset URL must stay relative to index.html.
+// The built UI is loaded from a loopback HTTP server inside CEF, so every
+// asset URL stays relative to the html entry. Two pages are built:
+// * index.html — the main browser UI (tabs, toolbar, settings dialog);
+// * menu.html  — the "⋮" menu popup shown in its own small window.
 export default defineConfig({
   base: './',
   plugins: [svelte()],
@@ -10,5 +12,11 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     target: 'chrome130',
+    rollupOptions: {
+      input: {
+        main: 'index.html',
+        menu: 'menu.html',
+      },
+    },
   },
 })

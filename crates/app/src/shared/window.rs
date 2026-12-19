@@ -21,23 +21,25 @@ mod imp {
 
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        CreateRoundRectRgn, CreateSolidBrush, GetMonitorInfoW, MonitorFromWindow, SetWindowRgn,
+        MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetSystemMetrics,
-        GetWindowRect, IsZoomed, LoadCursorW, LoadImageW, PostQuitMessage, RegisterClassExW,
-        SendMessageW, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, CS_HREDRAW,
-        CS_VREDRAW, HTCAPTION, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT,
-        HTTOP, HTTOPLEFT, HTTOPRIGHT, ICON_BIG, ICON_SMALL, IDC_ARROW, IMAGE_ICON, LR_DEFAULTSIZE,
-        LR_LOADFROMFILE, NCCALCSIZE_PARAMS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        GetWindowRect, IsZoomed, LoadCursorW, LoadImageW, PostMessageW, PostQuitMessage,
+        RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowPos, SetWindowTextW,
+        ShowWindow, SystemParametersInfoW, CS_HREDRAW, CS_VREDRAW, HTCAPTION, HTBOTTOM,
+        HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+        ICON_BIG, ICON_SMALL, IDC_ARROW, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE,
+        NCCALCSIZE_PARAMS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
         SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
         SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNA,
-        WNDCLASSEXW, WM_CLOSE, WM_DESTROY, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SETICON,
-        WM_SIZE, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
-        WS_SYSMENU, WS_THICKFRAME,
+        WNDCLASSEXW, WM_ACTIVATE, WM_CLOSE, WM_DESTROY, WM_NCCALCSIZE, WM_NCHITTEST,
+        WM_NCLBUTTONDOWN, WM_SETICON, WM_SIZE, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW,
+        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
 
     use bam_shell::Rect;
@@ -500,6 +502,170 @@ mod imp {
     pub fn quit_main_loop() {
         unsafe {
             PostQuitMessage(0);
+        }
+    }
+
+    // ── "⋮" menu popup window ───────────────────────────────────────────
+
+    const MENU_CLASS_NAME: &str = "BamMenuWindow";
+    static MENU_REGISTERED: AtomicBool = AtomicBool::new(false);
+
+    /// Popup background before its page paints: RGB(18, 20, 29).
+    const MENU_BG_COLOR: u32 = 0x001D_1412;
+
+    /// WndProc of the frameless menu popup. The popup is a real top-level
+    /// window (WS_POPUP, owned by the main window) so it can float above the
+    /// content browser. It closes itself as soon as it loses activation —
+    /// exactly like a native popup menu — or on WM_CLOSE (Esc / action click).
+    unsafe extern "system" fn menu_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_ACTIVATE => {
+                if (wparam & 0xFFFF) == 0 {
+                    // WA_INACTIVE: focus moved elsewhere -> close via a posted
+                    // message so we never destroy the window inside its own
+                    // activation callback.
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    return 0;
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            WM_CLOSE => {
+                host::close_menu();
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    unsafe fn apply_popup_region(hwnd: HWND, w: i32, h: i32, scale: f32) {
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        let radius = ((14.0 * scale).round() as i32).max(6);
+        let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, radius * 2, radius * 2);
+        if !rgn.is_null() {
+            // On success the system owns the region.
+            SetWindowRgn(hwnd, rgn, 1);
+        }
+    }
+
+    unsafe fn register_menu_class(instance: *mut core::ffi::c_void) -> Result<(), String> {
+        let class_name = wide(MENU_CLASS_NAME);
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(menu_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: instance,
+            hIcon: std::ptr::null_mut(),
+            hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
+            hbrBackground: CreateSolidBrush(MENU_BG_COLOR),
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: class_name.as_ptr(),
+            hIconSm: std::ptr::null_mut(),
+        };
+        if RegisterClassExW(&wc) == 0 {
+            let err = std::io::Error::last_os_error();
+            // ERROR_CLASS_ALREADY_EXISTS
+            if err.raw_os_error() != Some(1410) {
+                return Err(format!("RegisterClassExW (menu) failed: {err}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Creates the frameless popup window that hosts the "⋮" menu. `owner` is
+    /// the main window (keeps the popup above it and tied to its lifetime).
+    pub fn create_popup_window(
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        owner: isize,
+        scale: f32,
+    ) -> Result<isize, String> {
+        unsafe {
+            let instance = GetModuleHandleW(std::ptr::null());
+            if !MENU_REGISTERED.swap(true, Ordering::SeqCst) {
+                if let Err(err) = register_menu_class(instance) {
+                    MENU_REGISTERED.store(false, Ordering::SeqCst);
+                    return Err(err);
+                }
+            }
+            let class_name = wide(MENU_CLASS_NAME);
+            let title = wide("Bam menu");
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                class_name.as_ptr(),
+                title.as_ptr(),
+                WS_POPUP | WS_CLIPCHILDREN,
+                x,
+                y,
+                w,
+                h,
+                owner as HWND,
+                std::ptr::null_mut(),
+                instance,
+                std::ptr::null(),
+            );
+            if hwnd.is_null() {
+                return Err(format!(
+                    "CreateWindowExW (menu) failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            apply_popup_region(hwnd, w, h, scale);
+            Ok(hwnd as isize)
+        }
+    }
+
+    /// Shows and activates the menu popup (activation is what lets it close
+    /// itself when the user clicks anywhere else).
+    pub fn show_popup_window(hwnd: isize) {
+        unsafe {
+            ShowWindow(hwnd as HWND, SW_SHOW);
+            SetForegroundWindow(hwnd as HWND);
+        }
+    }
+
+    pub fn destroy_popup_window(hwnd: isize) {
+        unsafe {
+            DestroyWindow(hwnd as HWND);
+        }
+    }
+
+    pub fn resize_popup_window(hwnd: isize, x: i32, y: i32, w: i32, h: i32, scale: f32) {
+        unsafe {
+            let raw = hwnd as HWND;
+            SetWindowPos(raw, std::ptr::null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            apply_popup_region(raw, w, h, scale);
+        }
+    }
+
+    /// Work area `(x, y, w, h)` of the monitor that contains `owner`.
+    pub fn work_area(owner: isize) -> (i32, i32, i32, i32) {
+        unsafe {
+            let monitor = MonitorFromWindow(owner as HWND, MONITOR_DEFAULTTONEAREST);
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(monitor, &mut info) != 0 {
+                let r = info.rcWork;
+                (r.left, r.top, r.right - r.left, r.bottom - r.top)
+            } else {
+                let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+                let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+                let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+                let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+                (vx, vy, vw, vh)
+            }
         }
     }
 
