@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = ["crates/app", "crates/core", "crates/ipc", "crates/shell", "crates/xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# CEF 158.1.1 ships Chromium 158. Keep this pinned; bump deliberately
+# (see README "Updating CEF") because every bump is a security update.
+cef = { version = "=158.1.1", features = ["build-util"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[workspace.dependencies.windows-sys]
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

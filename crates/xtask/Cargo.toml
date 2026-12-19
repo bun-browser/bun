@@ -1,0 +1,13 @@
+[package]
+name = "kaze-xtask"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "xtask"
+path = "src/main.rs"
+
+[dependencies]
+cef = { workspace = true }

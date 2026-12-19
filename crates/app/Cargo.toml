@@ -1,0 +1,39 @@
+[package]
+# Must stay `kaze`: cef's bundler runs `cargo build -p kaze --lib` (sandbox
+# mode) and copies target/<profile>/kaze.dll next to the bootstrap launcher.
+name = "kaze"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The sandboxed Windows launcher (bootstrap.exe) loads the application from a
+# DLL and hands it the sandbox information block, so the CEF host lives in a
+# cdylib. This mirrors the upstream cef-rs `cefsimple` example.
+[lib]
+name = "kaze"
+crate-type = ["cdylib"]
+
+[[bin]]
+name = "kaze"
+path = "src/main.rs"
+
+[[bin]]
+name = "kaze_helper"
+path = "src/bin/kaze_helper.rs"
+
+[features]
+default = ["sandbox"]
+sandbox = ["cef/sandbox"]
+
+[package.metadata.cef.bundle]
+helper_name = "kaze_helper"
+
+[dependencies]
+cef.workspace = true
+kaze-core = { path = "../core" }
+kaze-ipc = { path = "../ipc" }
+kaze-shell = { path = "../shell" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys.workspace = true
