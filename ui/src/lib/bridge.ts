@@ -41,7 +41,6 @@ export type UiState = {
   accentColor: string
   surfaceStyle: SurfaceStyle
   pastelMode: PastelMode
-  showBookmarksBar: boolean
 }
 
 export const DEFAULT_UI: UiState = {
@@ -55,7 +54,6 @@ export const DEFAULT_UI: UiState = {
   accentColor: '#9db8ff',
   surfaceStyle: 'matte',
   pastelMode: 'light',
-  showBookmarksBar: false,
 }
 
 export const UI_LIMITS = {
@@ -100,7 +98,14 @@ export type SearchEngine =
 
 export const DEFAULT_SEARCH_ENGINE: SearchEngine = 'google'
 
-export type BookmarkInfo = { id: number; title: string; url: string; createdAt: number }
+export type BookmarkInfo = {
+  id: number
+  title: string
+  url: string
+  createdAt: number
+  /** Locally cached site icon (`data:` URL), if one was fetched. */
+  icon?: string | null
+}
 export type HistoryEntryInfo = { url: string; title: string; visitedAt: number }
 export type DownloadInfo = {
   id: number
@@ -186,7 +191,6 @@ export type MenuAnchor = { x: number; y: number; width: number; height: number }
 export type MenuAction =
   | 'newTab'
   | 'newWindow'
-  | 'bookmarks'
   | 'history'
   | 'downloads'
   | 'extensions'
@@ -215,6 +219,10 @@ export type UiCommand =
   | { type: 'closeMenu' }
   | { type: 'menuAction'; action: MenuAction }
   | { type: 'resizeMenu'; height: number }
+  | { type: 'toggleBookmarksPanel'; anchor: MenuAnchor }
+  | { type: 'closeBookmarksPanel' }
+  | { type: 'resizeBookmarksPanel'; height: number }
+  | { type: 'requestBookmarks' }
   | { type: 'pickExportKey' }
   | { type: 'pickImportKey' }
   | {
@@ -288,6 +296,10 @@ declare global {
     __bamOpenPage?: (page: string) => void
     /** The "⋮" menu popup was closed (called by the shell). */
     __bamMenuClosed?: () => void
+    /** Ctrl+B asks the main UI to toggle the bookmarks popup at its button. */
+    __bamToggleBookmarks?: () => void
+    /** The bookmarks popup was closed (called by the shell). */
+    __bamBookmarksClosed?: () => void
     /** F11 fullscreen was toggled (hide/show the browser chrome). */
     __bamFullscreen?: (on: boolean) => void
     /** Find bar popup hooks (called by the shell). */

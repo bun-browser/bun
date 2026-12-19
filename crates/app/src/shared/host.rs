@@ -61,6 +61,8 @@ pub(super) enum Role {
     Menu(WindowId),
     /// The find-in-page bar popup of a window (own small top-level window).
     FindBar(WindowId),
+    /// The bookmarks popup of a window (own small top-level window).
+    Bookmarks(WindowId),
     /// An extension action popup (own small top-level window). The `u64` is
     /// the extension id hash.
     ExtPopup(WindowId, u64),
@@ -84,6 +86,29 @@ static MENUS: Mutex<Vec<(WindowId, MenuState)>> = Mutex::new(Vec::new());
 
 const MENU_WIDTH_CSS: i32 = 300;
 const MENU_HEIGHT_CSS: i32 = 320;
+
+/// State of an open bookmarks popup window.
+struct BookmarksPanelState {
+    hwnd: isize,
+    browser: Option<Browser>,
+    browser_hwnd: isize,
+    anchor: bam_ipc::MenuAnchor,
+    /// True when the popup opens below its anchor (Top-layout toolbar button)
+    /// instead of above it (bottom-left sidebar button).
+    below: bool,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+/// `(window, state)` pairs for open bookmarks popups (at most one per window).
+static BOOKMARK_PANELS: Mutex<Vec<(WindowId, BookmarksPanelState)>> = Mutex::new(Vec::new());
+
+const BOOKMARKS_PANEL_WIDTH_CSS: i32 = 340;
+const BOOKMARKS_PANEL_INITIAL_HEIGHT_CSS: i32 = 280;
+const BOOKMARKS_PANEL_MAX_HEIGHT_CSS: i32 = 460;
+const BOOKMARKS_PANEL_MIN_HEIGHT_CSS: i32 = 120;
 
 struct Entry {
     role: Role,
@@ -539,6 +564,11 @@ wrap_load_handler! {
             if is_internal_url(&page_url) {
                 return;
             }
+            // Report the page's declared favicon URL so bookmarking can cache
+            // the site icon locally (no third-party favicon service).
+            let icon_probe = "(function(){try{var ls=document.querySelectorAll('link[rel~=\"icon\"],link[rel=\"apple-touch-icon\"]');var href='';for(var i=0;i<ls.length;i++){if(ls[i].href){href=ls[i].href;break;}}if(href&&window.cefQuery){window.cefQuery({request:JSON.stringify({type:'pageIcon',icon:href}),onSuccess:function(){},onFailure:function(){}});}}catch(e){}})();";
+            let icon_code = CefString::from(icon_probe);
+            frame.execute_java_script(Some(&icon_code), None, 0);
             // Extensions: matching content scripts and the Chrome Web Store
             // "Install in Bam" helper.
             extensions::inject_for_page(&frame, &page_url);
@@ -901,8 +931,12 @@ wrap_keyboard_handler! {
                         return 1;
                     }
                     0x42 => {
-                        // Ctrl+B: bookmarks
-                        let _ = tabs::open_page(window, "bookmarks");
+                        // Ctrl+B: toggle the bookmarks popup (the UI knows the
+                        // current position of its corner/toolbar button).
+                        ui_eval(
+                            window,
+                            "window.__bamToggleBookmarks && window.__bamToggleBookmarks();",
+                        );
                         return 1;
                     }
                     0x48 => {
@@ -1057,6 +1091,7 @@ fn window_of_role(role: Role) -> Option<WindowId> {
         Role::Ui(window)
         | Role::Menu(window)
         | Role::FindBar(window)
+        | Role::Bookmarks(window)
         | Role::ExtPopup(window, _)
         | Role::ExtBackground(window, _) => Some(window),
         Role::Content(tab_id) => tabs::window_of_tab(tab_id),
@@ -1078,6 +1113,7 @@ pub fn window_of_browser(browser_id: i32) -> Option<WindowId> {
             Role::Ui(window)
             | Role::Menu(window)
             | Role::FindBar(window)
+            | Role::Bookmarks(window)
             | Role::ExtPopup(window, _)
             | Role::ExtBackground(window, _) => Owner::Window(window),
             Role::Content(tab_id) => Owner::Tab(tab_id),
@@ -1098,7 +1134,9 @@ pub fn trusted_window(browser_id: i32) -> Option<WindowId> {
         .iter()
         .find(|entry| entry.browser.identifier() == browser_id)?;
     match entry.role {
-        Role::Ui(window) | Role::Menu(window) | Role::FindBar(window) => Some(window),
+        Role::Ui(window) | Role::Menu(window) | Role::FindBar(window) | Role::Bookmarks(window) => {
+            Some(window)
+        }
         Role::Content(_) | Role::ExtPopup(_, _) | Role::ExtBackground(_, _) => None,
     }
 }
@@ -1183,6 +1221,23 @@ fn on_browser_created(role: Role, browser: Browser) {
         }
         Role::Content(tab_id) => tabs::attach_browser(tab_id, browser),
         Role::FindBar(window) => findbar::on_browser_created(window, browser),
+        Role::Bookmarks(window) => {
+            let mut guard = BOOKMARK_PANELS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((_, state)) = guard.iter_mut().find(|(id, _)| *id == window) {
+                state.browser_hwnd = browser
+                    .host()
+                    .map(|host| raw_window(host.window_handle()))
+                    .unwrap_or(0);
+                state.browser = Some(browser.clone());
+                if let Some(host) = browser.host() {
+                    host.set_focus(1);
+                }
+            } else if let Some(host) = browser.host() {
+                window::destroy_child(raw_window(host.window_handle()));
+            }
+        }
         Role::ExtPopup(window, hash) => extensions::on_popup_created(window, hash, browser),
         Role::ExtBackground(window, hash) => {
             extensions::on_background_created(window, hash, browser)
@@ -1223,6 +1278,21 @@ fn on_browser_closed(browser: &mut Browser) {
             }
         }
         Some(Role::FindBar(window)) => findbar::on_browser_closed(window),
+        Some(Role::Bookmarks(window)) => {
+            let hwnd = BOOKMARK_PANELS.lock().ok().and_then(|mut guard| {
+                let pos = guard.iter().position(|(id, _)| *id == window)?;
+                Some(guard.remove(pos).1.hwnd)
+            });
+            if let Some(hwnd) = hwnd {
+                if hwnd != 0 {
+                    window::destroy_bookmarks_popup_window(hwnd);
+                }
+                ui_eval(
+                    window,
+                    "window.__bamBookmarksClosed && window.__bamBookmarksClosed();",
+                );
+            }
+        }
         Some(Role::ExtPopup(window, hash)) => extensions::on_popup_browser_closed(window, hash),
         Some(Role::ExtBackground(_window, hash)) => extensions::on_background_closed(hash),
         _ => {}
@@ -1300,6 +1370,7 @@ fn open_menu(window: WindowId, anchor: bam_ipc::MenuAnchor) -> Result<(), String
         return Err("no window".into());
     }
     extensions::close_popup();
+    close_bookmarks_panel(window);
     let Some(menu_url) = popup_page_url("menu.html") else {
         return Err("ui server not running".into());
     };
@@ -1398,6 +1469,205 @@ pub fn close_menu_by_popup_hwnd(hwnd: isize) {
 /// popup window procedure on WM_CLOSE).
 pub fn close_findbar_by_popup_hwnd(hwnd: isize) {
     findbar::close_by_hwnd(hwnd);
+}
+
+// ── Bookmarks popup ─────────────────────────────────────────────────────
+
+fn bookmarks_panel_position(
+    window: WindowId,
+    anchor: bam_ipc::MenuAnchor,
+    height: i32,
+    below: bool,
+) -> (i32, i32) {
+    let main = tabs::window_hwnd(window);
+    if main == 0 {
+        return (0, 0);
+    }
+    let scale = window::dpi_scale(main);
+    let px = |v: i32| (v as f32 * scale).round() as i32;
+    let width = px(BOOKMARKS_PANEL_WIDTH_CSS);
+    let (mx, my, _mw, _mh) = window::window_rect(main);
+    let (wx, wy, ww, wh) = window::work_area(main);
+    let gap = px(6);
+    let ax = mx + px(anchor.x);
+    let ay = my + px(anchor.y);
+    let ah = px(anchor.height);
+    let mut x = ax;
+    // The side is chosen once when the popup opens (above the bottom-left
+    // corner button, below the Top toolbar button) and kept while resizing.
+    let mut y = if below {
+        ay + ah + gap
+    } else {
+        ay - height - gap
+    };
+    if y < wy + gap {
+        y = wy + gap;
+    }
+    if y + height > wy + wh - gap {
+        y = (wy + wh - height - gap).max(wy + gap);
+    }
+    x = x.clamp(wx + gap, (wx + ww - width - gap).max(wx + gap));
+    (x, y)
+}
+
+/// Toggles the bookmarks popup of `window` anchored to the bottom-left button.
+pub fn toggle_bookmarks_panel(window: WindowId, anchor: bam_ipc::MenuAnchor) {
+    let open = BOOKMARK_PANELS
+        .lock()
+        .map(|guard| guard.iter().any(|(id, _)| *id == window))
+        .unwrap_or(false);
+    if open {
+        close_bookmarks_panel(window);
+        return;
+    }
+    if let Err(err) = open_bookmarks_panel(window, anchor) {
+        host_log(&format!("bookmarks panel open failed: {err}"));
+    }
+}
+
+fn open_bookmarks_panel(window: WindowId, anchor: bam_ipc::MenuAnchor) -> Result<(), String> {
+    let main = tabs::window_hwnd(window);
+    if main == 0 {
+        return Err("no window".into());
+    }
+    close_menu(window);
+    super::library::ensure_bookmark_icons();
+    let Some(page_url) = popup_page_url("bookmarks.html") else {
+        return Err("ui server not running".into());
+    };
+    let scale = window::dpi_scale(main);
+    let px = |v: i32| (v as f32 * scale).round() as i32;
+    let width = px(BOOKMARKS_PANEL_WIDTH_CSS).max(200);
+    let height = px(BOOKMARKS_PANEL_INITIAL_HEIGHT_CSS).max(100);
+    let (_mx, my, _mw, mh) = window::window_rect(main);
+    let below = my + px(anchor.y) + px(anchor.height) / 2 < my + mh / 2;
+    let (x, y) = bookmarks_panel_position(window, anchor, height, below);
+    let hwnd = window::create_bookmarks_popup_window(x, y, width, height, main, scale)?;
+    {
+        let mut guard = BOOKMARK_PANELS
+            .lock()
+            .map_err(|_| "bookmarks panel state poisoned")?;
+        guard.retain(|(id, _)| *id != window);
+        guard.push((
+            window,
+            BookmarksPanelState {
+                hwnd,
+                browser: None,
+                browser_hwnd: 0,
+                anchor,
+                below,
+                x,
+                y,
+                width,
+                height,
+            },
+        ));
+    }
+    host_log(&format!(
+        "bookmarks panel opened at {x},{y} ({width}x{height})"
+    ));
+    let bounds = Rect {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    };
+    let window_info = WindowInfo {
+        runtime_style: RuntimeStyle::ALLOY,
+        ..Default::default()
+    }
+    .set_as_child(cef_window(hwnd), &bounds);
+    let browser_settings = BrowserSettings::default();
+    let url = CefString::from(page_url.as_str());
+    let mut client = BamClient::new(Role::Bookmarks(window));
+    browser_host_create_browser(
+        Some(&window_info),
+        Some(&mut client),
+        Some(&url),
+        Some(&browser_settings),
+        None,
+        None,
+    );
+    window::show_bookmarks_popup_window(hwnd);
+    Ok(())
+}
+
+/// Closes the bookmarks popup of `window`, if open.
+pub fn close_bookmarks_panel(window: WindowId) {
+    let state = match BOOKMARK_PANELS.lock() {
+        Ok(mut guard) => guard
+            .iter()
+            .position(|(id, _)| *id == window)
+            .map(|index| guard.remove(index).1),
+        Err(_) => None,
+    };
+    let Some(state) = state else {
+        return;
+    };
+    host_log("bookmarks panel closed");
+    if state.browser_hwnd != 0 {
+        window::destroy_child(state.browser_hwnd);
+    }
+    if state.hwnd != 0 {
+        window::destroy_bookmarks_popup_window(state.hwnd);
+    }
+    ui_eval(
+        window,
+        "window.__bamBookmarksClosed && window.__bamBookmarksClosed();",
+    );
+}
+
+/// Closes the bookmarks popup whose native window is `hwnd` (window proc).
+pub fn close_bookmarks_by_popup_hwnd(hwnd: isize) {
+    let window = BOOKMARK_PANELS
+        .lock()
+        .ok()
+        .and_then(|guard| guard.iter().find(|(_, s)| s.hwnd == hwnd).map(|(w, _)| *w));
+    if let Some(window) = window {
+        close_bookmarks_panel(window);
+    }
+}
+
+/// Resizes the bookmarks popup to the height (CSS px) reported by its page.
+pub fn resize_bookmarks_panel(window: WindowId, height_css: i32) {
+    let main = tabs::window_hwnd(window);
+    let scale = window::dpi_scale(main);
+    let px = |v: i32| (v as f32 * scale).round() as i32;
+    let height = px(
+        height_css.clamp(
+            BOOKMARKS_PANEL_MIN_HEIGHT_CSS,
+            BOOKMARKS_PANEL_MAX_HEIGHT_CSS,
+        ),
+    )
+    .max(80);
+    let (hwnd, x, y, width, browser_hwnd) = {
+        let Ok(mut guard) = BOOKMARK_PANELS.lock() else {
+            return;
+        };
+        let Some((_, state)) = guard.iter_mut().find(|(id, _)| *id == window) else {
+            return;
+        };
+        if state.height == height {
+            return;
+        }
+        let (x, y) = bookmarks_panel_position(window, state.anchor, height, state.below);
+        state.height = height;
+        state.x = x;
+        state.y = y;
+        (state.hwnd, x, y, state.width, state.browser_hwnd)
+    };
+    window::resize_bookmarks_popup_window(hwnd, x, y, width, height, scale);
+    if browser_hwnd != 0 {
+        window::move_child(
+            browser_hwnd,
+            &bam_shell::Rect {
+                x: 0,
+                y: 0,
+                w: width,
+                h: height,
+            },
+        );
+    }
 }
 
 /// Resizes the menu popup of `window` to the height (CSS px) reported by the
@@ -1675,7 +1945,7 @@ pub fn broadcast_eval(js: &str) {
         };
         browsers
             .iter()
-            .filter(|entry| matches!(entry.role, Role::Ui(_)))
+            .filter(|entry| matches!(entry.role, Role::Ui(_) | Role::Bookmarks(_)))
             .map(|entry| entry.browser.clone())
             .collect()
     };
@@ -1845,13 +2115,6 @@ fn current_layout(window: WindowId, width: i32, height: i32) -> bam_shell::Layou
         ui.tab_height as i32,
         placement,
     );
-    // Optional bookmarks bar: a slim strip under the toolbar drawn by the UI;
-    // the content browsers start below it.
-    if ui.show_bookmarks_bar {
-        let bar = ((BOOKMARKS_BAR_HEIGHT_CSS as f32) * window::dpi_scale(hwnd)).round() as i32;
-        layout.content.y += bar;
-        layout.content.h = (layout.content.h - bar).max(0);
-    }
     // Zen-style sidebar layouts: the page sits as a rounded card inset from
     // the unified chrome panel (sidebar + toolbar) on every side.
     if placement != bam_shell::SidebarPlacement::Top && layout.sidebar_width > 0 {
@@ -1860,9 +2123,6 @@ fn current_layout(window: WindowId, width: i32, height: i32) -> bam_shell::Layou
     }
     layout
 }
-
-/// Height of the optional bookmarks bar in CSS pixels (must match `.bm-bar`).
-const BOOKMARKS_BAR_HEIGHT_CSS: i32 = 30;
 
 /// Corner radius (physical px) of the rounded page card of `window`; 0 when
 /// the content is rectangular (Top layout, collapsed sidebar, fullscreen).
@@ -1960,6 +2220,7 @@ fn layout_browsers(window: WindowId, width: i32, height: i32) {
                     // rectangles / stay hidden.
                     Role::Menu(_)
                     | Role::FindBar(_)
+                    | Role::Bookmarks(_)
                     | Role::ExtPopup(_, _)
                     | Role::ExtBackground(_, _) => return None,
                 };
@@ -2003,6 +2264,7 @@ pub fn on_close_requested(hwnd: isize) {
     host_log(&format!("close requested (window {window})"));
     close_menu(window);
     close_findbar(window);
+    close_bookmarks_panel(window);
     extensions::on_window_closing(window);
     let last_window = tabs::window_ids().len() <= 1;
     if last_window {
@@ -2036,6 +2298,7 @@ pub fn close_all_windows() {
         if let Some(window) = tabs::window_for_hwnd(hwnd) {
             close_menu(window);
             close_findbar(window);
+            close_bookmarks_panel(window);
             tabs::remove_window(window);
             window::destroy_main_window(hwnd);
         }

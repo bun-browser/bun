@@ -34,7 +34,6 @@ pub struct MenuAnchor {
 pub enum MenuAction {
     NewTab,
     NewWindow,
-    Bookmarks,
     History,
     Downloads,
     Extensions,
@@ -44,7 +43,7 @@ pub enum MenuAction {
     Exit,
 }
 
-/// A saved bookmark shown in the Bookmarks page and the toolbar star state.
+/// A saved bookmark shown in the bookmarks window and the toolbar star state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BookmarkInfo {
@@ -52,6 +51,9 @@ pub struct BookmarkInfo {
     pub title: String,
     pub url: String,
     pub created_at: i64,
+    /// Locally cached site icon as a `data:` URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 /// One visit in the History page.
@@ -213,6 +215,15 @@ pub enum UiCommand {
     /// The menu page reports its content height (CSS px) so the shell can
     /// shrink/grow the popup window to fit.
     ResizeMenu { height: i32 },
+    /// Open the bookmarks popup next to `anchor` (bottom-left corner button),
+    /// or close it if it is open.
+    ToggleBookmarksPanel { anchor: MenuAnchor },
+    /// Close the bookmarks popup (sent by the popup page itself, e.g. on Esc).
+    CloseBookmarksPanel,
+    /// The bookmarks popup reports its content height (CSS px).
+    ResizeBookmarksPanel { height: i32 },
+    /// Ask the shell to push the current bookmark list (`BookmarksChanged`).
+    RequestBookmarks,
     /// Pick a destination for the light settings key (native Save dialog) and
     /// write it. The result arrives as `TransferStatus`.
     PickExportKey,
@@ -520,6 +531,7 @@ mod tests {
                 title: "Example".into(),
                 url: "https://example.org/".into(),
                 created_at: 11,
+                icon: None,
             }],
         };
         let json = serde_json::to_string(&bookmarks).unwrap();
@@ -527,6 +539,18 @@ mod tests {
             json,
             r#"{"type":"bookmarksChanged","bookmarks":[{"id":3,"title":"Example","url":"https://example.org/","createdAt":11}]}"#
         );
+        let with_icon = ShellEvent::BookmarksChanged {
+            bookmarks: vec![BookmarkInfo {
+                id: 4,
+                title: "Icon".into(),
+                url: "https://icon.example/".into(),
+                created_at: 12,
+                icon: Some("data:image/png;base64,AA".into()),
+            }],
+        };
+        let json = serde_json::to_string(&with_icon).unwrap();
+        assert!(json.contains("\"icon\":\"data:image/png;base64,AA\""), "{json}");
+        assert_eq!(serde_json::from_str::<ShellEvent>(&json).unwrap(), with_icon);
         let history = ShellEvent::HistoryChanged {
             entries: vec![HistoryEntryInfo {
                 url: "https://example.org/".into(),
@@ -563,16 +587,30 @@ mod tests {
             r#"{"type":"closeFind"}"#
         );
         assert_eq!(
-            serde_json::to_string(&MenuAction::Bookmarks).unwrap(),
-            "\"bookmarks\""
-        );
-
-        assert_eq!(
             serde_json::to_string(&UiCommand::SetSearchEngine {
                 engine: SearchEngine::YahooJapan
             })
             .unwrap(),
             r#"{"type":"setSearchEngine","engine":"yahooJapan"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&UiCommand::ToggleBookmarksPanel {
+                anchor: MenuAnchor { x: 1, y: 2, width: 3, height: 4 },
+            })
+            .unwrap(),
+            r#"{"type":"toggleBookmarksPanel","anchor":{"x":1,"y":2,"width":3,"height":4}}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&UiCommand::CloseBookmarksPanel).unwrap(),
+            r#"{"type":"closeBookmarksPanel"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&UiCommand::ResizeBookmarksPanel { height: 200 }).unwrap(),
+            r#"{"type":"resizeBookmarksPanel","height":200}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&UiCommand::RequestBookmarks).unwrap(),
+            r#"{"type":"requestBookmarks"}"#
         );
     }
 
@@ -734,7 +772,6 @@ mod tests {
                     accent_color: "#ff8800".into(),
                     surface_style: bam_core::settings::SurfaceStyle::Glass,
                     pastel_mode: bam_core::settings::PastelMode::Dark,
-                    show_bookmarks_bar: true,
                 },
             },
             UiCommand::WindowControl {
@@ -771,9 +808,6 @@ mod tests {
                 action: MenuAction::About,
             },
             UiCommand::MenuAction {
-                action: MenuAction::Bookmarks,
-            },
-            UiCommand::MenuAction {
                 action: MenuAction::History,
             },
             UiCommand::MenuAction {
@@ -786,6 +820,17 @@ mod tests {
                 action: MenuAction::Exit,
             },
             UiCommand::ResizeMenu { height: 248 },
+            UiCommand::ToggleBookmarksPanel {
+                anchor: MenuAnchor {
+                    x: 12,
+                    y: 80,
+                    width: 30,
+                    height: 30,
+                },
+            },
+            UiCommand::CloseBookmarksPanel,
+            UiCommand::ResizeBookmarksPanel { height: 320 },
+            UiCommand::RequestBookmarks,
             UiCommand::PickExportKey,
             UiCommand::PickImportKey,
             UiCommand::ApplyKey {

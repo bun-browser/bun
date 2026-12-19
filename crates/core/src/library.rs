@@ -33,6 +33,10 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 // ── Bookmarks ───────────────────────────────────────────────────────────
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Bookmark {
@@ -40,6 +44,14 @@ pub struct Bookmark {
     pub title: String,
     pub url: String,
     pub created_at: i64,
+    /// Site icon cached locally as a `data:` URL (fetched once, no third-party
+    /// requests when the bookmarks window opens).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// True once the user renamed the bookmark by hand; automatic title
+    /// updates from visited pages leave it alone afterwards.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub custom_title: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +111,8 @@ impl Bookmarks {
             title: title.into(),
             url,
             created_at: now,
+            icon: None,
+            custom_title: false,
         });
         self.items.last().expect("just pushed")
     }
@@ -125,9 +139,40 @@ impl Bookmarks {
         match self.items.iter_mut().find(|b| b.id == id) {
             Some(bookmark) => {
                 bookmark.title = title.to_string();
+                bookmark.custom_title = true;
                 true
             }
             None => false,
+        }
+    }
+
+    /// Stores (or clears) the locally cached site icon of bookmark `id`.
+    pub fn set_icon(&mut self, id: u64, icon: Option<String>) -> bool {
+        match self.items.iter_mut().find(|b| b.id == id) {
+            Some(bookmark) => {
+                if bookmark.icon == icon {
+                    return false;
+                }
+                bookmark.icon = icon;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Updates the title of the bookmark for `url` from a visited page title,
+    /// unless the user renamed that bookmark manually.
+    pub fn update_auto_title(&mut self, url: &str, title: &str) -> bool {
+        let title = title.trim();
+        if title.is_empty() {
+            return false;
+        }
+        match self.items.iter_mut().find(|b| b.url == url) {
+            Some(bookmark) if !bookmark.custom_title && bookmark.title != title => {
+                bookmark.title = title.to_string();
+                true
+            }
+            _ => false,
         }
     }
 }
@@ -336,6 +381,42 @@ mod tests {
         // Corrupt file -> empty list.
         fs::write(&path, b"{oops").unwrap();
         assert!(Bookmarks::load(&path).items.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bookmarks_icon_and_auto_title_round_trip() {
+        let dir = temp_dir("bookmarks-meta");
+        let path = dir.join("bookmarks.json");
+        // Legacy files (no icon / customTitle) load with defaults.
+        fs::write(
+            &path,
+            r#"{"version":1,"items":[{"id":1,"title":"Old","url":"https://old.example/","createdAt":5}]}"#,
+        )
+        .unwrap();
+        let mut b = Bookmarks::load(&path);
+        assert_eq!(b.items[0].icon, None);
+        assert!(!b.items[0].custom_title);
+        assert!(b.update_auto_title("https://old.example/", "Old — new title"));
+        assert_eq!(b.items[0].title, "Old — new title");
+        assert!(!b.update_auto_title("https://old.example/", "  "), "blank ignored");
+        assert!(!b.update_auto_title("https://missing.example/", "Nope"));
+        assert!(b.items[0].icon.is_none());
+        assert!(b.set_icon(1, Some("data:image/png;base64,AAAA".into())));
+        assert!(!b.set_icon(1, Some("data:image/png;base64,AAAA".into())));
+        assert!(!b.set_icon(99, Some("data:image/png;base64,AAAA".into())));
+        b.add("https://b.example/", "Bee", 20);
+        assert!(!b.items[1].custom_title);
+        assert!(b.rename(2, "Custom Bee"));
+        assert!(b.items[1].custom_title);
+        assert!(!b.update_auto_title("https://b.example/", "Page title"), "manual rename wins");
+        assert_eq!(b.items[1].title, "Custom Bee");
+        b.save(&path).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"icon\": \"data:image/png;base64,AAAA\""), "{raw}");
+        assert!(raw.contains("\"customTitle\": true"), "{raw}");
+        let loaded = Bookmarks::load(&path);
+        assert_eq!(loaded, b);
         let _ = fs::remove_dir_all(&dir);
     }
 

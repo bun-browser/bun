@@ -179,9 +179,9 @@
     поверх главного, без рамки, со скруглённой областью; отдельный
     CEF-браузер роли `Menu` со страницей `menu.html` из того же UI-бандла,
     сервится тем же loopback-сервером). Пункты: New Tab (Ctrl+T), New Window
-    (Ctrl+N), Bookmarks (Ctrl+B), History (Ctrl+H), Downloads (Ctrl+J),
-    Extensions, Widgets, Settings (Ctrl+,), About Bam, Exit (Alt+F4); навигация
-    стрелками/Home/End,
+    (Ctrl+N), History (Ctrl+H), Downloads (Ctrl+J), Extensions, Widgets,
+    Settings (Ctrl+,), About Bam, Exit (Alt+F4); Ctrl+B открывает окно
+    закладок (см. ниже); навигация стрелками/Home/End,
     Esc закрывает, потеря активации (клик вне меню) закрывает; страница сама
     сообщает высоту (`ResizeMenu`), окно подстраивается и прижимается к
     рабочей области монитора;
@@ -347,14 +347,31 @@
   библиотеки и создании вкладки. Подсветка и счётчик — через
   `BrowserHost::find` / `stop_finding` и `FindHandler::on_find_result`; бар
   привязан к окну (у каждого окна свой) и переезжает при resize.
-- **Закладки — готово:** звезда в тулбаре (подсвечена, если текущая страница в
-  закладках; клик добавляет/убирает, `ToggleBookmark`), `bookmarks.json` в корне
-  профиля (id/title/url/createdAt, атомарная запись). Страница **Bookmarks**
-  (Ctrl+B или меню «⋮»): поиск, переименование, удаление, открытие в текущей
-  или новой вкладке. **Панель закладок** под тулбаром включается в Settings →
-  Appearance → «Show the bookmarks bar» (`ui.showBookmarksBar`; высота 30 CSS px
-  учитывается в раскладке контент-браузеров); клик по закладке открывает её в
-  активной вкладке. Изменения рассылаются всем окнам (`bookmarksChanged`).
+- **Закладки — готово:** звезда в тулбаре добавляет/убирает текущую страницу
+  (`ToggleBookmark`; подсвечена, если страница в закладках). Все закладки
+  открываются из маленькой кнопки-закладки в левом нижнем углу сайдбара
+  (раскладки Left/Right) или слева в тулбаре (Top-раскладка); Ctrl+B или
+  кнопка открывают отдельное компактное popup-окно `BamBookmarksWindow`
+  (роль `Role::Bookmarks`, страница `bookmarks.html` / `Bookmarks.svelte`,
+  WS_POPUP поверх контента, закрывается по Esc/клику вне окна/смене вкладки):
+  сетка квадратных иконок 56×56 с названием под каждой (новые сверху,
+  внутренний скролл, высота окна подстраивается до ~460 CSS px). Клик по
+  плитке открывает сайт в новой активной вкладке; правый клик — **Rename**
+  (инлайн-поле, Enter/blur — сохранить, Esc — отмена) и **Delete**; кнопка `+`
+  в шапке добавляет/убирает текущую страницу. Название подставляется
+  автоматически из `document.title` (fallback — домен) и обновляется при
+  следующих посещениях, пока закладку не переименовали вручную
+  (`customTitle: true`). Иконка сайта берётся из `<link rel="icon">` /
+  `apple-touch-icon` (страница сообщает URL через `pageIcon`-запрос) либо из
+  `<origin>/favicon.ico`, скачивается один раз через WinHTTP (лимит 32 КБ) и
+  кэшируется как `data:` URL в `bookmarks.json`; при недоступности — буква на
+  цветной плитке. Старые `bookmarks.json` без `icon`/`customTitle` читаются
+  как есть, иконки для них догружаются лениво при открытии окна/посещении.
+  Панель закладок под тулбаром и полная страница Bookmarks удалены
+  (`showBookmarksBar` убран из `UiState`); `bookmarksChanged` рассылается в UI
+  и открытое окно закладок, `bookmarks.json`
+  (`id/title/url/createdAt/icon/customTitle`) переносится Transfer'ом вместе с
+  иконками.
 - **История — готово:** собственный журнал `history.jsonl` в корне профиля
   (append-only JSON lines; запись при смене заголовка веб-страницы, дедуп
   повторов в пределах 10 с, компакция при размере > 4 МБ до 4000 последних
@@ -393,8 +410,8 @@
   без разделительных линий; контент-страница — скруглённая карточка
   (`CONTENT_GAP = 8`, `CONTENT_RADIUS = 12`, HWND-регион `CreateRoundRectRgn`)
   с фоном `--bg` и тонким кольцом; контент-браузеры инсетятся в
-  `host::current_layout` после сдвига под bookmarks bar; Top-раскладка не
-  изменена, F11/fullscreen сбрасывает регион и отступы; смена стиля/акцента
+  `host::current_layout`; Top-раскладка не изменена, F11/fullscreen
+  сбрасывает регион и отступы; смена стиля/акцента
   сразу перекрашивает панель (реактивные токены темы в `ui/src/app.css`).
 - **Split view (Zen-style) — готово:** окно делится на две панели: активная
   вкладка слева, вторая (`split.second`) справа, между ними зазор 6 CSS px, в
@@ -423,7 +440,7 @@ bam/
 │  ├─ ipc/      типизированный протокол UI <-> shell (serde, camelCase)
 │  ├─ transfer/ формат .bam: ключ настроек (+закладки), полный снимок (+Bam Library), Argon2id + XChaCha20
 │  └─ xtask/    сборка бандла `cargo run -p bam-xtask -- bundle [--release]`
-├─ ui/          Svelte 5 + Vite 8 + TypeScript (index.html — UI, menu.html — меню «⋮», findbar.html — поиск по странице)
+├─ ui/          Svelte 5 + Vite 8 + TypeScript (index.html — UI, menu.html — меню «⋮», findbar.html — поиск по странице, bookmarks.html — окно закладок)
 ├─ lists/       фильтр-листы adblock (*.txt) + resources.json (scriptlet/redirect), копируются в <bundle>/lists
 └─ Cargo.toml
 ```
@@ -446,9 +463,12 @@ bam/
 │ │  └────────────────────────────────────────────────────────────────┘  │ │
 │ └───────────────────────────────────────────────────────────────────────┘ │
 └────────────────────────────────────────────────────────────────────────────┘
-   ┌─ popup-окно меню «⋮» (WS_POPUP, CEF-браузер Menu, menu.html) ─┐
-   │  New Tab/Window · Bookmarks · History · Downloads · Settings… │
-   └───────────────────────────────────────────────────────────────┘
+   ┌─ popup-окно меню «⋮» (WS_POPUP, CEF-браузер Menu, menu.html) ─────┐
+   │  New Tab/Window · History · Downloads · Extensions · Settings…     │
+   └────────────────────────────────────────────────────────────────────┘
+   ┌─ popup-окно закладок (WS_POPUP, CEF-браузер Bookmarks) ────────────┐
+   │  сетка квадратных иконок сайтов с подписями (клик — новая вкладка) │
+   └────────────────────────────────────────────────────────────────────┘
    ┌─ popup-окно find bar (WS_POPUP, CEF-браузер FindBar) ─────────┐
    │  [🔍 Find in page   0/4  Aa  ^  v  ×]  (правый верх контента) │
    └───────────────────────────────────────────────────────────────┘
@@ -459,7 +479,8 @@ bam/
 find bar; общий реестр окон и глобальные настройки живут в `tabs.rs`
 (`Registry`). В split view контент-область делится на две панели с зазором
 6 px, в котором UI-страница рисует разделитель. Попап-страницы (`menu.html`,
-`findbar.html`) не могут быть частью UI-документа: контент-браузеры — отдельные
+`findbar.html`, `bookmarks.html`) не могут быть частью UI-документа:
+контент-браузеры — отдельные
 HWND поверх UI-браузера, поэтому меню и find bar — собственные окна с
 собственными CEF-браузерами.
 
@@ -489,7 +510,7 @@ HWND поверх UI-браузера, поэтому меню и find bar — �
   свои мьютексы во время `on_query_str`, и синхронные вызовы CEF изнутри
   (например `LoadURL` → `OnBeforeBrowse`) приводили бы к самодедлоку.
   `ShellHandler` принимает запросы только от доверенных UI-браузеров
-  (основной UI, меню-попап и find bar) и выполняет команду в контексте окна,
+  (основной UI, меню-попап, find bar и окно закладок) и выполняет команду в контексте окна,
   которому принадлежит этот браузер; контент-страницы команды shell не видят.
 - **Закрытие вкладки:** уничтожается HWND контент-браузера (`DestroyWindow`),
   CEF шлёт `on_before_close` только ему. `CefBrowserHost::CloseBrowser` для
@@ -542,13 +563,17 @@ cargo test -p bam --lib            # adblock (Shield) + extensions
 сессия v2 (несколько окон, миграция v1, битый/чужой файл, атомарная замена),
 настройки профиля (дефолты и приватность, частичный/битый файл, тумблер
 сайтов, поисковики, `UiState` и его клампы 180–480 / 36–64 / 28–48,
-`sidebarSide` top/left/right, темы/акцент, `showBookmarksBar`, camelCase),
-библиотека (`bookmarks.json`: toggle/rename/remove, `history.jsonl`:
-append/load/remove/clear/prune, `downloads.json`: round-trip и `interrupted`
-при загрузке), нормализация URL для всех 6 поисковиков; `bam-ipc`: round-trip
+`sidebarSide` top/left/right, темы/акцент, camelCase),
+библиотека (`bookmarks.json`: toggle/rename/remove, иконки `icon`,
+`customTitle` и авто-обновление заголовка, legacy-файлы без новых полей,
+`history.jsonl`: append/load/remove/clear/prune, `downloads.json`: round-trip
+и `interrupted` при загрузке), нормализация URL для всех 6 поисковиков;
+`bam-ipc`: round-trip
 и точный JSON-формат команд (camelCase, `tabId`, `toggleShield`,
 `setShieldEnabled`, `updateUi`, `setOverlay`, `setSearchEngine`, `toggleMenu`,
-`closeMenu`, `menuAction`, `resizeMenu`, `pickExportKey`, `applyKey`,
+`closeMenu`, `menuAction`, `resizeMenu`, `toggleBookmarksPanel`,
+`closeBookmarksPanel`, `resizeBookmarksPanel`, `requestBookmarks`,
+`pickExportKey`, `applyKey`,
 `pickExportSnapshot`, `decryptSnapshot`, `find`/`closeFind`, `newWindow`,
 `splitTab`/`unsplitTab`/`setSplitRatio`/`unsplit`/`moveTab`, библиотечные
 команды), события `tabsChanged` (со `split`), `uiChanged`,
@@ -560,8 +585,9 @@ append/load/remove/clear/prune, `downloads.json`: round-trip и `interrupted`
 вредоносные KDF-параметры, zip-slip, лимиты, сбор/применение данных профиля с
 исключением кэшей, идемпотентная замена данных). `bam` lib: Shield-движок
 (блокировка/`$redirect`/`$removeparam`, скриплеты и процедурные фильтры) и
-Bam Extensions (match-паттерны, SHA-256/base64, id, парсинг манифеста).
-Всего 85 + 7 = 92 теста.
+Bam Extensions (match-паттерны, SHA-256/base64, id, парсинг манифеста) и
+вспомогательные функции иконок закладок (sniff/data URL, origin, кэш pageIcon).
+Всего 47 + 10 + 13 + 16 = 86 + 9 = 95 тестов.
 
 ## Известные ограничения
 
@@ -589,6 +615,11 @@ Bam Extensions (match-паттерны, SHA-256/base64, id, парсинг ма�
   несовместима (манифест фиксирует версию Bam/формата, но не блокирует импорт);
   хранятся 3 последних автобэкапа в `backups/`; диалоги можно подменить
   dev-хуком `BAM_DIALOG_PATH` (для автотестов).
+- **Закладки:** иконка сайта скачивается один раз через WinHTTP из
+  `<link rel="icon">`/`/favicon.ico` (лимит 32 КБ; PNG/ICO/JPEG/GIF/WebP/SVG);
+  если сайт недоступен или иконка больше лимита — буква на цветной плитке.
+  Окно закладок — ещё один CEF-браузер (как меню), поэтому на время его
+  открытия появляется дополнительный renderer.
 - **Narrow-сайдбар:** при ширине < 240 px и сайдбаре справа (или в Top-режиме)
   бренд «Bam» скрывается (остаётся иконка), чтобы не пересекаться с кнопками окна.
 - **Меню «⋮» и Settings:** меню — отдельное popup-окно с CEF-браузером (на

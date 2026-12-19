@@ -25,8 +25,8 @@
   } from './lib/bridge'
 
   // In-UI overlay pages: the Settings dialog and the internal library pages
-  // (Bookmarks / History / Downloads / Extensions). Only one is open at a time.
-  type Panel = 'none' | 'settings' | 'bookmarks' | 'history' | 'downloads' | 'extensions'
+  // (History / Downloads / Extensions). Only one is open at a time.
+  type Panel = 'none' | 'settings' | 'history' | 'downloads' | 'extensions'
 
   let tabs = $state<TabInfo[]>([])
   let activeId = $state<number | null>(null)
@@ -42,10 +42,7 @@
   let historyEntries = $state<HistoryEntryInfo[]>([])
   let downloads = $state<DownloadInfo[]>([])
   let downloadsAsk = $state(true)
-  let librarySearch = $state('')
   let historySearch = $state('')
-  let renamingId = $state<number | null>(null)
-  let renameValue = $state('')
   // Split view (Zen-style): `split` mirrors the shell's split state of this
   // window; `splitRatio` is tracked locally while dragging the separator.
   let split = $state<SplitInfo | null>(null)
@@ -200,7 +197,6 @@
     | 'adblockEnabled'
     | 'showNewTabButton'
     | 'alwaysShowTabClose'
-    | 'showBookmarksBar'
   type SettingItem = {
     cat: SettingsTab
     group: string
@@ -319,15 +315,6 @@
       label: 'Always show tab close buttons',
       hint: 'Otherwise they appear on hover and on the active tab',
       keywords: 'close x button hover tabs',
-    },
-    {
-      cat: 'appearance',
-      group: 'Bookmarks',
-      kind: 'toggle',
-      id: 'showBookmarksBar',
-      label: 'Show the bookmarks bar',
-      hint: 'A slim bar with your bookmarks under the toolbar (click a bookmark to open it)',
-      keywords: 'bookmarks bar favorites star',
     },
     {
       cat: 'widgets',
@@ -600,6 +587,12 @@
   let menuOpen = $state(false)
   let lastMenuClosedAt = 0
   let moreBtnEl: HTMLButtonElement | undefined = $state()
+  // Bookmarks popup: opens from the bottom-left corner button (sidebar
+  // layouts) or the toolbar button (Top layout), anchored to that button.
+  let bookmarksOpen = $state(false)
+  let lastBookmarksClosedAt = 0
+  let bookmarksBtnEl: HTMLButtonElement | undefined = $state()
+  let bookmarksToolBtnEl: HTMLButtonElement | undefined = $state()
 
   // ── Transfer & Backup (settings key + full snapshot) ─────────────────
   let transferPreview = $state<TransferPreview | null>(null)
@@ -732,6 +725,11 @@
       menuOpen = false
       lastMenuClosedAt = performance.now()
     }
+    window.__bamToggleBookmarks = () => toggleBookmarksPanel()
+    window.__bamBookmarksClosed = () => {
+      bookmarksOpen = false
+      lastBookmarksClosedAt = performance.now()
+    }
     window.__bamFullscreen = (on: boolean) => {
       fullscreen = on
     }
@@ -747,6 +745,8 @@
       window.__bamOpenSettings = undefined
       window.__bamOpenPage = undefined
       window.__bamMenuClosed = undefined
+      window.__bamToggleBookmarks = undefined
+      window.__bamBookmarksClosed = undefined
       window.__bamFullscreen = undefined
     }
   })
@@ -779,20 +779,11 @@
     void send({ type: 'requestShieldConfig' })
   }
 
-  // ── Library pages (bookmarks / history / downloads) ──────────────────
+  // ── Library pages (history / downloads) ──────────────────────────────
 
   const isBookmarked = $derived(
     !!activeTab && bookmarks.some((bookmark) => bookmark.url === activeTab!.url),
   )
-
-  const filteredBookmarks = $derived.by(() => {
-    const q = librarySearch.trim().toLowerCase()
-    const list = [...bookmarks].sort((a, b) => b.createdAt - a.createdAt)
-    if (!q) return list
-    return list.filter((bookmark) =>
-      `${bookmark.title} ${bookmark.url}`.toLowerCase().includes(q),
-    )
-  })
 
   function dayKey(unix: number): string {
     const d = new Date(unix * 1000)
@@ -842,16 +833,9 @@
   }
 
   function openPageFromShell(page: string) {
-    if (
-      page === 'bookmarks' ||
-      page === 'history' ||
-      page === 'downloads' ||
-      page === 'extensions'
-    ) {
+    if (page === 'history' || page === 'downloads' || page === 'extensions') {
       panel = page
-      librarySearch = ''
       historySearch = ''
-      renamingId = null
       menuOpen = false
     }
   }
@@ -859,22 +843,6 @@
   function openUrl(url: string) {
     closePanel()
     void send({ type: 'navigate', url })
-  }
-
-  function openUrlNewTab(url: string) {
-    closePanel()
-    void send({ type: 'newTab', url })
-  }
-
-  function startRename(bookmark: BookmarkInfo) {
-    renamingId = bookmark.id
-    renameValue = bookmark.title
-  }
-
-  function saveRename(id: number) {
-    const title = renameValue.trim()
-    renamingId = null
-    if (title) void send({ type: 'renameBookmark', id, title })
   }
 
   function setDownloadsAsk(ask: boolean) {
@@ -1308,12 +1276,36 @@
     })
   }
 
+  function bookmarksButtonRect(): DOMRect | null {
+    for (const el of [bookmarksBtnEl, bookmarksToolBtnEl]) {
+      if (!el) continue
+      const rect = el.getBoundingClientRect()
+      if (rect.width > 0 && rect.height > 0) return rect
+    }
+    return null
+  }
+
+  function toggleBookmarksPanel() {
+    if (performance.now() - lastBookmarksClosedAt < 250) return
+    const rect = bookmarksButtonRect()
+    if (!rect) return
+    bookmarksOpen = true
+    void send({
+      type: 'toggleBookmarksPanel',
+      anchor: {
+        x: Math.round(rect.left),
+        y: Math.round(rect.top),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+      },
+    })
+  }
+
   function toggleOn(id: SettingId | undefined): boolean {
     if (id === 'adblockEnabled') return adblockEnabled
     if (id === 'sidebarShieldWidget') return ui.sidebarShieldWidget
     if (id === 'showNewTabButton') return ui.showNewTabButton
     if (id === 'alwaysShowTabClose') return ui.alwaysShowTabClose
-    if (id === 'showBookmarksBar') return ui.showBookmarksBar
     return false
   }
 
@@ -1322,7 +1314,6 @@
     else if (id === 'sidebarShieldWidget') updateUi({ sidebarShieldWidget: !ui.sidebarShieldWidget })
     else if (id === 'showNewTabButton') updateUi({ showNewTabButton: !ui.showNewTabButton })
     else if (id === 'alwaysShowTabClose') updateUi({ alwaysShowTabClose: !ui.alwaysShowTabClose })
-    else if (id === 'showBookmarksBar') updateUi({ showBookmarksBar: !ui.showBookmarksBar })
   }
 
   function closePanel() {
@@ -1545,36 +1536,52 @@
 
     <div class="sidebar-spacer" onpointerdown={startDrag} role="presentation"></div>
 
-    {#if ui.sidebarShieldWidget}
+    {#if !tabsOnTop || ui.sidebarShieldWidget}
       <div class="sidebar-footer">
-        <button
-          class="shield-card"
-          class:off={!shieldOn}
-          disabled={!canToggleShield}
-          title={canToggleShield
-            ? shieldOn
-              ? 'Pause shield on this site'
-              : 'Enable shield on this site'
-            : 'Shield'}
-          onclick={toggleShield}
-        >
-          <span class="shield-icon" aria-hidden="true">
-            <svg viewBox="0 0 16 16" width="15" height="15"><path d="M8 1.6l5 1.9v4.3c0 3-2.1 5.2-5 6.6-2.9-1.4-5-3.6-5-6.6V3.5l5-1.9z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></svg>
-          </span>
-          <span class="shield-text">
-            <span class="shield-title">Shield</span>
-            <span class="shield-sub">
-              {#if !adblockEnabled}
-                Shield paused
-              {:else if shieldOn}
-                {blocked} {blocked === 1 ? 'request' : 'requests'} blocked
-              {:else}
-                Paused on this site
-              {/if}
+        {#if ui.sidebarShieldWidget}
+          <button
+            class="shield-card"
+            class:off={!shieldOn}
+            disabled={!canToggleShield}
+            title={canToggleShield
+              ? shieldOn
+                ? 'Pause shield on this site'
+                : 'Enable shield on this site'
+              : 'Shield'}
+            onclick={toggleShield}
+          >
+            <span class="shield-icon" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="15" height="15"><path d="M8 1.6l5 1.9v4.3c0 3-2.1 5.2-5 6.6-2.9-1.4-5-3.6-5-6.6V3.5l5-1.9z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></svg>
             </span>
-          </span>
-          <span class="switch" aria-hidden="true"><span class="switch-knob"></span></span>
-        </button>
+            <span class="shield-text">
+              <span class="shield-title">Shield</span>
+              <span class="shield-sub">
+                {#if !adblockEnabled}
+                  Shield paused
+                {:else if shieldOn}
+                  {blocked} {blocked === 1 ? 'request' : 'requests'} blocked
+                {:else}
+                  Paused on this site
+                {/if}
+              </span>
+            </span>
+            <span class="switch" aria-hidden="true"><span class="switch-knob"></span></span>
+          </button>
+        {/if}
+        {#if !tabsOnTop}
+          <button
+            bind:this={bookmarksBtnEl}
+            class="bookmarks-corner-btn"
+            class:active={bookmarksOpen}
+            aria-label="Bookmarks"
+            aria-haspopup="dialog"
+            aria-expanded={bookmarksOpen}
+            title="Bookmarks (Ctrl+B)"
+            onclick={toggleBookmarksPanel}
+          >
+            <svg viewBox="0 0 16 16" width="16" height="16"><path d="M4 2.2h8a1 1 0 0 1 1 1v10.6l-5-3.1-5 3.1V3.2a1 1 0 0 1 1-1z" fill={bookmarksOpen ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" /></svg>
+          </button>
+        {/if}
       </div>
     {/if}
   </aside>
@@ -1608,6 +1615,20 @@
       ondblclick={() => control('maximizeToggle')}
     >
       <div class="nav-group">
+        {#if tabsOnTop}
+          <button
+            bind:this={bookmarksToolBtnEl}
+            class="nav-btn bookmarks-top-btn"
+            class:active={bookmarksOpen}
+            aria-label="Bookmarks"
+            aria-haspopup="dialog"
+            aria-expanded={bookmarksOpen}
+            title="Bookmarks (Ctrl+B)"
+            onclick={toggleBookmarksPanel}
+          >
+            <svg viewBox="0 0 16 16" width="15" height="15"><path d="M4 2.2h8a1 1 0 0 1 1 1v10.6l-5-3.1-5 3.1V3.2a1 1 0 0 1 1-1z" fill={bookmarksOpen ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" /></svg>
+          </button>
+        {/if}
         <button class="nav-btn" aria-label="Back" disabled={isNewTab} onclick={() => send({ type: 'back' })}>
           <svg viewBox="0 0 16 16" width="15" height="15"><path d="M9.8 3.4L5.2 8l4.6 4.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
         </button>
@@ -1700,26 +1721,6 @@
         </button>
       </div>
     </header>
-
-    {#if ui.showBookmarksBar}
-      <div class="bm-bar" role="toolbar" aria-label="Bookmarks bar">
-        {#if bookmarks.length === 0}
-          <span class="bm-empty">Bookmarks you add with the star appear here</span>
-        {:else}
-          {#each [...bookmarks].sort((a, b) => b.createdAt - a.createdAt) as bookmark (bookmark.id)}
-            <button
-              type="button"
-              class="bm-item"
-              title={bookmark.url}
-              onclick={() => openUrl(bookmark.url)}
-            >
-              <span class="bm-dot" aria-hidden="true">{bookmark.title.trim().charAt(0).toUpperCase() || '★'}</span>
-              <span class="bm-label">{bookmark.title}</span>
-            </button>
-          {/each}
-        {/if}
-      </div>
-    {/if}
 
     <main class="viewport">
       {#if panel === 'settings'}
@@ -2285,64 +2286,19 @@
             </div>
           </div>
         </div>
-      {:else if panel === 'bookmarks' || panel === 'history' || panel === 'downloads'}
+      {:else if panel === 'history' || panel === 'downloads'}
         <div class="settings-overlay" role="presentation" onpointerdown={onOverlayDown}>
           <div class="settings-window library-window" role="dialog" aria-modal="true" aria-label={panel}>
             <div class="library-head">
               <h2 class="library-title">
-                {panel === 'bookmarks' ? 'Bookmarks' : panel === 'history' ? 'History' : 'Downloads'}
+                {panel === 'history' ? 'History' : 'Downloads'}
               </h2>
               <button class="panel-close" aria-label="Close" title="Close (Esc)" onclick={closePanel}>
                 <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
               </button>
             </div>
             <div class="library-scroll">
-              {#if panel === 'bookmarks'}
-                <div class="library-bar">
-                  <input class="library-search" type="text" placeholder="Search bookmarks" aria-label="Search bookmarks" spellcheck="false" autocomplete="off" bind:value={librarySearch} />
-                  <span class="library-count">{filteredBookmarks.length} {filteredBookmarks.length === 1 ? 'bookmark' : 'bookmarks'}</span>
-                </div>
-                {#if filteredBookmarks.length === 0}
-                  <div class="library-empty">
-                    <p>{bookmarks.length === 0 ? 'No bookmarks yet.' : 'Nothing matches your search.'}</p>
-                    {#if bookmarks.length === 0}
-                      <p class="library-empty-sub">Click the star in the toolbar to save the current page here.</p>
-                    {/if}
-                  </div>
-                {:else}
-                  {#each filteredBookmarks as bookmark (bookmark.id)}
-                    <div class="lib-row">
-                      <span class="lib-badge" aria-hidden="true">{bookmark.title.trim().charAt(0).toUpperCase() || '★'}</span>
-                      {#if renamingId === bookmark.id}
-                        <!-- svelte-ignore a11y_autofocus -->
-                        <input
-                          class="lib-rename"
-                          autofocus
-                          aria-label="Bookmark title"
-                          bind:value={renameValue}
-                          onkeydown={(e) => {
-                            if (e.key === 'Enter') saveRename(bookmark.id)
-                            if (e.key === 'Escape') {
-                              e.stopPropagation()
-                              renamingId = null
-                            }
-                          }}
-                        />
-                        <button class="lib-btn primary" onclick={() => saveRename(bookmark.id)}>Save</button>
-                        <button class="lib-btn" onclick={() => (renamingId = null)}>Cancel</button>
-                      {:else}
-                        <button class="lib-main" title={bookmark.url} onclick={() => openUrl(bookmark.url)}>
-                          <span class="lib-title">{bookmark.title}</span>
-                          <span class="lib-url">{bookmark.url}</span>
-                        </button>
-                        <button class="lib-btn" title="Open in new tab" aria-label="Open in new tab" onclick={() => openUrlNewTab(bookmark.url)}>↗</button>
-                        <button class="lib-btn" title="Rename" aria-label="Rename bookmark" onclick={() => startRename(bookmark)}>✎</button>
-                        <button class="lib-btn danger" title="Remove" aria-label="Remove bookmark" onclick={() => send({ type: 'removeBookmark', id: bookmark.id })}>×</button>
-                      {/if}
-                    </div>
-                  {/each}
-                {/if}
-              {:else if panel === 'history'}
+              {#if panel === 'history'}
                 <div class="library-bar">
                   <input class="library-search" type="text" placeholder="Search history" aria-label="Search history" spellcheck="false" autocomplete="off" bind:value={historySearch} />
                   <span class="library-count">{historyEntries.length} visits</span>
@@ -5534,5 +5490,38 @@
     justify-content: flex-end;
     gap: 8px;
     margin-top: 4px;
+  }
+
+  /* ── Bookmarks popup button (bottom-left corner / Top toolbar) ─────── */
+
+  .bookmarks-corner-btn {
+    align-self: flex-start;
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--text) 4%, transparent);
+    color: var(--text-soft);
+    transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+
+  .bookmarks-corner-btn:hover {
+    background: var(--surface-hover);
+    border-color: var(--border-strong);
+    color: var(--text);
+  }
+
+  .bookmarks-corner-btn.active {
+    background: var(--accent-soft);
+    border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+    color: var(--accent);
+  }
+
+  .bookmarks-top-btn.active {
+    background: var(--surface-active);
+    color: var(--accent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent);
   }
 </style>

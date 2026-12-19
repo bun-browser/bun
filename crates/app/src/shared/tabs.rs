@@ -1102,6 +1102,22 @@ pub fn handle_command(window: WindowId, cmd: UiCommand) -> Result<(), String> {
             host::start_element_picker(window);
             Ok(())
         }
+        UiCommand::ToggleBookmarksPanel { anchor } => {
+            host::toggle_bookmarks_panel(window, anchor);
+            Ok(())
+        }
+        UiCommand::CloseBookmarksPanel => {
+            host::close_bookmarks_panel(window);
+            Ok(())
+        }
+        UiCommand::ResizeBookmarksPanel { height } => {
+            host::resize_bookmarks_panel(window, height);
+            Ok(())
+        }
+        UiCommand::RequestBookmarks => {
+            super::library::emit_bookmarks();
+            Ok(())
+        }
         UiCommand::RequestExtensions => {
             extensions::emit_extensions();
             Ok(())
@@ -1168,7 +1184,6 @@ fn menu_action(window: WindowId, action: MenuAction) -> Result<(), String> {
             host::open_window();
             Ok(())
         }
-        MenuAction::Bookmarks => open_page(window, "bookmarks"),
         MenuAction::History => open_page(window, "history"),
         MenuAction::Downloads => open_page(window, "downloads"),
         MenuAction::Extensions => open_page(window, "extensions"),
@@ -1182,12 +1197,13 @@ fn menu_action(window: WindowId, action: MenuAction) -> Result<(), String> {
     }
 }
 
-/// Opens one of the internal library pages (Bookmarks / History / Downloads)
+/// Opens one of the internal library pages (History / Downloads / Extensions)
 /// in `window`: hides content browsers and tells the UI to show the page.
 pub fn open_page(window: WindowId, name: &str) -> Result<(), String> {
     touch_window(window);
     host::close_menu(window);
     host::close_findbar(window);
+    host::close_bookmarks_panel(window);
     extensions::close_popup();
     let browsers = {
         let mut guard = REGISTRY.lock().map_err(|_| "tabs state poisoned")?;
@@ -1201,7 +1217,6 @@ pub fn open_page(window: WindowId, name: &str) -> Result<(), String> {
     }
     host::focus_ui(window);
     match name {
-        "bookmarks" => super::library::emit_bookmarks(),
         "history" => super::library::emit_history(),
         "downloads" => super::library::emit_downloads(),
         "extensions" => extensions::emit_extensions(),
@@ -1222,6 +1237,7 @@ pub fn open_settings(window: WindowId, section: &str) -> Result<(), String> {
     touch_window(window);
     host::close_menu(window);
     host::close_findbar(window);
+    host::close_bookmarks_panel(window);
     extensions::close_popup();
     let browsers = {
         let mut guard = REGISTRY.lock().map_err(|_| "tabs state poisoned")?;
@@ -1247,6 +1263,7 @@ pub fn open_settings(window: WindowId, section: &str) -> Result<(), String> {
 pub fn set_overlay(window: WindowId, visible: bool) -> Result<(), String> {
     if visible {
         host::close_findbar(window);
+        host::close_bookmarks_panel(window);
         extensions::close_popup();
     }
     let browsers = {
@@ -1634,7 +1651,7 @@ pub fn active_web_page(window: WindowId) -> Option<(String, String)> {
     let tab = state.tab(state.active)?;
     if tab.url.starts_with("http://") || tab.url.starts_with("https://") {
         let title = if tab.title.trim().is_empty() {
-            tab.url.clone()
+            bam_core::url::host_of(&tab.url).unwrap_or_else(|| tab.url.clone())
         } else {
             tab.title.clone()
         };
@@ -1690,6 +1707,7 @@ pub fn extension_new_tab(window: WindowId, url: Option<&str>) -> Option<(u32, St
     touch_window(window);
     host::close_menu(window);
     host::close_findbar(window);
+    host::close_bookmarks_panel(window);
     extensions::close_popup();
     let (tab_id, target, to_hide) = {
         let mut guard = REGISTRY.lock().ok()?;
@@ -1782,6 +1800,7 @@ pub fn navigate_active(window: WindowId, input: &str) -> Result<(), String> {
     touch_window(window);
     host::close_menu(window);
     host::close_findbar(window);
+    host::close_bookmarks_panel(window);
     extensions::close_popup();
     let engine = REGISTRY
         .lock()
@@ -1864,6 +1883,7 @@ pub fn new_tab(window: WindowId, url: Option<&str>) {
     touch_window(window);
     host::close_menu(window);
     host::close_findbar(window);
+    host::close_bookmarks_panel(window);
     extensions::close_popup();
     let to_hide = {
         let Ok(mut guard) = REGISTRY.lock() else {
@@ -1901,6 +1921,7 @@ pub fn activate_tab(window: WindowId, tab_id: TabId) {
     touch_window(window);
     host::close_menu(window);
     host::close_findbar(window);
+    host::close_bookmarks_panel(window);
     extensions::close_popup();
     enum Plan {
         Swapped {
@@ -2047,6 +2068,7 @@ pub fn activate_tab(window: WindowId, tab_id: TabId) {
 pub fn close_tab(window: WindowId, tab_id: TabId) {
     host::close_menu(window);
     host::close_findbar(window);
+    host::close_bookmarks_panel(window);
     extensions::close_popup();
     struct Closed {
         destroyed: Option<Browser>,

@@ -18,6 +18,7 @@ export default defineConfig({
         main: 'index.html',
         menu: 'menu.html',
         findbar: 'findbar.html',
+        bookmarks: 'bookmarks.html',
       },
     },
   },

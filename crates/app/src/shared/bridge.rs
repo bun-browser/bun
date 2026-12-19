@@ -238,6 +238,25 @@ impl BrowserSideHandler for CosmeticHandler {
             post_task(ThreadId::UI, Some(&mut task));
             return true;
         }
+        if kind == "pageIcon" {
+            // Content-side helper reports the page's declared favicon URL.
+            let page_url = frame
+                .as_ref()
+                .map(|frame| CefString::from(&frame.url()).to_string())
+                .unwrap_or_default();
+            if !(page_url.starts_with("http://") || page_url.starts_with("https://")) {
+                return false;
+            }
+            let icon = value
+                .get("icon")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            super::library::remember_page_icon(&page_url, &icon);
+            let mut task = SendQueryResponse::new(callback, "{}".to_string());
+            post_task(ThreadId::UI, Some(&mut task));
+            return true;
+        }
         if kind != "cosmetic" {
             return false;
         }

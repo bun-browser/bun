@@ -1017,6 +1017,131 @@ mod imp {
         }
     }
 
+    // ── Bookmarks popup window ────────────────────────────────────────────
+
+    const BOOKMARKS_POPUP_CLASS_NAME: &str = "BamBookmarksWindow";
+    static BOOKMARKS_POPUP_REGISTERED: AtomicBool = AtomicBool::new(false);
+
+    /// WndProc of the frameless bookmarks popup: closes on loss of activation
+    /// (click outside) or WM_CLOSE (Esc / action).
+    unsafe extern "system" fn bookmarks_popup_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_ACTIVATE => {
+                if (wparam & 0xFFFF) == 0 {
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    return 0;
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            WM_CLOSE => {
+                host::close_bookmarks_by_popup_hwnd(hwnd as isize);
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    unsafe fn register_bookmarks_popup_class(instance: *mut core::ffi::c_void) -> Result<(), String> {
+        let class_name = wide(BOOKMARKS_POPUP_CLASS_NAME);
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(bookmarks_popup_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: instance,
+            hIcon: std::ptr::null_mut(),
+            hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
+            hbrBackground: CreateSolidBrush(MENU_BG_COLOR),
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: class_name.as_ptr(),
+            hIconSm: std::ptr::null_mut(),
+        };
+        if RegisterClassExW(&wc) == 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() != Some(1410) {
+                return Err(format!("RegisterClassExW (bookmarks) failed: {err}"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn create_bookmarks_popup_window(
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        owner: isize,
+        scale: f32,
+    ) -> Result<isize, String> {
+        unsafe {
+            let instance = GetModuleHandleW(std::ptr::null());
+            if !BOOKMARKS_POPUP_REGISTERED.swap(true, Ordering::SeqCst) {
+                if let Err(err) = register_bookmarks_popup_class(instance) {
+                    BOOKMARKS_POPUP_REGISTERED.store(false, Ordering::SeqCst);
+                    return Err(err);
+                }
+            }
+            let class_name = wide(BOOKMARKS_POPUP_CLASS_NAME);
+            let title = wide("Bam bookmarks");
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                class_name.as_ptr(),
+                title.as_ptr(),
+                WS_POPUP | WS_CLIPCHILDREN,
+                x,
+                y,
+                w,
+                h,
+                owner as HWND,
+                std::ptr::null_mut(),
+                instance,
+                std::ptr::null(),
+            );
+            if hwnd.is_null() {
+                return Err(format!(
+                    "CreateWindowExW (bookmarks) failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            apply_popup_region(hwnd, w, h, scale);
+            Ok(hwnd as isize)
+        }
+    }
+
+    pub fn show_bookmarks_popup_window(hwnd: isize) {
+        unsafe {
+            ShowWindow(hwnd as HWND, SW_SHOW);
+            SetForegroundWindow(hwnd as HWND);
+        }
+    }
+
+    pub fn destroy_bookmarks_popup_window(hwnd: isize) {
+        unsafe {
+            DestroyWindow(hwnd as HWND);
+        }
+    }
+
+    pub fn resize_bookmarks_popup_window(
+        hwnd: isize,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        scale: f32,
+    ) {
+        unsafe {
+            let raw = hwnd as HWND;
+            SetWindowPos(raw, std::ptr::null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            apply_popup_region(raw, w, h, scale);
+        }
+    }
+
     /// Converts a point in `owner`'s client coordinates to screen coordinates.
     pub fn client_to_screen(owner: isize, x: i32, y: i32) -> (i32, i32) {
         unsafe {

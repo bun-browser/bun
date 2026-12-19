@@ -6,6 +6,7 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use cef::*;
 use bam_core::library::{
     append_history, clear_history, load_history, prune_history, remove_history_entry, Bookmarks,
     DownloadRecord, Downloads, HistoryEntry, HISTORY_KEEP_ENTRIES, HISTORY_MAX_BYTES,
@@ -55,9 +56,240 @@ pub fn emit_bookmarks() {
                 title: bookmark.title.clone(),
                 url: bookmark.url.clone(),
                 created_at: bookmark.created_at,
+                icon: bookmark.icon.clone(),
             })
             .collect(),
     });
+}
+
+// ── Site icons (local cache stored as data: URLs in bookmarks.json) ─────
+
+/// Largest accepted favicon payload in raw bytes.
+const MAX_ICON_BYTES: usize = 32 * 1024;
+/// How many recently reported page icons are kept in memory.
+const PAGE_ICON_LIMIT: usize = 128;
+
+/// `(page url, icon url)` reported by content pages (`<link rel="icon">`).
+static PAGE_ICONS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+/// `(bookmark id, url)` pairs we already attempted to fetch this session, so
+/// broken sites are not retried on every popup open.
+static ICON_ATTEMPTS: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
+
+/// Remembers the icon URL declared by a loaded page (sent by the content-side
+/// `pageIcon` query). Only http(s) and small `data:image/` URLs are accepted.
+pub fn remember_page_icon(page_url: &str, icon_url: &str) {
+    let icon_url = icon_url.trim();
+    if page_url.is_empty() || icon_url.is_empty() || icon_url.len() > 2048 {
+        return;
+    }
+    let valid = icon_url.starts_with("http://")
+        || icon_url.starts_with("https://")
+        || icon_url.starts_with("data:image/");
+    if !valid {
+        return;
+    }
+    if let Ok(mut guard) = PAGE_ICONS.lock() {
+        guard.retain(|(url, _)| url != page_url);
+        guard.push((page_url.to_string(), icon_url.to_string()));
+        if guard.len() > PAGE_ICON_LIMIT {
+            let overflow = guard.len() - PAGE_ICON_LIMIT;
+            guard.drain(..overflow);
+        }
+    }
+}
+
+fn page_icon_for(page_url: &str) -> Option<String> {
+    PAGE_ICONS.lock().ok().and_then(|guard| {
+        guard
+            .iter()
+            .rev()
+            .find(|(url, _)| url == page_url)
+            .map(|(_, icon)| icon.clone())
+    })
+}
+
+fn icon_origin(page_url: &str) -> Option<String> {
+    let (scheme, rest) = page_url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() {
+        return None;
+    }
+    Some(format!("{scheme}://{authority}/"))
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// Detects a supported image type from its leading bytes.
+fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 8 && bytes[..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
+        return Some("image/png");
+    }
+    if bytes.len() >= 4 && bytes[..4] == [0x00, 0x00, 0x01, 0x00] {
+        return Some("image/x-icon");
+    }
+    if bytes.len() >= 3 && bytes[..3] == [0xFF, 0xD8, 0xFF] {
+        return Some("image/jpeg");
+    }
+    if bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a") {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    let head = &bytes[..bytes.len().min(512)];
+    let text = String::from_utf8_lossy(head).trim_start().to_ascii_lowercase();
+    if text.starts_with("<svg") || (text.starts_with("<?xml") && text.contains("<svg")) {
+        return Some("image/svg+xml");
+    }
+    None
+}
+
+fn icon_data_url(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES {
+        return None;
+    }
+    let mime = sniff_image_mime(bytes)?;
+    Some(format!("data:{mime};base64,{}", base64_encode(bytes)))
+}
+
+/// Resolves the icon for `page_url`: remembered page icon first, then
+/// `<origin>/favicon.ico`. Runs on a background worker thread.
+fn fetch_icon(page_url: &str) -> Option<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(icon) = page_icon_for(page_url) {
+        if icon.starts_with("data:image/") {
+            if icon.len() <= MAX_ICON_BYTES * 2 {
+                return Some(icon);
+            }
+        } else if icon.starts_with("http://") || icon.starts_with("https://") {
+            candidates.push(icon);
+        }
+    }
+    if let Some(origin) = icon_origin(page_url) {
+        let fallback = format!("{origin}favicon.ico");
+        if !candidates.contains(&fallback) {
+            candidates.push(fallback);
+        }
+    }
+    for candidate in candidates {
+        if let Ok(bytes) = super::http::get(&candidate, MAX_ICON_BYTES) {
+            if let Some(url) = icon_data_url(&bytes) {
+                return Some(url);
+            }
+        }
+    }
+    None
+}
+
+wrap_task! {
+    struct SetBookmarkIconTask {
+        id: u64,
+        url: String,
+        icon: Option<String>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let Some(icon) = &self.icon else {
+                return;
+            };
+            let path = bookmarks_path();
+            let mut bookmarks = Bookmarks::load(&path);
+            let Some(bookmark) = bookmarks.items.iter().find(|b| b.id == self.id) else {
+                return;
+            };
+            if bookmark.url != self.url {
+                return;
+            }
+            if bookmarks.set_icon(self.id, Some(icon.clone())) {
+                if let Err(err) = bookmarks.save(&path) {
+                    host::host_log(&format!("bookmarks save failed: {err}"));
+                    return;
+                }
+                host::host_log(&format!("bookmark icon cached: {}", self.url));
+                emit_bookmarks();
+            }
+        }
+    }
+}
+
+/// Starts background favicon lookups for the given `(id, url)` pairs that have
+/// not been attempted yet this session.
+fn schedule_icon_fetches(targets: Vec<(u64, String)>) {
+    let mut todo = Vec::new();
+    for (id, url) in targets {
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            continue;
+        }
+        let attempt = {
+            let Ok(mut guard) = ICON_ATTEMPTS.lock() else {
+                return;
+            };
+            if guard.iter().any(|(bid, burl)| *bid == id && *burl == url) {
+                false
+            } else {
+                guard.push((id, url.clone()));
+                true
+            }
+        };
+        if attempt {
+            todo.push((id, url));
+        }
+    }
+    if todo.is_empty() {
+        return;
+    }
+    let spawn = std::thread::Builder::new()
+        .name("bam-bookmark-icons".to_string())
+        .spawn(move || {
+            for (id, url) in todo {
+                let icon = fetch_icon(&url);
+                let mut task = SetBookmarkIconTask::new(id, url, icon);
+                post_task(ThreadId::UI, Some(&mut task));
+            }
+        });
+    if let Err(err) = spawn {
+        host::host_log(&format!("bookmark icon worker failed: {err}"));
+    }
+}
+
+/// Fetches icons for existing bookmarks that were saved before icons were
+/// cached (or by an older Bam version). Called when the bookmarks window opens.
+pub fn ensure_bookmark_icons() {
+    let bookmarks = Bookmarks::load(&bookmarks_path());
+    let targets: Vec<(u64, String)> = bookmarks
+        .items
+        .iter()
+        .filter(|b| b.icon.is_none())
+        .map(|b| (b.id, b.url.clone()))
+        .collect();
+    schedule_icon_fetches(targets);
 }
 
 /// Adds the active page of `window` to bookmarks or removes it if it is
@@ -79,6 +311,11 @@ pub fn toggle_bookmark_active(window: WindowId) {
         url
     ));
     emit_bookmarks();
+    if added {
+        if let Some(bookmark) = bookmarks.find_by_url(&url) {
+            schedule_icon_fetches(vec![(bookmark.id, bookmark.url.clone())]);
+        }
+    }
 }
 
 pub fn remove_bookmark(id: u64) {
@@ -126,7 +363,29 @@ pub fn record_visit(url: &str, title: &str) {
         return;
     }
     let title = title.trim();
+    let page_title = title;
     let title = if title.is_empty() { url } else { title };
+    // Keep automatically-titled bookmarks in sync with the visited page and
+    // lazily fetch missing icons for bookmarked sites.
+    if !page_title.is_empty() {
+        let path = bookmarks_path();
+        let mut bookmarks = Bookmarks::load(&path);
+        let changed = bookmarks.update_auto_title(url, page_title);
+        let missing_icon = bookmarks
+            .find_by_url(url)
+            .filter(|b| b.icon.is_none())
+            .map(|b| (b.id, b.url.clone()));
+        if changed {
+            if let Err(err) = bookmarks.save(&path) {
+                host::host_log(&format!("bookmarks save failed: {err}"));
+            } else {
+                emit_bookmarks();
+            }
+        }
+        if let Some(target) = missing_icon {
+            schedule_icon_fetches(vec![target]);
+        }
+    }
     let now = unix_now();
     if let Ok(mut last) = LAST_VISIT.lock() {
         if let Some((last_url, last_at)) = last.as_ref() {
@@ -455,4 +714,50 @@ pub fn clear_finished_downloads() {
         save_downloads(downloads);
     });
     emit_downloads();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icon_helpers_sniff_and_encode() {
+        let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
+        assert_eq!(sniff_image_mime(&png), Some("image/png"));
+        let url = icon_data_url(&png).unwrap();
+        assert!(url.starts_with("data:image/png;base64,"), "{url}");
+        assert_eq!(base64_encode(b"hello"), "aGVsbG8=");
+        assert_eq!(sniff_image_mime(b"<html>not an icon</html>"), None);
+        assert_eq!(icon_data_url(b"<html>"), None);
+        let big = vec![0u8; MAX_ICON_BYTES + 1];
+        assert_eq!(icon_data_url(&big), None);
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg'/>";
+        assert_eq!(sniff_image_mime(svg), Some("image/svg+xml"));
+        let ico = [0x00, 0x00, 0x01, 0x00];
+        assert_eq!(sniff_image_mime(&ico), Some("image/x-icon"));
+    }
+
+    #[test]
+    fn icon_origin_and_page_icon_cache() {
+        assert_eq!(
+            icon_origin("https://example.com/a/b?x=1").as_deref(),
+            Some("https://example.com/")
+        );
+        assert_eq!(
+            icon_origin("http://127.0.0.1:8765/page.html").as_deref(),
+            Some("http://127.0.0.1:8765/")
+        );
+        assert_eq!(icon_origin("bam://newtab"), None);
+        assert_eq!(icon_origin("file:///C:/x.html"), None);
+        remember_page_icon(
+            "https://icons-test.example/page",
+            "https://icons-test.example/i.png",
+        );
+        assert_eq!(
+            page_icon_for("https://icons-test.example/page").as_deref(),
+            Some("https://icons-test.example/i.png")
+        );
+        remember_page_icon("https://icons-test.example/bad", "javascript:alert(1)");
+        assert_eq!(page_icon_for("https://icons-test.example/bad"), None);
+    }
 }
