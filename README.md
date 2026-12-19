@@ -194,8 +194,9 @@
       left / Sidebar right — миниатюры окна, как в Zen), ширина сайдбара,
       «Reset to defaults»;
     - Appearance: высота тулбара 36–64 px, высота вкладок 28–48 px,
-      переключатели «Show the new tab button» и «Always show tab close
-      buttons»;
+      переключатели «Show the new tab button», «New tab button at the bottom»
+      (переносит «+ New tab» вниз сайдбара в Left/Right-раскладках; в Top
+      остаётся в полосе вкладок) и «Always show tab close buttons»;
     - Widgets: карточка Shield (счётчик, пауза на сайте / везде, статус),
       «Pin Shield to the sidebar»;
     - Privacy & Security: мастер-переключатель Shield, сводка защит, «Filter
@@ -203,7 +204,8 @@
     - Shortcuts: реальные горячие клавиши; About: движок и стек;
     - поиск фильтрует строки по всем разделам, Esc очищает поиск / закрывает;
   - значения `ui` (`sidebarSide`, `sidebarWidth`, `toolbarHeight`, `tabHeight`,
-    `sidebarShieldWidget`, `showNewTabButton`, `alwaysShowTabClose`) клампятся
+    `sidebarShieldWidget`, `showNewTabButton`, `newTabButtonBottom`,
+    `alwaysShowTabClose`) клампятся
     на стороне shell (180–480 / 36–64 / 28–48) и сохраняются в `settings.json`.
 - **Transfer & Backup (готово):** перенос браузера между устройствами без аккаунтов и
   облака — вручную, через файл `.bam` (zip с читаемым `manifest.json`). Раздел

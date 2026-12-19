@@ -196,6 +196,7 @@
     | 'sidebarShieldWidget'
     | 'adblockEnabled'
     | 'showNewTabButton'
+    | 'newTabButtonBottom'
     | 'alwaysShowTabClose'
   type SettingItem = {
     cat: SettingsTab
@@ -306,6 +307,15 @@
       label: 'Show the new tab button',
       hint: 'Show the + button next to the tab list',
       keywords: 'plus add create tab button',
+    },
+    {
+      cat: 'appearance',
+      group: 'Tabs',
+      kind: 'toggle',
+      id: 'newTabButtonBottom',
+      label: 'New tab button at the bottom',
+      hint: 'Place the + New tab button at the bottom of the sidebar (sidebar layouts)',
+      keywords: 'plus add create tab button bottom lower sidebar down',
     },
     {
       cat: 'appearance',
@@ -1305,6 +1315,7 @@
     if (id === 'adblockEnabled') return adblockEnabled
     if (id === 'sidebarShieldWidget') return ui.sidebarShieldWidget
     if (id === 'showNewTabButton') return ui.showNewTabButton
+    if (id === 'newTabButtonBottom') return ui.newTabButtonBottom
     if (id === 'alwaysShowTabClose') return ui.alwaysShowTabClose
     return false
   }
@@ -1313,6 +1324,7 @@
     if (id === 'adblockEnabled') setShieldEnabled(!adblockEnabled)
     else if (id === 'sidebarShieldWidget') updateUi({ sidebarShieldWidget: !ui.sidebarShieldWidget })
     else if (id === 'showNewTabButton') updateUi({ showNewTabButton: !ui.showNewTabButton })
+    else if (id === 'newTabButtonBottom') updateUi({ newTabButtonBottom: !ui.newTabButtonBottom })
     else if (id === 'alwaysShowTabClose') updateUi({ alwaysShowTabClose: !ui.alwaysShowTabClose })
   }
 
@@ -1471,7 +1483,7 @@
       </div>
     </div>
 
-    {#if ui.showNewTabButton}
+    {#if ui.showNewTabButton && (tabsOnTop || !ui.newTabButtonBottom)}
       <button class="new-tab" onclick={addTab} title="New tab (Ctrl+T)" aria-label="New tab">
         <svg viewBox="0 0 16 16" width="14" height="14"><path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
         <span>New tab</span>
@@ -1535,6 +1547,14 @@
     </nav>
 
     <div class="sidebar-spacer" onpointerdown={startDrag} role="presentation"></div>
+
+    {#if ui.showNewTabButton && !tabsOnTop && ui.newTabButtonBottom}
+      <button class="new-tab new-tab-bottom" onclick={addTab} title="New tab (Ctrl+T)" aria-label="New tab">
+        <svg viewBox="0 0 16 16" width="14" height="14"><path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
+        <span>New tab</span>
+        <kbd>Ctrl T</kbd>
+      </button>
+    {/if}
 
     {#if !tabsOnTop || ui.sidebarShieldWidget}
       <div class="sidebar-footer">
@@ -2937,6 +2957,10 @@
     background: var(--surface);
     border-color: color-mix(in srgb, var(--accent) 35%, transparent);
     color: var(--text);
+  }
+
+  .new-tab-bottom {
+    margin: 2px 10px 0;
   }
 
   .new-tab kbd {

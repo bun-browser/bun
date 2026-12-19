@@ -138,6 +138,9 @@ pub struct UiState {
     pub sidebar_shield_widget: bool,
     /// Show the "+" new-tab button next to the tab list.
     pub show_new_tab_button: bool,
+    /// Put the "+ New tab" button at the bottom of the sidebar instead of
+    /// above the tab list (sidebar layouts; ignored in Top mode).
+    pub new_tab_button_bottom: bool,
     /// Keep tab close buttons visible all the time (otherwise they show on
     /// hover and on the active tab).
     pub always_show_tab_close: bool,
@@ -158,6 +161,7 @@ impl Default for UiState {
             tab_height: 36,
             sidebar_shield_widget: false,
             show_new_tab_button: true,
+            new_tab_button_bottom: false,
             always_show_tab_close: false,
             accent_color: DEFAULT_ACCENT_COLOR.to_string(),
             surface_style: SurfaceStyle::Matte,
@@ -413,7 +417,16 @@ mod tests {
         assert_eq!(ui.sidebar_side, SidebarSide::Right);
         // Missing appearance switches fall back to their defaults.
         assert!(ui.show_new_tab_button);
+        assert!(!ui.new_tab_button_bottom);
         assert!(!ui.always_show_tab_close);
+        assert!(serde_json::to_string(&UiState::default())
+            .unwrap()
+            .contains("\"newTabButtonBottom\":false"));
+        let mut with_bottom = UiState::default();
+        with_bottom.new_tab_button_bottom = true;
+        assert!(serde_json::to_string(&with_bottom)
+            .unwrap()
+            .contains("\"newTabButtonBottom\":true"));
         let clamped = ui.clone().sanitized();
         assert_eq!(clamped.sidebar_width, SIDEBAR_WIDTH_RANGE.1);
         assert_eq!(clamped.toolbar_height, TOOLBAR_HEIGHT_RANGE.0);

@@ -37,6 +37,7 @@ export type UiState = {
   tabHeight: number
   sidebarShieldWidget: boolean
   showNewTabButton: boolean
+  newTabButtonBottom: boolean
   alwaysShowTabClose: boolean
   accentColor: string
   surfaceStyle: SurfaceStyle
@@ -50,6 +51,7 @@ export const DEFAULT_UI: UiState = {
   tabHeight: 36,
   sidebarShieldWidget: false,
   showNewTabButton: true,
+  newTabButtonBottom: false,
   alwaysShowTabClose: false,
   accentColor: '#9db8ff',
   surfaceStyle: 'matte',

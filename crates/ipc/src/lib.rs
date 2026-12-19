@@ -506,6 +506,7 @@ mod tests {
         assert!(json.contains("\"sidebarWidth\":256"), "{json}");
         assert!(json.contains("\"sidebarShieldWidget\":false"), "{json}");
         assert!(json.contains("\"showNewTabButton\":true"), "{json}");
+        assert!(json.contains("\"newTabButtonBottom\":false"), "{json}");
         assert!(json.contains("\"alwaysShowTabClose\":false"), "{json}");
         assert!(json.contains("\"accentColor\":\"#9db8ff\""), "{json}");
         assert!(json.contains("\"surfaceStyle\":\"matte\""), "{json}");
@@ -768,6 +769,7 @@ mod tests {
                     tab_height: 34,
                     sidebar_shield_widget: true,
                     show_new_tab_button: false,
+                    new_tab_button_bottom: true,
                     always_show_tab_close: true,
                     accent_color: "#ff8800".into(),
                     surface_style: bam_core::settings::SurfaceStyle::Glass,
