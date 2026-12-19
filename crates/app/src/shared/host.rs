@@ -1,7 +1,7 @@
 //! Browser-process host: CEF application hooks, browser registry, and the
 //! glue between CEF callbacks, the native window and the tab model.
 
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use cef::wrapper::message_router::{
@@ -11,6 +11,7 @@ use cef::wrapper::message_router::{
 use cef::*;
 use bam_ipc::TabId;
 
+use super::tabs::WindowId;
 use super::{adblock, bridge, findbar, tabs, ui_server, window};
 
 /// The rest of the host passes native window handles as `isize`; CEF has its
@@ -35,15 +36,9 @@ pub(super) fn raw_window(handle: sys::cef_window_handle_t) -> isize {
     handle as _
 }
 
-/// Raw handle (`HWND` as `isize`) of the main native window, 0 when none.
-static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
-
-/// Browsers hosted by the main window. All CEF callbacks in the browser
-/// process run on the UI thread, so the mutex is effectively uncontended.
+/// Browsers hosted by all windows. All CEF callbacks in the browser process
+/// run on the UI thread, so the mutex is effectively uncontended.
 static BROWSERS: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
-
-/// Set once the user asked to close the window.
-static CLOSING: AtomicBool = AtomicBool::new(false);
 
 /// True for `--ephemeral` / `--private` sessions (throw-away profile).
 static EPHEMERAL: AtomicBool = AtomicBool::new(false);
@@ -52,20 +47,23 @@ static EPHEMERAL: AtomicBool = AtomicBool::new(false);
 /// process lifetime.
 static UI_SERVER: OnceLock<ui_server::UiServer> = OnceLock::new();
 
+/// Path of the window icon (`bam.ico` in the UI bundle) used for every window.
+static WINDOW_ICON: OnceLock<std::path::PathBuf> = OnceLock::new();
+
 /// What a hosted browser is used for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Role {
-    /// Full-window browser rendering the sidebar, toolbar and backdrop.
-    Ui,
-    /// Page content of a tab.
+    /// Full-window UI browser (sidebar, toolbar, panels) of a window.
+    Ui(WindowId),
+    /// Page content of a tab (tab ids are globally unique).
     Content(TabId),
-    /// The "⋮" menu popup (own small top-level window above the main one).
-    Menu,
-    /// The find-in-page bar popup (own small top-level window).
-    FindBar,
+    /// The "⋮" menu popup of a window (own small top-level window).
+    Menu(WindowId),
+    /// The find-in-page bar popup of a window (own small top-level window).
+    FindBar(WindowId),
 }
 
-/// State of the open "⋮" menu popup. `browser` is `None` until CEF reports
+/// State of an open "⋮" menu popup. `browser` is `None` until CEF reports
 /// `on_after_created` for the popup browser.
 struct MenuState {
     hwnd: isize,
@@ -76,7 +74,8 @@ struct MenuState {
     width: i32,
 }
 
-static MENU: Mutex<Option<MenuState>> = Mutex::new(None);
+/// `(window, state)` pairs for open menu popups (at most one per window).
+static MENUS: Mutex<Vec<(WindowId, MenuState)>> = Mutex::new(Vec::new());
 
 const MENU_WIDTH_CSS: i32 = 300;
 const MENU_HEIGHT_CSS: i32 = 320;
@@ -193,13 +192,9 @@ fn on_context_initialized() {
     } else {
         None
     };
-    let saved_window = session.as_ref().and_then(|s| s.window);
-    let placement = saved_window.and_then(|w| window::sanitize_bounds(w.x, w.y, w.w, w.h));
-    let start_maximized = saved_window.map(|w| w.maximized).unwrap_or(false);
-    tabs::init(start_url, session);
 
     let ui_dir = super::resolve_ui_dir(&cmd);
-    let window_icon = ui_dir.join("bam.ico");
+    let _ = WINDOW_ICON.set(ui_dir.join("bam.ico"));
     let ui_url = match ui_server::start(ui_dir) {
         Ok(server) => {
             let url = server.base_url.clone();
@@ -214,25 +209,46 @@ fn on_context_initialized() {
     };
     host_log(&format!("ui server: {ui_url}"));
 
+    let boots = tabs::init(start_url, session);
+    for (index, boot) in boots.into_iter().enumerate() {
+        let first = index == 0;
+        if let Err(err) = boot_window(boot, first) {
+            host_log(&format!("cannot create browser window: {err}"));
+            if first {
+                quit_message_loop();
+                return;
+            }
+        }
+    }
+
+    // Periodic memory housekeeping: unload idle / excess content browsers.
+    let mut ticker = SuspendTicker::new();
+    post_delayed_task(ThreadId::UI, Some(&mut ticker), ticker_interval_ms());
+
+    host_log("context initialized");
+}
+
+/// Creates the native window and its UI browser for a registry window (booted
+/// from the saved session or freshly created with `tabs::create_window`).
+fn boot_window(boot: tabs::WindowBoot, log_bounds: bool) -> Result<(), String> {
+    let ui_url = UI_SERVER
+        .get()
+        .map(|server| server.base_url.clone())
+        .ok_or("ui server not running")?;
     let width = 1280;
     let height = 800;
-    let hwnd = match window::create_main_window(bam_core::APP_NAME, width, height, placement) {
-        Ok(hwnd) => hwnd,
-        Err(err) => {
-            eprintln!("[bam] cannot create main window: {err}");
-            host_log(&format!("cannot create main window: {err}"));
-            quit_message_loop();
-            return;
-        }
-    };
-    MAIN_HWND.store(hwnd, Ordering::SeqCst);
-    window::set_window_icon(hwnd, &window_icon);
-
+    let hwnd = window::create_main_window(bam_core::APP_NAME, width, height, boot.placement)?;
+    tabs::attach_window(boot.id, hwnd);
+    if let Some(icon) = WINDOW_ICON.get() {
+        window::set_window_icon(hwnd, icon);
+    }
     let (client_w, client_h) = window::client_size(hwnd);
-    host_log(&format!(
-        "ui browser bounds: {client_w}x{client_h} (dpi scale {})",
-        window::dpi_scale()
-    ));
+    if log_bounds {
+        host_log(&format!(
+            "ui browser bounds: {client_w}x{client_h} (dpi scale {})",
+            window::dpi_scale(hwnd)
+        ));
+    }
     let bounds = Rect {
         x: 0,
         y: 0,
@@ -252,7 +268,7 @@ fn on_context_initialized() {
 
     let browser_settings = BrowserSettings::default();
     let url = CefString::from(ui_url.as_str());
-    let mut client = BamClient::new(Role::Ui);
+    let mut client = BamClient::new(Role::Ui(boot.id));
     browser_host_create_browser(
         Some(&window_info),
         Some(&mut client),
@@ -263,15 +279,35 @@ fn on_context_initialized() {
     );
 
     window::show_main_window(hwnd);
-    if start_maximized {
+    if boot.maximized {
         window::show_main_window_maximized(hwnd);
     }
+    Ok(())
+}
 
-    // Periodic memory housekeeping: unload idle / excess content browsers.
-    let mut ticker = SuspendTicker::new();
-    post_delayed_task(ThreadId::UI, Some(&mut ticker), ticker_interval_ms());
-
-    host_log("context initialized");
+/// Opens a new browser window with a fresh new-tab page (Ctrl+N / menu).
+pub fn open_window() -> Option<WindowId> {
+    let (id, _tab) = tabs::create_window()?;
+    // Cascade the new window from the currently active one.
+    let base_hwnd = active_hwnd();
+    let placement = if base_hwnd != 0 {
+        let (x, y, w, h) = window::window_rect(base_hwnd);
+        window::sanitize_bounds(x + 32, y + 32, w, h).or(Some((x, y, w, h)))
+    } else {
+        None
+    };
+    let boot = tabs::WindowBoot {
+        id,
+        placement,
+        maximized: false,
+    };
+    if let Err(err) = boot_window(boot, false) {
+        host_log(&format!("new window failed: {err}"));
+        tabs::remove_window(id);
+        return None;
+    }
+    host_log(&format!("new window opened (id={id})"));
+    Some(id)
 }
 
 fn ticker_interval_ms() -> i64 {
@@ -395,14 +431,20 @@ wrap_find_handler! {
     impl FindHandler {
         fn on_find_result(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             _identifier: i32,
             count: i32,
             _selection_rect: Option<&Rect>,
             active_match_ordinal: i32,
             final_update: i32,
         ) {
-            findbar::on_find_result(count, active_match_ordinal, final_update != 0);
+            let Some(browser) = browser else {
+                return;
+            };
+            let Some(window) = window_of_browser(browser.identifier()) else {
+                return;
+            };
+            findbar::on_find_result(window, count, active_match_ordinal, final_update != 0);
         }
     }
 }
@@ -467,8 +509,9 @@ wrap_load_handler! {
             let (Some(browser), Some(frame)) = (browser, frame) else {
                 return;
             };
-            // The UI browser is the browser's own chrome, never filtered.
-            if Some(browser.identifier()) == ui_browser_id() {
+            // The browser's own UI surfaces (main UI, menu, find bar)
+            // are never filtered.
+            if trusted_window(browser.identifier()).is_some() {
                 return;
             }
             if frame.is_main() == 0 {
@@ -545,7 +588,7 @@ wrap_resource_request_handler! {
                 return ReturnValue::CONTINUE;
             };
             // Never filter the browser's own UI bundle.
-            if Some(browser.identifier()) == ui_browser_id() {
+            if trusted_window(browser.identifier()).is_some() {
                 return ReturnValue::CONTINUE;
             }
             // Privacy: opt-out signals (Global Privacy Control + legacy DNT).
@@ -624,7 +667,7 @@ fn cookie_decision(
         return 1;
     };
     // The browser's own UI bundle (loopback HTTP) needs its cookies/state.
-    if Some(browser.identifier()) == ui_browser_id() {
+    if trusted_window(browser.identifier()).is_some() {
         return 1;
     }
     // First-party site of this request:
@@ -736,8 +779,12 @@ wrap_keyboard_handler! {
             let shift = event.modifiers & KEY_SHIFT != 0;
             let alt = event.modifiers & KEY_ALT != 0;
             let vk = event.windows_key_code;
-            let from_findbar = browser
-                .map(|b| Some(b.identifier()) == findbar::browser_id())
+            let browser_id = browser.as_ref().map(|b| b.identifier());
+            let Some(window) = browser_id.and_then(window_of_browser) else {
+                return 0;
+            };
+            let from_findbar = browser_id
+                .map(|id| findbar::browser_id_of(window) == Some(id))
                 .unwrap_or(false);
             if ctrl || alt {
                 host_log(&format!(
@@ -749,22 +796,26 @@ wrap_keyboard_handler! {
 
             // F11: toggle fullscreen (covers the monitor, chrome hidden).
             if vk == 0x7A && !ctrl && !alt && !shift {
-                toggle_fullscreen();
+                toggle_fullscreen(window);
                 return 1;
             }
             // Esc leaves fullscreen.
-            if vk == 0x1B && !ctrl && !alt && window::is_fullscreen(main_hwnd()) {
-                toggle_fullscreen();
+            if vk == 0x1B
+                && !ctrl
+                && !alt
+                && window::is_fullscreen(tabs::window_hwnd(window))
+            {
+                toggle_fullscreen(window);
                 return 1;
             }
             // Esc inside the find bar closes it.
-            if vk == 0x1B && !ctrl && !alt && from_findbar && findbar::is_open() {
-                findbar::close();
+            if vk == 0x1B && !ctrl && !alt && from_findbar && findbar::is_open(window) {
+                findbar::close(window);
                 return 1;
             }
             // F3 / Shift+F3: next / previous match while the find bar is open.
-            if vk == 0x72 && !ctrl && !alt && findbar::is_open() {
-                findbar::next(if shift { -1 } else { 1 });
+            if vk == 0x72 && !ctrl && !alt && findbar::is_open(window) {
+                findbar::next(window, if shift { -1 } else { 1 });
                 return 1;
             }
 
@@ -774,80 +825,85 @@ wrap_keyboard_handler! {
 
             if ctrl {
                 match vk {
+                    0x4E => {
+                        // Ctrl+N: new window
+                        open_window();
+                        return 1;
+                    }
                     0x54 => {
                         // Ctrl+T
-                        tabs::new_tab(None);
+                        tabs::new_tab(window, None);
                         return 1;
                     }
                     0x57 => {
                         // Ctrl+W
-                        tabs::close_active();
+                        tabs::close_active(window);
                         return 1;
                     }
                     0x4C => {
                         // Ctrl+L
-                        tabs::focus_omnibox();
+                        tabs::focus_omnibox(window);
                         return 1;
                     }
                     0x52 => {
                         // Ctrl+R
-                        tabs::reload_active();
+                        tabs::reload_active(window);
                         return 1;
                     }
                     0xBC => {
                         // Ctrl+, : open Settings
-                        let _ = tabs::open_settings("general");
+                        let _ = tabs::open_settings(window, "general");
                         return 1;
                     }
                     0x42 => {
                         // Ctrl+B: bookmarks
-                        let _ = tabs::open_page("bookmarks");
+                        let _ = tabs::open_page(window, "bookmarks");
                         return 1;
                     }
                     0x48 => {
                         // Ctrl+H: history
-                        let _ = tabs::open_page("history");
+                        let _ = tabs::open_page(window, "history");
                         return 1;
                     }
                     0x4A => {
                         // Ctrl+J: downloads
-                        let _ = tabs::open_page("downloads");
+                        let _ = tabs::open_page(window, "downloads");
                         return 1;
                     }
                     0x46 => {
                         // Ctrl+F: find in page (opens / focuses the find bar)
-                        findbar::toggle_or_open();
+                        findbar::toggle_or_open(window);
                         return 1;
                     }
                     0x09 => {
                         // Ctrl+Tab / Ctrl+Shift+Tab
-                        tabs::cycle_tab(if shift { -1 } else { 1 });
+                        tabs::cycle_tab(window, if shift { -1 } else { 1 });
                         return 1;
                     }
                     _ => {}
                 }
                 // Ctrl+1 .. Ctrl+9
                 if (0x31..=0x39).contains(&vk) {
-                    tabs::activate_index(vk - 0x31);
+                    tabs::activate_index(window, vk - 0x31);
                     return 1;
                 }
             } else if alt && !shift {
                 match vk {
                     0x25 => {
                         // Alt+Left: back
-                        tabs::back_active();
+                        tabs::back_active(window);
                         return 1;
                     }
                     0x27 => {
                         // Alt+Right: forward
-                        tabs::forward_active();
+                        tabs::forward_active(window);
                         return 1;
                     }
                     _ => {}
                 }
             } else if !ctrl && !shift && !alt && vk == 0x74 {
                 // F5: reload
-                tabs::reload_active();
+                tabs::reload_active(window);
                 return 1;
             }
             0
@@ -880,7 +936,7 @@ wrap_life_span_handler! {
 
         fn on_before_popup(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             _frame: Option<&mut Frame>,
             _popup_id: i32,
             target_url: Option<&CefString>,
@@ -894,12 +950,17 @@ wrap_life_span_handler! {
             _extra_info: Option<&mut Option<DictionaryValue>>,
             _no_javascript_access: Option<&mut i32>,
         ) -> i32 {
-            // target=_blank / window.open: open the URL in a new Bam tab
-            // instead of letting CEF create its own popup window.
+            // target=_blank / window.open: open the URL in a new Bam tab of
+            // the same window instead of letting CEF create a popup window.
             if let Some(url) = target_url {
                 let url = url.to_string();
                 if bam_core::url::normalize_input(&url).is_some() {
-                    tabs::new_tab(Some(&url));
+                    let window = browser
+                        .as_ref()
+                        .map(|b| b.identifier())
+                        .and_then(window_of_browser)
+                        .unwrap_or_else(tabs::active_window);
+                    tabs::new_tab(window, Some(&url));
                 }
             }
             1
@@ -909,17 +970,20 @@ wrap_life_span_handler! {
 
 // ── Registry & lifecycle ────────────────────────────────────────────────
 
-// Posted right after the UI browser is created so the initial state and the
+// Posted right after a UI browser is created so the initial state and the
 // `--url=` target are handled outside of `on_after_created`.
 wrap_task! {
-    struct StartUrlTask;
+    struct StartUrlTask {
+        window: WindowId,
+    }
 
     impl Task {
         fn execute(&self) {
+            let window = self.window;
             // If the previous run imported a full snapshot, its cookies are
             // imported first (delete old jar, set cookies, flush) and only
             // then is the start URL / restored session opened.
-            super::transfer::process_pending_cookies_then(|| tabs::open_start_url());
+            super::transfer::process_pending_cookies_then(move || tabs::open_start_url(window));
         }
     }
 }
@@ -937,6 +1001,55 @@ wrap_task! {
     }
 }
 
+/// Window that owns `role` (content browsers resolve their window by tab id).
+fn window_of_role(role: Role) -> Option<WindowId> {
+    match role {
+        Role::Ui(window) | Role::Menu(window) | Role::FindBar(window) => Some(window),
+        Role::Content(tab_id) => tabs::window_of_tab(tab_id),
+    }
+}
+
+/// Window of the browser with CEF identifier `browser_id` (any role).
+pub fn window_of_browser(browser_id: i32) -> Option<WindowId> {
+    enum Owner {
+        Window(WindowId),
+        Tab(TabId),
+    }
+    let owner = {
+        let browsers = BROWSERS.lock().ok()?;
+        let entry = browsers
+            .iter()
+            .find(|entry| entry.browser.identifier() == browser_id)?;
+        match entry.role {
+            Role::Ui(window) | Role::Menu(window) | Role::FindBar(window) => Owner::Window(window),
+            Role::Content(tab_id) => Owner::Tab(tab_id),
+        }
+    };
+    match owner {
+        Owner::Window(window) => Some(window),
+        Owner::Tab(tab_id) => tabs::window_of_tab(tab_id),
+    }
+}
+
+/// Window whose own UI surface (main UI, menu popup, find bar) owns
+/// `browser_id` — the only browsers allowed to drive the shell or receive
+/// shell events. (Content browsers return `None`.)
+pub fn trusted_window(browser_id: i32) -> Option<WindowId> {
+    let browsers = BROWSERS.lock().ok()?;
+    let entry = browsers
+        .iter()
+        .find(|entry| entry.browser.identifier() == browser_id)?;
+    match entry.role {
+        Role::Ui(window) | Role::Menu(window) | Role::FindBar(window) => Some(window),
+        Role::Content(_) => None,
+    }
+}
+
+/// Whether `id` belongs to one of the browser's own UI surfaces.
+pub fn is_trusted_ui(id: i32) -> bool {
+    trusted_window(id).is_some()
+}
+
 fn on_browser_created(role: Role, browser: Browser) {
     let total = match BROWSERS.lock() {
         Ok(mut browsers) => {
@@ -951,21 +1064,23 @@ fn on_browser_created(role: Role, browser: Browser) {
     host_log(&format!("browser created ({role:?}), total={total}"));
 
     // `on_after_created` can arrive after the window was shown/resized (CEF
-    // creates browsers asynchronously), so re-apply the current layout to
-    // every registered browser before it is shown.
-    apply_current_layout();
+    // creates browsers asynchronously), so re-apply the current layout to the
+    // window's browsers before the new one is shown.
+    if let Some(window) = window_of_role(role) {
+        apply_current_layout(window);
+    }
 
     match role {
-        Role::Ui => {
+        Role::Ui(window) => {
             if let Some(host) = browser.host() {
                 host.set_focus(1);
             }
-            let mut task = StartUrlTask::new();
+            let mut task = StartUrlTask::new(window);
             post_task(ThreadId::UI, Some(&mut task));
         }
-        Role::Menu => {
-            let mut guard = MENU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(state) = guard.as_mut() {
+        Role::Menu(window) => {
+            let mut guard = MENUS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((_, state)) = guard.iter_mut().find(|(id, _)| *id == window) {
                 state.browser_hwnd = browser
                     .host()
                     .map(|host| raw_window(host.window_handle()))
@@ -980,7 +1095,7 @@ fn on_browser_created(role: Role, browser: Browser) {
             }
         }
         Role::Content(tab_id) => tabs::attach_browser(tab_id, browser),
-        Role::FindBar => findbar::on_browser_created(browser),
+        Role::FindBar(window) => findbar::on_browser_created(window, browser),
     }
 }
 
@@ -1006,19 +1121,18 @@ fn on_browser_closed(browser: &mut Browser) {
     };
     host_log(&format!("browser closed ({role:?}), remaining={remaining}"));
 
-    if let Some(Role::Content(tab_id)) = role {
-        tabs::detach_browser(tab_id, browser);
-    }
-    if let Some(Role::Menu) = role {
-        if let Ok(mut guard) = MENU.lock() {
-            if let Some(state) = guard.as_mut() {
-                state.browser = None;
-                state.browser_hwnd = 0;
+    match role {
+        Some(Role::Content(tab_id)) => tabs::detach_browser(tab_id, browser),
+        Some(Role::Menu(window)) => {
+            if let Ok(mut guard) = MENUS.lock() {
+                if let Some((_, state)) = guard.iter_mut().find(|(id, _)| *id == window) {
+                    state.browser = None;
+                    state.browser_hwnd = 0;
+                }
             }
         }
-    }
-    if let Some(Role::FindBar) = role {
-        findbar::on_browser_closed();
+        Some(Role::FindBar(window)) => findbar::on_browser_closed(window),
+        _ => {}
     }
     if remaining == 0 {
         quit_message_loop();
@@ -1027,15 +1141,19 @@ fn on_browser_closed(browser: &mut Browser) {
 
 // ── "⋮" menu popup ──────────────────────────────────────────────────────
 
-/// Toggles the "⋮" menu popup next to `anchor` (CSS px relative to the UI
-/// page). Anchored to the button's bottom-right corner and clamped to the
-/// monitor's work area.
-pub fn toggle_menu(anchor: bam_ipc::MenuAnchor) {
-    if MENU.lock().map(|guard| guard.is_some()).unwrap_or(false) {
-        close_menu();
+/// Toggles the "⋮" menu popup of `window` next to `anchor` (CSS px relative
+/// to the window's UI page). Anchored to the button's bottom-right corner and
+/// clamped to the monitor's work area.
+pub fn toggle_menu(window: WindowId, anchor: bam_ipc::MenuAnchor) {
+    let open = MENUS
+        .lock()
+        .map(|guard| guard.iter().any(|(id, _)| *id == window))
+        .unwrap_or(false);
+    if open {
+        close_menu(window);
         return;
     }
-    if let Err(err) = open_menu(anchor) {
+    if let Err(err) = open_menu(window, anchor) {
         host_log(&format!("menu open failed: {err}"));
     }
 }
@@ -1062,12 +1180,15 @@ pub(super) fn popup_page_url(page: &str) -> Option<String> {
     Some(url)
 }
 
-fn open_menu(anchor: bam_ipc::MenuAnchor) -> Result<(), String> {
-    let main = main_hwnd();
+fn open_menu(window: WindowId, anchor: bam_ipc::MenuAnchor) -> Result<(), String> {
+    let main = tabs::window_hwnd(window);
     if main == 0 {
-        return Err("no main window".into());
+        return Err("no window".into());
     }
-    let scale = window::dpi_scale();
+    let Some(menu_url) = popup_page_url("menu.html") else {
+        return Err("ui server not running".into());
+    };
+    let scale = window::dpi_scale(main);
     let px = |v: i32| (v as f32 * scale).round() as i32;
     let width = px(MENU_WIDTH_CSS).max(120);
     let height = px(MENU_HEIGHT_CSS).max(60);
@@ -1082,19 +1203,20 @@ fn open_menu(anchor: bam_ipc::MenuAnchor) -> Result<(), String> {
     }
     let hwnd = window::create_popup_window(x, y, width, height, main, scale)?;
     {
-        let mut guard = MENU.lock().map_err(|_| "menu state poisoned")?;
-        *guard = Some(MenuState {
-            hwnd,
-            browser: None,
-            browser_hwnd: 0,
-            x,
-            y,
-            width,
-        });
+        let mut guard = MENUS.lock().map_err(|_| "menu state poisoned")?;
+        guard.retain(|(id, _)| *id != window);
+        guard.push((
+            window,
+            MenuState {
+                hwnd,
+                browser: None,
+                browser_hwnd: 0,
+                x,
+                y,
+                width,
+            },
+        ));
     }
-    let Some(menu_url) = popup_page_url("menu.html") else {
-        return Err("ui server not running".into());
-    };
     host_log(&format!("menu opened at {x},{y} ({width}x{height})"));
     let bounds = Rect {
         x: 0,
@@ -1109,7 +1231,7 @@ fn open_menu(anchor: bam_ipc::MenuAnchor) -> Result<(), String> {
     .set_as_child(cef_window(hwnd), &bounds);
     let browser_settings = BrowserSettings::default();
     let url = CefString::from(menu_url.as_str());
-    let mut client = BamClient::new(Role::Menu);
+    let mut client = BamClient::new(Role::Menu(window));
     browser_host_create_browser(
         Some(&window_info),
         Some(&mut client),
@@ -1122,11 +1244,14 @@ fn open_menu(anchor: bam_ipc::MenuAnchor) -> Result<(), String> {
     Ok(())
 }
 
-/// Closes the "⋮" menu popup, if open, and tells the UI to drop its active
-/// state. Safe to call at any time (no-op when the menu is closed).
-pub fn close_menu() {
-    let state = match MENU.lock() {
-        Ok(mut guard) => guard.take(),
+/// Closes the "⋮" menu popup of `window`, if open, and tells its UI to drop
+/// the active state. Safe to call at any time (no-op when closed).
+pub fn close_menu(window: WindowId) {
+    let state = match MENUS.lock() {
+        Ok(mut guard) => {
+            let pos = guard.iter().position(|(id, _)| *id == window);
+            pos.map(|index| guard.remove(index).1)
+        }
         Err(_) => None,
     };
     let Some(state) = state else {
@@ -1139,24 +1264,42 @@ pub fn close_menu() {
     if state.hwnd != 0 {
         window::destroy_popup_window(state.hwnd);
     }
-    ui_eval("window.__bamMenuClosed && window.__bamMenuClosed();");
+    ui_eval(window, "window.__bamMenuClosed && window.__bamMenuClosed();");
 }
 
-/// Resizes the menu popup to the height (CSS px) reported by the menu page.
-pub fn resize_menu(height_css: i32) {
-    let scale = window::dpi_scale();
+/// Closes the menu popup whose native window is `hwnd` (called from the popup
+/// window procedure on WM_CLOSE).
+pub fn close_menu_by_popup_hwnd(hwnd: isize) {
+    let window = MENUS
+        .lock()
+        .ok()
+        .and_then(|guard| guard.iter().find(|(_, s)| s.hwnd == hwnd).map(|(w, _)| *w));
+    if let Some(window) = window {
+        close_menu(window);
+    }
+}
+
+/// Closes the find bar popup whose native window is `hwnd` (called from the
+/// popup window procedure on WM_CLOSE).
+pub fn close_findbar_by_popup_hwnd(hwnd: isize) {
+    findbar::close_by_hwnd(hwnd);
+}
+
+/// Resizes the menu popup of `window` to the height (CSS px) reported by the
+/// menu page.
+pub fn resize_menu(window: WindowId, height_css: i32) {
+    let main = tabs::window_hwnd(window);
+    let scale = window::dpi_scale(main);
     let px = |v: i32| (v as f32 * scale).round() as i32;
     let height = px(height_css.clamp(60, 720)).max(40);
     let (hwnd, x, y, width, browser_hwnd) = {
-        let Ok(mut guard) = MENU.lock() else {
+        let Ok(mut guard) = MENUS.lock() else {
             return;
         };
-        let Some(state) = guard.as_mut() else {
+        let Some((_, state)) = guard.iter_mut().find(|(id, _)| *id == window) else {
             return;
         };
-        let main = main_hwnd();
         if main != 0 {
-            let (_mx, _my, _mw, _mh) = window::window_rect(main);
             let (_wx, wy, _ww, wh) = window::work_area(main);
             let gap = px(4);
             if state.y + height > wy + wh - gap {
@@ -1179,32 +1322,15 @@ pub fn resize_menu(height_css: i32) {
     }
 }
 
-fn menu_browser_id() -> Option<i32> {
-    MENU.lock().ok().and_then(|guard| {
-        guard
-            .as_ref()
-            .and_then(|state| state.browser.as_ref().map(|browser| browser.identifier()))
-    })
-}
-
-/// Whether `id` belongs to one of the browser's own UI surfaces (the main UI,
-/// the "⋮" menu popup or the find bar) — the only browsers allowed to drive
-/// the shell.
-pub fn is_trusted_ui(id: i32) -> bool {
-    Some(id) == ui_browser_id()
-        || Some(id) == menu_browser_id()
-        || Some(id) == findbar::browser_id()
-}
-
-/// Closes the find-in-page bar if it is open.
-pub fn close_findbar() {
-    findbar::close();
+/// Closes the find-in-page bar of `window` if it is open.
+pub fn close_findbar(window: WindowId) {
+    findbar::close(window);
 }
 
 /// Runs a find request from the find bar on the active content browser.
-pub fn find_in_active(text: &str, forward: bool, match_case: bool, find_next: bool) {
-    let Some(browser) = tabs::active_content_browser() else {
-        findbar::report(0, 0);
+pub fn find_in_active(window: WindowId, text: &str, forward: bool, match_case: bool, find_next: bool) {
+    let Some(browser) = tabs::active_content_browser(window) else {
+        findbar::report(window, 0, 0);
         return;
     };
     let Some(host) = browser.host() else {
@@ -1212,7 +1338,7 @@ pub fn find_in_active(text: &str, forward: bool, match_case: bool, find_next: bo
     };
     if text.is_empty() {
         host.stop_finding(1);
-        findbar::report(0, 0);
+        findbar::report(window, 0, 0);
         return;
     }
     let text = CefString::from(text);
@@ -1224,9 +1350,9 @@ pub fn find_in_active(text: &str, forward: bool, match_case: bool, find_next: bo
     );
 }
 
-/// Clears the search highlights in the active page.
-pub fn stop_finding_active() {
-    if let Some(browser) = tabs::active_content_browser() {
+/// Clears the search highlights in the active page of `window`.
+pub fn stop_finding_active(window: WindowId) {
+    if let Some(browser) = tabs::active_content_browser(window) {
         if let Some(host) = browser.host() {
             host.stop_finding(1);
         }
@@ -1235,9 +1361,14 @@ pub fn stop_finding_active() {
 
 // ── Helpers for tabs / bridge / window ──────────────────────────────────
 
-/// Raw handle of the main native window, 0 when it does not exist.
-pub fn main_hwnd() -> isize {
-    MAIN_HWND.load(Ordering::SeqCst)
+/// Raw handle of the most recently used window (for native file dialogs).
+pub fn active_hwnd() -> isize {
+    let hwnd = tabs::window_hwnd(tabs::active_window());
+    if hwnd != 0 {
+        hwnd
+    } else {
+        tabs::all_hwnds().into_iter().next().unwrap_or(0)
+    }
 }
 
 /// Marks this session as ephemeral (`--ephemeral` / `--private`).
@@ -1256,19 +1387,33 @@ pub fn run_post_shutdown() {
     super::transfer::run_pending_after_shutdown();
 }
 
-/// Toggles F11 fullscreen: the native window covers the monitor, the UI
-/// chrome hides and the content browser fills the whole client area.
-pub fn toggle_fullscreen() {
-    let hwnd = main_hwnd();
+/// Toggles F11 fullscreen for `window`: the native window covers the monitor,
+/// the UI chrome hides and the content browsers fill the whole client area.
+pub fn toggle_fullscreen(window: WindowId) {
+    let hwnd = tabs::window_hwnd(window);
     if hwnd == 0 {
         return;
     }
+    // Only one window can be fullscreen at a time: leave fullscreen first if
+    // another window currently owns it.
+    let current = window::fullscreen_hwnd();
+    if current != 0 && current != hwnd {
+        window::toggle_fullscreen(current);
+        if let Some(other) = tabs::window_for_hwnd(current) {
+            ui_eval(
+                other,
+                "window.__bamFullscreen && window.__bamFullscreen(false);",
+            );
+            apply_current_layout(other);
+        }
+    }
     let on = window::toggle_fullscreen(hwnd);
     host_log(&format!("fullscreen: {on}"));
-    ui_eval(&format!(
-        "window.__bamFullscreen && window.__bamFullscreen({on});"
-    ));
-    apply_current_layout();
+    ui_eval(
+        window,
+        &format!("window.__bamFullscreen && window.__bamFullscreen({on});"),
+    );
+    apply_current_layout(window);
 }
 
 /// Milliseconds since the first `host_log` call in this process. Startup
@@ -1296,18 +1441,17 @@ pub fn host_log(msg: &str) {
     }
 }
 
-fn ui_browser() -> Option<Browser> {
+fn ui_browser(window: WindowId) -> Option<Browser> {
     let browsers = BROWSERS.lock().ok()?;
     browsers
         .iter()
-        .find(|entry| entry.role == Role::Ui)
+        .find(|entry| entry.role == Role::Ui(window))
         .map(|entry| entry.browser.clone())
 }
 
-/// CEF identifier of the UI browser, if it exists. Used by the bridge to
-/// reject commands coming from anything other than the browser's own UI.
-pub fn ui_browser_id() -> Option<i32> {
-    ui_browser().map(|browser| browser.identifier())
+/// CEF identifier of the UI browser of `window`, if it exists.
+pub fn ui_browser_id(window: WindowId) -> Option<i32> {
+    ui_browser(window).map(|browser| browser.identifier())
 }
 
 pub fn focus_browser(browser: &Browser) {
@@ -1316,16 +1460,16 @@ pub fn focus_browser(browser: &Browser) {
     }
 }
 
-/// Gives keyboard focus back to the UI browser (sidebar / toolbar).
-pub fn focus_ui() {
-    if let Some(browser) = ui_browser() {
+/// Gives keyboard focus back to the UI browser (sidebar / toolbar) of `window`.
+pub fn focus_ui(window: WindowId) {
+    if let Some(browser) = ui_browser(window) {
         focus_browser(&browser);
     }
 }
 
-/// Evaluates a script in the UI browser's main frame.
-pub fn ui_eval(js: &str) {
-    if let Some(browser) = ui_browser() {
+/// Evaluates a script in the UI browser's main frame of `window`.
+pub fn ui_eval(window: WindowId, js: &str) {
+    if let Some(browser) = ui_browser(window) {
         if let Some(frame) = browser.main_frame() {
             let code = CefString::from(js);
             frame.execute_java_script(Some(&code), None, 0);
@@ -1333,23 +1477,99 @@ pub fn ui_eval(js: &str) {
     }
 }
 
-/// Content rectangle of the main window in physical pixels.
-pub(super) fn content_rect() -> bam_shell::Rect {
-    let hwnd = main_hwnd();
+/// Evaluates a script in the UI browsers of every window (global events:
+/// settings changes, bookmarks, history, downloads, transfer status).
+pub fn broadcast_eval(js: &str) {
+    let targets: Vec<Browser> = {
+        let Ok(browsers) = BROWSERS.lock() else {
+            return;
+        };
+        browsers
+            .iter()
+            .filter(|entry| matches!(entry.role, Role::Ui(_)))
+            .map(|entry| entry.browser.clone())
+            .collect()
+    };
+    for browser in targets {
+        if let Some(frame) = browser.main_frame() {
+            let code = CefString::from(js);
+            frame.execute_java_script(Some(&code), None, 0);
+        }
+    }
+}
+
+/// Content rectangle of `window` in physical pixels.
+pub(super) fn content_rect(window: WindowId) -> bam_shell::Rect {
+    let hwnd = tabs::window_hwnd(window);
     if hwnd == 0 {
         return bam_shell::Rect::default();
     }
     let (width, height) = window::client_size(hwnd);
-    current_layout(width, height).content
+    current_layout(window, width, height).content
+}
+
+/// Splits the content rectangle into left/right panes separated by a 6 CSS px
+/// gap (drawn by the UI page, where the draggable split handle lives).
+fn split_panes(
+    window: WindowId,
+    content: bam_shell::Rect,
+    ratio: u8,
+) -> (bam_shell::Rect, bam_shell::Rect) {
+    let scale = window::dpi_scale(tabs::window_hwnd(window));
+    let gap = ((6.0 * scale).round() as i32).max(2);
+    let usable = (content.w - gap).max(0);
+    let left_w = ((usable as f32) * (ratio.clamp(15, 85) as f32 / 100.0)).round() as i32;
+    let left = bam_shell::Rect {
+        x: content.x,
+        y: content.y,
+        w: left_w,
+        h: content.h,
+    };
+    let right = bam_shell::Rect {
+        x: content.x + left_w + gap,
+        y: content.y,
+        w: (usable - left_w).max(0),
+        h: content.h,
+    };
+    (left, right)
+}
+
+/// Rectangle of the pane currently showing `tab_id` in `window`.
+pub fn pane_rect(window: WindowId, tab_id: TabId) -> bam_shell::Rect {
+    let hwnd = tabs::window_hwnd(window);
+    if hwnd == 0 {
+        return bam_shell::Rect::default();
+    }
+    let (width, height) = window::client_size(hwnd);
+    let layout = current_layout(window, width, height);
+    let Some((active, split)) = tabs::window_chrome(window) else {
+        return layout.content;
+    };
+    match split {
+        Some(info) => {
+            let (left, right) = split_panes(window, layout.content, info.ratio);
+            if info.second == tab_id {
+                right
+            } else if active == tab_id {
+                left
+            } else {
+                layout.content
+            }
+        }
+        None => layout.content,
+    }
 }
 
 /// Creates the content browser of `tab_id` and loads `url` into it.
 pub fn create_content_browser(tab_id: TabId, url: &str) {
-    let hwnd = main_hwnd();
+    let Some(window) = tabs::window_of_tab(tab_id) else {
+        return;
+    };
+    let hwnd = tabs::window_hwnd(window);
     if hwnd == 0 {
         return;
     }
-    let rect = content_rect();
+    let rect = pane_rect(window, tab_id);
     let bounds = Rect {
         x: rect.x,
         y: rect.y,
@@ -1375,15 +1595,15 @@ pub fn create_content_browser(tab_id: TabId, url: &str) {
     );
 }
 
-/// Shows or hides a content browser. Showing repositions it to the current
-/// content rectangle and gives it keyboard focus.
-pub fn set_browser_visible(browser: &Browser, visible: bool) {
+/// Shows or hides a content browser. Showing repositions it to its pane
+/// (whole content area, or one half of a split view) and gives it focus.
+pub fn show_content_browser(window: WindowId, tab_id: TabId, browser: &Browser, visible: bool) {
     let Some(host) = browser.host() else {
         return;
     };
     let child = raw_window(host.window_handle());
     if visible {
-        let rect = content_rect();
+        let rect = pane_rect(window, tab_id);
         if !rect.is_empty() {
             window::move_child(child, &rect);
         }
@@ -1399,12 +1619,13 @@ pub fn set_browser_visible(browser: &Browser, visible: bool) {
     }
 }
 
-/// Layout for the given client size using the user's customisable chrome
-/// metrics (sidebar side/width, toolbar height) scaled by the window DPI.
-fn current_layout(width: i32, height: i32) -> bam_shell::Layout {
+/// Layout for the given client size of `window` using the user's customisable
+/// chrome metrics (sidebar side/width, toolbar height) scaled by the window
+/// DPI.
+fn current_layout(window: WindowId, width: i32, height: i32) -> bam_shell::Layout {
     use bam_core::settings::SidebarSide;
     // F11 fullscreen: no chrome, the active page covers the whole client area.
-    let hwnd = main_hwnd();
+    let hwnd = tabs::window_hwnd(window);
     if hwnd != 0 && window::is_fullscreen(hwnd) {
         let full = bam_shell::Rect {
             x: 0,
@@ -1428,7 +1649,7 @@ fn current_layout(width: i32, height: i32) -> bam_shell::Layout {
     bam_shell::Layout::for_window(
         width,
         height,
-        window::dpi_scale(),
+        window::dpi_scale(hwnd),
         ui.sidebar_width as i32,
         ui.toolbar_height as i32,
         ui.tab_height as i32,
@@ -1437,24 +1658,53 @@ fn current_layout(width: i32, height: i32) -> bam_shell::Layout {
 }
 
 /// Re-applies the layout for the window's current client size.
-pub fn apply_current_layout() {
-    let hwnd = main_hwnd();
+pub fn apply_current_layout(window: WindowId) {
+    let hwnd = tabs::window_hwnd(window);
     if hwnd == 0 {
         return;
     }
     let (width, height) = window::client_size(hwnd);
-    layout_browsers(width, height);
-    findbar::reposition();
+    layout_browsers(window, width, height);
+    findbar::reposition(window);
+}
+
+/// Re-applies the layout of every window (settings changes are global).
+pub fn apply_current_layout_all() {
+    for window in tabs::window_ids() {
+        apply_current_layout(window);
+    }
 }
 
 /// Called from the window procedure on `WM_SIZE`.
-pub fn on_main_window_resized(width: i32, height: i32) {
+pub fn on_window_resized(hwnd: isize, width: i32, height: i32) {
+    let Some(window) = tabs::window_for_hwnd(hwnd) else {
+        return;
+    };
     host_log(&format!("WM_SIZE {width}x{height}"));
-    layout_browsers(width, height);
+    layout_browsers(window, width, height);
+    findbar::reposition(window);
 }
 
-fn layout_browsers(width: i32, height: i32) {
-    let layout = current_layout(width, height);
+fn layout_browsers(window: WindowId, width: i32, height: i32) {
+    let layout = current_layout(window, width, height);
+    let chrome = tabs::window_chrome(window);
+    let owners = tabs::content_owners();
+    let pane_for = |tab_id: TabId| -> Option<bam_shell::Rect> {
+        match chrome {
+            Some((active, Some(info))) => {
+                let (left, right) = split_panes(window, layout.content, info.ratio);
+                if info.second == tab_id {
+                    Some(right)
+                } else if active == tab_id {
+                    Some(left)
+                } else {
+                    None
+                }
+            }
+            Some((active, None)) => (active == tab_id).then_some(layout.content),
+            None => None,
+        }
+    };
     let moves: Vec<(isize, bam_shell::Rect)> = {
         let Ok(browsers) = BROWSERS.lock() else {
             return;
@@ -1464,11 +1714,21 @@ fn layout_browsers(width: i32, height: i32) {
             .filter_map(|entry| {
                 let host = entry.browser.host()?;
                 let rect = match entry.role {
-                    Role::Ui => layout.ui,
-                    Role::Content(_) => layout.content,
+                    Role::Ui(w) if w == window => layout.ui,
+                    Role::Ui(_) => return None,
+                    Role::Content(tab_id) => {
+                        let owner = owners
+                            .iter()
+                            .find(|(id, _)| *id == tab_id)
+                            .map(|(_, w)| *w);
+                        if owner != Some(window) {
+                            return None;
+                        }
+                        pane_for(tab_id)?
+                    }
                     // Popups live in their own top-level windows and manage
                     // their own rectangles.
-                    Role::Menu | Role::FindBar => return None,
+                    Role::Menu(_) | Role::FindBar(_) => return None,
                 };
                 if rect.is_empty() {
                     return None;
@@ -1498,33 +1758,57 @@ pub fn destroy_browser(browser: &Browser) {
     }
 }
 
-/// Called from the window procedure on `WM_CLOSE`.
-pub fn on_close_requested() {
-    if CLOSING.swap(true, Ordering::SeqCst) {
-        // WM_CLOSE can arrive more than once while we are tearing down.
+/// Called from the window procedure on `WM_CLOSE` of a browser window.
+pub fn on_close_requested(hwnd: isize) {
+    let Some(window) = tabs::window_for_hwnd(hwnd) else {
+        window::destroy_main_window(hwnd);
+        return;
+    };
+    host_log(&format!("close requested (window {window})"));
+    close_menu(window);
+    close_findbar(window);
+    let last_window = tabs::window_ids().len() <= 1;
+    if last_window {
+        // Closing the last window: persist all its tabs + placement so the
+        // next launch restores the session, then drop it from the registry.
+        tabs::save_session();
+        tabs::remove_window(window);
+    } else {
+        // Closing one of several windows: it is gone from the saved session;
+        // persist the remaining windows while their placements are valid.
+        tabs::remove_window(window);
+        tabs::save_session();
+    }
+    // The browsers are child windows, so CEF does not own the top-level
+    // window: destroying it destroys the CEF child windows, which fires
+    // on_before_close for each browser; the last one ends the message loop.
+    window::destroy_main_window(hwnd);
+}
+
+/// Closes every open browser window (menu "Exit", transfer relaunch). The
+/// full multi-window session is saved first so the next launch restores it.
+pub fn close_all_windows() {
+    let hwnds = tabs::all_hwnds();
+    if hwnds.is_empty() {
+        quit_message_loop();
         return;
     }
-    host_log("close requested");
-    // Final session snapshot while the window still has a valid placement.
     tabs::save_session();
-
-    // The browsers are child windows, so CEF does not own the top-level
-    // window: destroying the main window destroys the CEF child windows,
-    // which fires on_before_close for each browser; the last one ends the
-    // message loop.
-    let hwnd = MAIN_HWND.swap(0, Ordering::SeqCst);
-    if hwnd != 0 {
-        window::destroy_main_window(hwnd);
-    } else {
-        window::quit_main_loop();
+    for hwnd in hwnds {
+        if let Some(window) = tabs::window_for_hwnd(hwnd) {
+            close_menu(window);
+            close_findbar(window);
+            tabs::remove_window(window);
+            window::destroy_main_window(hwnd);
+        }
     }
 }
 
-/// Destroys the native window, if it still exists. Called after the CEF
-/// message loop returned.
+/// Destroys any native window still registered. Called after the CEF message
+/// loop returned (all windows have normally been destroyed by then).
 pub fn destroy_window() {
-    let hwnd = MAIN_HWND.swap(0, Ordering::SeqCst);
-    if hwnd != 0 {
+    let hwnds = tabs::all_hwnds();
+    for hwnd in hwnds {
         window::destroy_main_window(hwnd);
         host_log("main window destroyed");
     }
@@ -1585,7 +1869,7 @@ wrap_download_handler! {
 
         fn on_before_download(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             download_item: Option<&mut DownloadItem>,
             suggested_name: Option<&CefString>,
             callback: Option<&mut BeforeDownloadCallback>,
@@ -1593,6 +1877,12 @@ wrap_download_handler! {
             let (Some(item), Some(callback)) = (download_item, callback) else {
                 return 0;
             };
+            let window = browser
+                .as_ref()
+                .map(|b| b.identifier())
+                .and_then(window_of_browser)
+                .unwrap_or_else(tabs::active_window);
+            tabs::touch_window(window);
             let id = item.id();
             let url = CefString::from(&item.url()).to_string();
             let suggested = suggested_name

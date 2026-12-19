@@ -42,7 +42,7 @@ mod imp {
         LR_LOADFROMFILE, MINMAXINFO, NCCALCSIZE_PARAMS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
         SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
         SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-        SW_SHOWMAXIMIZED, SW_SHOWNA, WNDCLASSEXW, WM_ACTIVATE, WM_CLOSE, WM_DESTROY,
+        SW_SHOWMAXIMIZED, SW_SHOWNA, WNDCLASSEXW, WM_ACTIVATE, WM_CLOSE,
         WM_GETMINMAXINFO, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SETICON, WM_SIZE,
         WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
         WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
@@ -59,11 +59,20 @@ mod imp {
 
     static REGISTERED: AtomicBool = AtomicBool::new(false);
 
-    /// Last known placement of the window in its normal (not maximised /
-    /// minimised) state. A maximised window's rectangle is inflated beyond the
-    /// monitor by the invisible resize frame, so it must not be persisted as
-    /// the restored geometry.
-    static LAST_NORMAL: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
+    /// Last known normal (not maximised / minimised) placement per window. A
+    /// maximised window's rectangle is inflated beyond the monitor by the
+    /// invisible resize frame, so it must not be persisted as the restored
+    /// geometry.
+    static LAST_NORMAL: Mutex<Vec<(isize, (i32, i32, i32, i32))>> = Mutex::new(Vec::new());
+
+    fn last_normal(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+        LAST_NORMAL.lock().ok().and_then(|guard| {
+            guard
+                .iter()
+                .find(|(key, _)| *key == hwnd)
+                .map(|(_, rect)| *rect)
+        })
+    }
 
     /// F11 fullscreen: the window currently covering a whole monitor, plus the
     /// normal placement to restore when leaving fullscreen.
@@ -86,7 +95,12 @@ mod imp {
         // Skip the iconic (-32000, -32000) coordinates of a minimised window.
         if w > 0 && h > 0 && rect.left > -10000 && rect.top > -10000 {
             if let Ok(mut guard) = LAST_NORMAL.lock() {
-                *guard = Some((rect.left, rect.top, w, h));
+                let key = hwnd as isize;
+                let placement = (rect.left, rect.top, w, h);
+                match guard.iter_mut().find(|(existing, _)| *existing == key) {
+                    Some(entry) => entry.1 = placement,
+                    None => guard.push((key, placement)),
+                }
             }
         }
     }
@@ -202,15 +216,11 @@ mod imp {
                 if !fullscreen && IsZoomed(hwnd) == 0 && width > 0 && height > 0 {
                     remember_normal_placement(hwnd);
                 }
-                host::on_main_window_resized(width, height);
+                host::on_window_resized(hwnd as isize, width, height);
                 0
             }
             WM_CLOSE => {
-                host::on_close_requested();
-                0
-            }
-            WM_DESTROY => {
-                PostQuitMessage(0);
+                host::on_close_requested(hwnd as isize);
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -437,11 +447,7 @@ mod imp {
             }
         }
         if unsafe { IsZoomed(hwnd as HWND) } != 0 {
-            let normal = LAST_NORMAL
-                .lock()
-                .ok()
-                .and_then(|guard| *guard)
-                .unwrap_or_else(|| window_rect(hwnd));
+            let normal = last_normal(hwnd).unwrap_or_else(|| window_rect(hwnd));
             (normal.0, normal.1, normal.2, normal.3, true)
         } else {
             remember_normal_placement(hwnd as HWND);
@@ -546,6 +552,11 @@ mod imp {
     }
 
     /// Whether F11 fullscreen is active for `hwnd`.
+    /// The window currently in F11 fullscreen, 0 when none.
+    pub fn fullscreen_hwnd() -> isize {
+        FULLSCREEN_HWND.load(Ordering::SeqCst)
+    }
+
     pub fn is_fullscreen(hwnd: isize) -> bool {
         hwnd != 0 && FULLSCREEN_HWND.load(Ordering::SeqCst) == hwnd
     }
@@ -572,11 +583,7 @@ mod imp {
             } else {
                 let maximized = IsZoomed(raw) != 0;
                 let normal = if maximized {
-                    LAST_NORMAL
-                        .lock()
-                        .ok()
-                        .and_then(|guard| *guard)
-                        .unwrap_or_else(|| window_rect(hwnd))
+                    last_normal(hwnd).unwrap_or_else(|| window_rect(hwnd))
                 } else {
                     remember_normal_placement(raw);
                     window_rect(hwnd)
@@ -758,7 +765,7 @@ mod imp {
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             WM_CLOSE => {
-                host::close_menu();
+                host::close_menu_by_popup_hwnd(hwnd as isize);
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -889,7 +896,7 @@ mod imp {
     ) -> LRESULT {
         match msg {
             WM_CLOSE => {
-                host::close_findbar();
+                host::close_findbar_by_popup_hwnd(hwnd as isize);
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -1015,9 +1022,8 @@ mod imp {
         }
     }
 
-    /// DPI scale (1.0 = 96 DPI) of the main window's monitor.
-    pub fn dpi_scale() -> f32 {
-        let hwnd = super::super::host::main_hwnd();
+    /// DPI scale (1.0 = 96 DPI) of the monitor of `hwnd`'s window.
+    pub fn dpi_scale(hwnd: isize) -> f32 {
         if hwnd == 0 {
             return 1.0;
         }

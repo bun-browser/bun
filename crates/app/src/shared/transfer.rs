@@ -107,7 +107,7 @@ fn emit_status(ok: bool, message: &str, path: Option<&Path>, persist: bool) {
             let _ = bam_transfer::write_file_atomic(&status_path(), &bytes);
         }
     }
-    bridge::push_event(ShellEvent::TransferStatus {
+    bridge::broadcast(ShellEvent::TransferStatus {
         status: TransferStatus {
             ok,
             message: message.to_string(),
@@ -125,7 +125,7 @@ pub fn emit_last_status() {
     let Ok(state) = serde_json::from_slice::<PersistedStatus>(&bytes) else {
         return;
     };
-    bridge::push_event(ShellEvent::TransferStatus {
+    bridge::broadcast(ShellEvent::TransferStatus {
         status: TransferStatus {
             ok: state.ok,
             message: state.message,
@@ -396,9 +396,7 @@ pub fn process_pending_cookies_then(next: impl FnOnce() + Send + 'static) {
 fn empty_session() -> Session {
     Session {
         version: Session::VERSION,
-        window: None,
-        active: 0,
-        tabs: Vec::new(),
+        windows: Vec::new(),
     }
 }
 
@@ -416,7 +414,7 @@ fn build_preview(
     let tab_titles = session
         .map(|session| {
             session
-                .tabs
+                .all_tabs()
                 .iter()
                 .take(24)
                 .map(|tab| {
@@ -479,7 +477,7 @@ pub fn cancel_transfer() {
 pub fn pick_export_key() {
     let default_name = format!("Bam-Key-{}.bam", bam_transfer::date_stamp(bam_transfer::unix_now()));
     let Some(path) = window::save_file_dialog(
-        host::main_hwnd(),
+        host::active_hwnd(),
         "Export settings key",
         &default_name,
         "Bam key",
@@ -501,7 +499,7 @@ pub fn pick_export_key() {
             true,
             &format!(
                 "Settings key saved: {} tabs, {} paused sites",
-                session.tabs.len(),
+                session.tabs_len(),
                 settings.disabled_sites.len()
             ),
             Some(&path),
@@ -513,7 +511,7 @@ pub fn pick_export_key() {
 
 pub fn pick_import_key() {
     let Some(path) = window::open_file_dialog(
-        host::main_hwnd(),
+        host::active_hwnd(),
         "Import settings key",
         "Bam key",
         "*.bam",
@@ -542,7 +540,7 @@ pub fn pick_import_key() {
             if let Ok(mut guard) = LAST_KEY.lock() {
                 *guard = Some(bundle);
             }
-            bridge::push_event(ShellEvent::TransferPreview { preview });
+            bridge::broadcast(ShellEvent::TransferPreview { preview });
         }
         Err(err) => emit_status(false, &format!("Cannot import this key: {err}"), Some(&path), false),
     }
@@ -594,7 +592,7 @@ pub fn pick_export_snapshot(password: Option<String>) {
         bam_transfer::date_stamp(bam_transfer::unix_now())
     );
     let Some(path) = window::save_file_dialog(
-        host::main_hwnd(),
+        host::active_hwnd(),
         "Export full snapshot",
         &default_name,
         "Bam snapshot",
@@ -624,7 +622,7 @@ pub fn pick_export_snapshot(password: Option<String>) {
         }
         // Saves the session, closes the window; the archive is written after
         // CEF shut down and the app relaunches.
-        host::on_close_requested();
+        host::close_all_windows();
     });
 }
 
@@ -634,7 +632,7 @@ pub fn pick_import_snapshot() {
         return;
     }
     let Some(path) = window::open_file_dialog(
-        host::main_hwnd(),
+        host::active_hwnd(),
         "Import full snapshot",
         "Bam snapshot",
         "*.bam",
@@ -675,7 +673,7 @@ pub fn pick_import_snapshot() {
     }
     if manifest.encrypted {
         let preview = build_preview(&path, &manifest, None, None, true);
-        bridge::push_event(ShellEvent::TransferPreview { preview });
+        bridge::broadcast(ShellEvent::TransferPreview { preview });
         return;
     }
     finish_snapshot_preview(&path, &bytes, None);
@@ -694,7 +692,7 @@ fn finish_snapshot_preview(path: &Path, bytes: &[u8], password: Option<&str>) {
             if let Ok(mut guard) = LAST_SNAPSHOT.lock() {
                 *guard = Some(payload);
             }
-            bridge::push_event(ShellEvent::TransferPreview { preview });
+            bridge::broadcast(ShellEvent::TransferPreview { preview });
         }
         Err(err) => {
             if password.is_some() {
@@ -743,7 +741,7 @@ pub fn confirm_import_snapshot() {
                 backup_cookies,
             });
         }
-        host::on_close_requested();
+        host::close_all_windows();
     });
 }
 
@@ -888,7 +886,7 @@ fn finish_import(job: PendingImport) {
 
         Ok(format!(
             "Snapshot imported: {} tabs, {} cookies (backup kept in {})",
-            job.payload.session.tabs.len(),
+            job.payload.session.tabs_len(),
             job.payload.cookies.len(),
             backup_dir.display()
         ))

@@ -28,12 +28,13 @@ wrap_task! {
     struct RunQuery {
         callback: Arc<Mutex<dyn BrowserSideCallback>>,
         request: String,
+        window: tabs::WindowId,
     }
 
     impl Task {
         fn execute(&self) {
             let result = match serde_json::from_str::<UiCommand>(&self.request) {
-                Ok(command) => tabs::handle_command(command),
+                Ok(command) => tabs::handle_command(self.window, command),
                 Err(err) => Err(format!("bad command: {err}")),
             };
             let callback = self
@@ -93,14 +94,24 @@ pub fn router_on_before_close(browser: Browser) {
     }
 }
 
-/// Sends a shell event to the UI page. Safe to call before the UI finished
-/// loading: the script checks that the receiver exists.
-pub fn push_event(event: ShellEvent) {
+/// Sends a shell event to the UI page of `window`. Safe to call before the UI
+/// finished loading: the script checks that the receiver exists.
+pub fn push_event(window: tabs::WindowId, event: ShellEvent) {
     let Ok(json) = serde_json::to_string(&event) else {
         return;
     };
     let js = format!("window.__bamEmit && window.__bamEmit({json});");
-    super::host::ui_eval(&js);
+    super::host::ui_eval(window, &js);
+}
+
+/// Sends a shell event to the UI pages of every window (global state such as
+/// settings, bookmarks, history, downloads and transfer status).
+pub fn broadcast(event: ShellEvent) {
+    let Ok(json) = serde_json::to_string(&event) else {
+        return;
+    };
+    let js = format!("window.__bamEmit && window.__bamEmit({json});");
+    super::host::broadcast_eval(&js);
 }
 
 struct ShellHandler;
@@ -115,17 +126,18 @@ impl BrowserSideHandler for ShellHandler {
         _persistent: bool,
         callback: Arc<Mutex<dyn BrowserSideCallback>>,
     ) -> bool {
-        // Only the browser's own UI may issue commands.
+        // Only a window's own UI surfaces (main UI, menu, find bar) may
+        // issue commands; the command runs in the context of that window.
         let Some(browser) = browser else {
             return false;
         };
-        if !super::host::is_trusted_ui(browser.identifier()) {
+        let Some(window) = super::host::trusted_window(browser.identifier()) else {
             return false;
-        }
+        };
 
         super::host::host_log(&format!("query: {request}"));
         // Execute outside the router callback (see `RunQuery`).
-        let mut task = RunQuery::new(callback, request.to_string());
+        let mut task = RunQuery::new(callback, request.to_string(), window);
         post_task(ThreadId::UI, Some(&mut task));
         true
     }
@@ -172,9 +184,9 @@ impl BrowserSideHandler for CosmeticHandler {
         let Some(browser) = browser else {
             return false;
         };
-        // The UI browser (and the menu popup) are driven by `ShellHandler`
-        // only — never by cosmetic queries.
-        if super::host::is_trusted_ui(browser.identifier()) {
+        // The UI browsers (and the menu / find bar popups) are driven by
+        // `ShellHandler` only — never by cosmetic queries.
+        if super::host::trusted_window(browser.identifier()).is_some() {
             return false;
         }
         let Ok(value) = serde_json::from_str::<serde_json::Value>(request) else {

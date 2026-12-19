@@ -33,6 +33,7 @@ pub struct MenuAnchor {
 #[serde(rename_all = "camelCase")]
 pub enum MenuAction {
     NewTab,
+    NewWindow,
     Bookmarks,
     History,
     Downloads,
@@ -76,6 +77,24 @@ pub struct DownloadInfo {
     pub state: String,
     pub started_at: i64,
     pub finished_at: Option<i64>,
+}
+
+/// Active split view of a window: the active tab fills the left pane and
+/// `second` fills the right pane; `ratio` is the left pane's percentage of the
+/// content width (15..=85, clamped by the shell).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitInfo {
+    pub second: TabId,
+    pub ratio: u8,
+}
+
+/// Which half of a tab another tab was dropped on when creating a split.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SplitSide {
+    Left,
+    Right,
 }
 
 /// Operations the UI can ask the shell to perform.
@@ -194,6 +213,33 @@ pub enum UiCommand {
     },
     /// Close the find bar and clear the search highlights.
     CloseFind,
+    /// Open a new browser window with a fresh new-tab page.
+    NewWindow,
+    /// Split the window into two panes: `tab_id` was dropped on the `side`
+    /// half of `target_tab_id`. Side `right` keeps the target on the left;
+    /// side `left` puts the dragged tab on the left.
+    SplitTab {
+        #[serde(rename = "tabId")]
+        tab_id: TabId,
+        #[serde(rename = "targetTabId")]
+        target_tab_id: TabId,
+        side: SplitSide,
+    },
+    /// Remove one tab from the split (the other tab keeps the whole viewport).
+    UnsplitTab {
+        #[serde(rename = "tabId")]
+        tab_id: TabId,
+    },
+    /// Drag the split separator: left pane percentage (clamped to 15..=85).
+    SetSplitRatio { ratio: u8 },
+    /// Close the right pane; the active tab keeps the whole viewport.
+    Unsplit,
+    /// Reorder a tab in the strip: insert it at `index` among the other tabs.
+    MoveTab {
+        #[serde(rename = "tabId")]
+        tab_id: TabId,
+        index: usize,
+    },
 }
 
 /// Counts shown in the transfer preview.
@@ -251,8 +297,13 @@ pub enum WindowAction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ShellEvent {
-    /// Full tab list snapshot after any change (tabs, titles, URLs, loading).
-    TabsChanged { tabs: Vec<TabInfo>, active: Option<TabId> },
+    /// Full tab list snapshot after any change (tabs, titles, URLs, loading)
+    /// plus the window's split view, if one is open.
+    TabsChanged {
+        tabs: Vec<TabInfo>,
+        active: Option<TabId>,
+        split: Option<SplitInfo>,
+    },
     /// Layout preferences (authoritative, clamped), the shield master switch
     /// and the omnibox search engine.
     UiChanged {
@@ -587,6 +638,9 @@ mod tests {
                 action: MenuAction::NewTab,
             },
             UiCommand::MenuAction {
+                action: MenuAction::NewWindow,
+            },
+            UiCommand::MenuAction {
                 action: MenuAction::Settings,
             },
             UiCommand::MenuAction {
@@ -660,6 +714,24 @@ mod tests {
                 find_next: true,
             },
             UiCommand::CloseFind,
+            UiCommand::NewWindow,
+            UiCommand::SplitTab {
+                tab_id: 1,
+                target_tab_id: 2,
+                side: SplitSide::Left,
+            },
+            UiCommand::SplitTab {
+                tab_id: 1,
+                target_tab_id: 2,
+                side: SplitSide::Right,
+            },
+            UiCommand::UnsplitTab { tab_id: 2 },
+            UiCommand::SetSplitRatio { ratio: 50 },
+            UiCommand::Unsplit,
+            UiCommand::MoveTab {
+                tab_id: 3,
+                index: 1,
+            },
         ];
         for cmd in samples {
             let json = serde_json::to_string(&cmd).unwrap();
@@ -681,11 +753,58 @@ mod tests {
                 shield_enabled: true,
             }],
             active: Some(1),
+            split: Some(SplitInfo { second: 2, ratio: 50 }),
         };
         let json = serde_json::to_string(&ev).unwrap();
         assert!(json.starts_with(r#"{"type":"tabsChanged","#), "{json}");
+        assert!(
+            json.contains(r#""split":{"second":2,"ratio":50}"#),
+            "{json}"
+        );
         let back: ShellEvent = serde_json::from_str(&json).unwrap();
         assert_eq!(ev, back);
+
+        let unsplit = ShellEvent::TabsChanged {
+            tabs: vec![],
+            active: None,
+            split: None,
+        };
+        let json = serde_json::to_string(&unsplit).unwrap();
+        assert!(json.contains(r#""split":null"#), "{json}");
+
+        assert_eq!(
+            serde_json::to_string(&UiCommand::SplitTab {
+                tab_id: 1,
+                target_tab_id: 2,
+                side: SplitSide::Right,
+            })
+            .unwrap(),
+            r#"{"type":"splitTab","tabId":1,"targetTabId":2,"side":"right"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&UiCommand::UnsplitTab { tab_id: 2 }).unwrap(),
+            r#"{"type":"unsplitTab","tabId":2}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&UiCommand::SetSplitRatio { ratio: 40 }).unwrap(),
+            r#"{"type":"setSplitRatio","ratio":40}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&UiCommand::MoveTab {
+                tab_id: 1,
+                index: 0,
+            })
+            .unwrap(),
+            r#"{"type":"moveTab","tabId":1,"index":0}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&UiCommand::NewWindow).unwrap(),
+            r#"{"type":"newWindow"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&MenuAction::NewWindow).unwrap(),
+            "\"newWindow\""
+        );
     }
 
     #[test]

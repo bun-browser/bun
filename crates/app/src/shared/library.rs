@@ -12,6 +12,7 @@ use bam_core::library::{
 };
 use bam_ipc::{BookmarkInfo, DownloadInfo, HistoryEntryInfo, ShellEvent};
 
+use super::tabs::WindowId;
 use super::{bridge, host, tabs, window};
 
 const HISTORY_PAGE_LIMIT: usize = 1000;
@@ -45,7 +46,7 @@ fn unix_now() -> i64 {
 
 pub fn emit_bookmarks() {
     let bookmarks = Bookmarks::load(&bookmarks_path());
-    bridge::push_event(ShellEvent::BookmarksChanged {
+    bridge::broadcast(ShellEvent::BookmarksChanged {
         bookmarks: bookmarks
             .items
             .iter()
@@ -59,9 +60,10 @@ pub fn emit_bookmarks() {
     });
 }
 
-/// Adds the active page to bookmarks or removes it if it is already there.
-pub fn toggle_bookmark_active() {
-    let Some((url, title)) = tabs::active_web_page() else {
+/// Adds the active page of `window` to bookmarks or removes it if it is
+/// already there.
+pub fn toggle_bookmark_active(window: WindowId) {
+    let Some((url, title)) = tabs::active_web_page(window) else {
         return;
     };
     let path = bookmarks_path();
@@ -105,7 +107,7 @@ pub fn rename_bookmark(id: u64, title: &str) {
 
 pub fn emit_history() {
     let entries = load_history(&history_path(), HISTORY_PAGE_LIMIT);
-    bridge::push_event(ShellEvent::HistoryChanged {
+    bridge::broadcast(ShellEvent::HistoryChanged {
         entries: entries
             .into_iter()
             .map(|entry| HistoryEntryInfo {
@@ -202,7 +204,7 @@ fn download_info(record: &DownloadRecord) -> DownloadInfo {
 
 pub fn emit_downloads() {
     let items = with_downloads(|downloads| downloads.items.iter().map(download_info).collect());
-    bridge::push_event(ShellEvent::DownloadsChanged { downloads: items });
+    bridge::broadcast(ShellEvent::DownloadsChanged { downloads: items });
 }
 
 fn downloads_dir() -> PathBuf {
@@ -263,7 +265,7 @@ pub fn prepare_download(id: u32, url: &str, suggested_name: &str) -> Option<Path
         let default_name = unique_filename_in(&dir, &safe_name);
         let default_full = dir.join(&default_name);
         window::save_file_dialog(
-            host::main_hwnd(),
+            host::active_hwnd(),
             "Save file",
             &default_full.to_string_lossy(),
             "All files",
@@ -403,7 +405,7 @@ pub fn retry_download(id: u64) {
     });
     if let Some(url) = url {
         if !url.is_empty() {
-            tabs::new_tab(Some(&url));
+            tabs::new_tab(tabs::active_window(), Some(&url));
         }
     }
 }

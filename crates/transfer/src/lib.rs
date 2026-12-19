@@ -428,7 +428,7 @@ pub fn export_key(
         encrypted: false,
         contents: CONTENTS_KEY.iter().map(|c| c.to_string()).collect(),
         counts: Counts {
-            tabs: session.tabs.len(),
+            tabs: session.tabs_len(),
             paused_sites: settings.disabled_sites.len(),
             ..Default::default()
         },
@@ -508,7 +508,7 @@ pub fn export_snapshot(
         encrypted: false,
         contents,
         counts: Counts {
-            tabs: session.tabs.len(),
+            tabs: session.tabs_len(),
             paused_sites: settings.disabled_sites.len(),
             cookies: cookies.len(),
             storage_files: storage.len(),
@@ -797,24 +797,26 @@ mod tests {
     fn sample_session() -> Session {
         Session {
             version: Session::VERSION,
-            window: Some(bam_core::session::WindowState {
-                x: 100,
-                y: 80,
-                w: 1200,
-                h: 800,
-                maximized: false,
-            }),
-            active: 1,
-            tabs: vec![
-                SessionTab {
-                    title: "Example".into(),
-                    url: "https://example.org/".into(),
-                },
-                SessionTab {
-                    title: "Rust".into(),
-                    url: "https://www.rust-lang.org/".into(),
-                },
-            ],
+            windows: vec![bam_core::session::SessionWindow {
+                window: Some(bam_core::session::WindowState {
+                    x: 100,
+                    y: 80,
+                    w: 1200,
+                    h: 800,
+                    maximized: false,
+                }),
+                active: 1,
+                tabs: vec![
+                    SessionTab {
+                        title: "Example".into(),
+                        url: "https://example.org/".into(),
+                    },
+                    SessionTab {
+                        title: "Rust".into(),
+                        url: "https://www.rust-lang.org/".into(),
+                    },
+                ],
+            }],
         }
     }
 

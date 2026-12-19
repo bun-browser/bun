@@ -12,6 +12,7 @@
     type SearchEngine,
     type ShellEvent,
     type Side,
+    type SplitInfo,
     type SurfaceStyle,
     type TabInfo,
     type TransferPreview,
@@ -42,6 +43,22 @@
   let historySearch = $state('')
   let renamingId = $state<number | null>(null)
   let renameValue = $state('')
+  // Split view (Zen-style): `split` mirrors the shell's split state of this
+  // window; `splitRatio` is tracked locally while dragging the separator.
+  let split = $state<SplitInfo | null>(null)
+  let splitRatio = $state(50)
+  let splitDragging = $state(false)
+  let splitCancel = $state(false)
+  let splitRaf = 0
+  // Tab drag & drop / context menu.
+  let dragTabId = $state<number | null>(null)
+  let dropTarget = $state<{
+    tabId: number
+    zone: 'left' | 'right' | 'mid'
+    before: boolean
+  } | null>(null)
+  let stripDrop = $state(false)
+  let tabMenu = $state<{ tabId: number; x: number; y: number } | null>(null)
 
   // ── Settings (Zen-style navigation + section cards, opened via "⋮") ──
 
@@ -571,9 +588,11 @@
     }
     window.__bamOpenPage = (page: string) => openPageFromShell(page)
     window.addEventListener('keydown', onGlobalKeydown)
+    window.addEventListener('pointerdown', onWindowPointerDown)
     void send({ type: 'sync' })
     return () => {
       window.removeEventListener('keydown', onGlobalKeydown)
+      window.removeEventListener('pointerdown', onWindowPointerDown)
       window.__bamEmit = undefined
       window.__bamFocusOmnibox = undefined
       window.__bamOpenSettings = undefined
@@ -585,6 +604,11 @@
 
   /** Esc anywhere in an overlay page: clear the search first, then close. */
   function onGlobalKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && tabMenu) {
+      e.preventDefault()
+      tabMenu = null
+      return
+    }
     if (e.key !== 'Escape' || panel === 'none') return
     e.preventDefault()
     if (panel === 'settings') {
@@ -850,9 +874,202 @@
     const previousActive = activeId
     tabs = event.tabs
     activeId = event.active
+    split = event.split
+    if (event.split && !splitDragging) splitRatio = event.split.ratio
+    if (!event.split) {
+      splitRatio = 50
+      splitCancel = false
+    }
+    if (tabMenu && !event.tabs.some((t) => t.id === tabMenu!.tabId)) tabMenu = null
     // The shell drops its overlay whenever the active tab changes (new tab,
     // popup link, ...): close the panel locally to stay in sync.
     if (panel !== 'none' && event.active !== previousActive) panel = 'none'
+  }
+
+  // ── Tabs drag & drop / context menu / split view (Zen-style) ─────────
+
+  function onTabContextMenu(e: MouseEvent, tabId: number) {
+    e.preventDefault()
+    tabMenu = { tabId, x: Math.round(e.clientX), y: Math.round(e.clientY) }
+  }
+
+  function tabMenuItems(tabId: number): { label: string; action: () => void }[] {
+    const items: { label: string; action: () => void }[] = []
+    if (split && (tabId === split.second || tabId === activeId)) {
+      items.push({
+        label: 'Remove from split',
+        action: () => void send({ type: 'unsplitTab', tabId }),
+      })
+    } else if (tabId !== activeId && activeId !== null && tabs.length > 1) {
+      items.push({
+        label: 'Split with this tab',
+        action: () => void send({ type: 'splitTab', tabId, targetTabId: activeId!, side: 'right' }),
+      })
+    }
+    if (tabId !== activeId) {
+      items.push({ label: 'Close tab', action: () => closeTab(tabId) })
+    }
+    return items
+  }
+
+  function runTabMenu(item: { label: string; action: () => void }) {
+    tabMenu = null
+    item.action()
+  }
+
+  function onTabDragStart(e: DragEvent, tabId: number) {
+    tabMenu = null
+    dragTabId = tabId
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move'
+      e.dataTransfer.setData('text/plain', String(tabId))
+    }
+  }
+
+  function tabDropZone(e: DragEvent, el: HTMLElement): 'left' | 'right' | 'mid' {
+    const rect = el.getBoundingClientRect()
+    const rel = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5
+    if (rel < 0.3) return 'left'
+    if (rel > 0.7) return 'right'
+    return 'mid'
+  }
+
+  function onTabDragOver(e: DragEvent, tabId: number) {
+    if (dragTabId === null || dragTabId === tabId) return
+    e.preventDefault()
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
+    const el = e.currentTarget as HTMLElement
+    const zone = tabDropZone(e, el)
+    const rect = el.getBoundingClientRect()
+    const before = e.clientX < rect.left + rect.width / 2
+    stripDrop = false
+    if (
+      !dropTarget ||
+      dropTarget.tabId !== tabId ||
+      dropTarget.zone !== zone ||
+      dropTarget.before !== before
+    ) {
+      dropTarget = { tabId, zone, before }
+    }
+  }
+
+  function onTabDrop(e: DragEvent, tabId: number) {
+    e.preventDefault()
+    const dragged = dragTabId
+    const target = dropTarget?.tabId === tabId ? dropTarget : null
+    dragTabId = null
+    dropTarget = null
+    stripDrop = false
+    if (dragged === null || dragged === tabId) return
+    const zone = target?.zone ?? tabDropZone(e, e.currentTarget as HTMLElement)
+    if (zone === 'left' || zone === 'right') {
+      void send({ type: 'splitTab', tabId: dragged, targetTabId: tabId, side: zone })
+      return
+    }
+    const draggedPos = tabs.findIndex((t) => t.id === dragged)
+    let targetPos = tabs.findIndex((t) => t.id === tabId)
+    if (draggedPos < 0 || targetPos < 0 || draggedPos === targetPos) return
+    if (draggedPos < targetPos) targetPos -= 1
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    const before = target?.before ?? e.clientX < rect.left + rect.width / 2
+    const index = before ? targetPos : targetPos + 1
+    void send({ type: 'moveTab', tabId: dragged, index })
+  }
+
+  function onTabDragEnd() {
+    dragTabId = null
+    dropTarget = null
+    stripDrop = false
+  }
+
+  function onStripDragOver(e: DragEvent) {
+    if (dragTabId === null) return
+    const target = e.target as HTMLElement | null
+    if (target?.closest('.tab')) return
+    e.preventDefault()
+    stripDrop = true
+    dropTarget = null
+  }
+
+  function onStripDrop(e: DragEvent) {
+    const target = e.target as HTMLElement | null
+    if (target?.closest('.tab')) return
+    e.preventDefault()
+    const dragged = dragTabId
+    dragTabId = null
+    dropTarget = null
+    stripDrop = false
+    if (dragged === null) return
+    // Dropping a split pane's tab back onto the strip removes it from the split.
+    if (split && (dragged === split.second || dragged === activeId)) {
+      void send({ type: 'unsplitTab', tabId: dragged })
+      return
+    }
+    const index = Math.max(0, tabs.length - 1)
+    void send({ type: 'moveTab', tabId: dragged, index })
+  }
+
+  function onSplitDown(e: PointerEvent) {
+    if (!split || e.button !== 0) return
+    e.preventDefault()
+    const handle = e.currentTarget as HTMLElement
+    const viewport = handle.parentElement
+    if (!viewport) return
+    try {
+      handle.setPointerCapture(e.pointerId)
+    } catch {
+      // synthetic pointers (tests) have no capturable pointer id
+    }
+    const rect = viewport.getBoundingClientRect()
+    splitDragging = true
+    splitCancel = false
+    const onMove = (ev: PointerEvent) => {
+      if (rect.width <= 0) return
+      const raw = ((ev.clientX - rect.left) / rect.width) * 100
+      if (raw < 6 || raw > 94) {
+        splitCancel = true
+        splitRatio = raw < 6 ? 15 : 85
+      } else {
+        splitCancel = false
+        splitRatio = Math.min(85, Math.max(15, raw))
+      }
+      if (!splitRaf) {
+        splitRaf = requestAnimationFrame(() => {
+          splitRaf = 0
+          if (!splitCancel) void send({ type: 'setSplitRatio', ratio: Math.round(splitRatio) })
+        })
+      }
+    }
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      if (splitRaf) {
+        cancelAnimationFrame(splitRaf)
+        splitRaf = 0
+      }
+      splitDragging = false
+      if (splitCancel) {
+        splitCancel = false
+        void send({ type: 'unsplit' })
+      } else {
+        void send({ type: 'setSplitRatio', ratio: Math.round(splitRatio) })
+      }
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+  }
+
+  function resetSplitRatio() {
+    splitRatio = 50
+    void send({ type: 'setSplitRatio', ratio: 50 })
+  }
+
+  function onWindowPointerDown(e: PointerEvent) {
+    if (!tabMenu) return
+    const target = e.target as HTMLElement | null
+    if (!target?.closest('.tab-menu')) tabMenu = null
   }
 
   function control(action: WindowAction) {
@@ -1103,20 +1320,40 @@
 
     <nav
       class="tabs"
+      class:strip-drop={stripDrop}
       aria-label="Open tabs"
       onpointerdown={startDrag}
       ondblclick={() => control('maximizeToggle')}
+      ondragover={onStripDragOver}
+      ondrop={onStripDrop}
     >
       {#each tabs as tab (tab.id)}
         <div
           class="tab"
           class:active={tab.id === activeId}
           class:suspended={tab.suspended}
+          class:split-second={split?.second === tab.id}
+          class:split-primary={!!split && tab.id === activeId}
+          class:dragging={dragTabId === tab.id}
+          class:drop-left={dropTarget?.tabId === tab.id && dropTarget.zone === 'left'}
+          class:drop-right={dropTarget?.tabId === tab.id && dropTarget.zone === 'right'}
+          class:drop-before={dropTarget?.tabId === tab.id &&
+            dropTarget.zone === 'mid' &&
+            dropTarget.before}
+          class:drop-after={dropTarget?.tabId === tab.id &&
+            dropTarget.zone === 'mid' &&
+            !dropTarget.before}
+          draggable="true"
           role="tab"
           aria-selected={tab.id === activeId}
           tabindex="0"
           onclick={() => selectTab(tab.id)}
           onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && selectTab(tab.id)}
+          ondragstart={(e) => onTabDragStart(e, tab.id)}
+          ondragover={(e) => onTabDragOver(e, tab.id)}
+          ondrop={(e) => onTabDrop(e, tab.id)}
+          ondragend={onTabDragEnd}
+          oncontextmenu={(e) => onTabContextMenu(e, tab.id)}
         >
           <span class="tab-glyph" class:spinning={tab.loading} aria-hidden="true">{glyphFor(tab)}</span>
           <span class="tab-title">{labelFor(tab)}</span>
@@ -1875,8 +2112,40 @@
           <div class="backdrop-foot">CEF 156 · Svelte 5 · Rust shell</div>
         </div>
       {/if}
+      {#if split && panel === 'none'}
+        <!-- Split-view separator drawn in the 6px gap between the two content
+             browsers; drag to resize, double-click for 50/50, drag past the
+             edge to close. -->
+        <div
+          class="split-handle"
+          class:dragging={splitDragging}
+          class:closing={splitCancel}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize split panes"
+          aria-valuemin={15}
+          aria-valuemax={85}
+          aria-valuenow={Math.round(splitRatio)}
+          style={`left: calc((100% - 6px) * ${splitRatio / 100})`}
+          title="Drag to resize — double-click for 50/50, drag to the edge to close"
+          onpointerdown={onSplitDown}
+          ondblclick={resetSplitRatio}
+        >
+          <span class="split-grip" aria-hidden="true"></span>
+        </div>
+      {/if}
     </main>
   </section>
+
+  {#if tabMenu}
+    <div class="tab-menu" role="menu" style={`left:${tabMenu.x}px; top:${tabMenu.y}px`}>
+      {#each tabMenuItems(tabMenu.tabId) as item (item.label)}
+        <button type="button" class="tab-menu-item" role="menuitem" onclick={() => runTabMenu(item)}>
+          {item.label}
+        </button>
+      {/each}
+    </div>
+  {/if}
 
   <div class="window-controls" role="presentation" onpointerdown={startDrag} ondblclick={() => control('maximizeToggle')}>
     <button class="win-btn" aria-label="Minimize" title="Minimize" onclick={() => control('minimize')}>
@@ -4168,5 +4437,154 @@
     gap: 4px;
     flex: none;
     padding-top: 2px;
+  }
+
+  /* ── Split view (Zen-style separator) ─────────────────────────────── */
+
+  .split-handle {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 6px;
+    z-index: 8;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: col-resize;
+    touch-action: none;
+    background: transparent;
+    transition: background 140ms ease;
+  }
+
+  .split-handle:hover,
+  .split-handle.dragging {
+    background: color-mix(in srgb, var(--accent) 30%, transparent);
+  }
+
+  .split-handle.closing {
+    background: color-mix(in srgb, var(--danger) 45%, transparent);
+  }
+
+  .split-grip {
+    width: 6px;
+    height: 46px;
+    border-radius: 999px;
+    background-color: var(--surface-active);
+    background-image: radial-gradient(circle, var(--muted) 1px, transparent 1.3px);
+    background-size: 4px 7px;
+    background-position: center;
+    box-shadow: 0 0 0 1px var(--border-strong), 0 4px 12px rgba(0, 0, 0, 0.35);
+    opacity: 0.6;
+    transition: opacity 140ms ease, background-color 140ms ease;
+    pointer-events: none;
+  }
+
+  .split-handle:hover .split-grip,
+  .split-handle.dragging .split-grip {
+    opacity: 1;
+    background-color: var(--accent-soft);
+  }
+
+  .split-handle.closing .split-grip {
+    background-color: color-mix(in srgb, var(--danger) 30%, transparent);
+  }
+
+  /* ── Tabs: drag & drop, split markers, context menu ───────────────── */
+
+  .tab.dragging {
+    opacity: 0.45;
+  }
+
+  .tab.split-primary {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+
+  .tab.split-second {
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
+  }
+
+  .tab.drop-left {
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    box-shadow: inset 3px 0 0 0 var(--accent), inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+
+  .tab.drop-right {
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    box-shadow: inset -3px 0 0 0 var(--accent), inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+
+  .tab.drop-before::after,
+  .tab.drop-after::after {
+    content: '';
+    position: absolute;
+    left: 4px;
+    right: 4px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--accent);
+    pointer-events: none;
+  }
+
+  .tab.drop-before::after {
+    top: -2px;
+  }
+
+  .tab.drop-after::after {
+    bottom: -2px;
+  }
+
+  .shell.top .tab.drop-before::after,
+  .shell.top .tab.drop-after::after {
+    left: auto;
+    right: auto;
+    top: 4px;
+    bottom: 4px;
+    width: 2px;
+    height: auto;
+  }
+
+  .shell.top .tab.drop-before::after {
+    left: -2px;
+  }
+
+  .shell.top .tab.drop-after::after {
+    right: -2px;
+  }
+
+  .tabs.strip-drop {
+    border-radius: 12px;
+    outline: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent);
+    outline-offset: -3px;
+  }
+
+  .tab-menu {
+    position: fixed;
+    z-index: 90;
+    display: flex;
+    flex-direction: column;
+    min-width: 184px;
+    padding: 5px;
+    border-radius: 11px;
+    border: 1px solid var(--border-strong);
+    background: var(--sidebar-grad);
+    box-shadow: var(--shadow-strong);
+  }
+
+  .tab-menu-item {
+    display: flex;
+    align-items: center;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 7px;
+    color: var(--text);
+    font-size: 12.5px;
+    text-align: left;
+    white-space: nowrap;
+    transition: background 100ms ease;
+  }
+
+  .tab-menu-item:hover {
+    background: var(--surface-hover);
   }
 </style>

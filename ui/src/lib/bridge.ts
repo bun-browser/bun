@@ -113,8 +113,11 @@ export type DownloadInfo = {
   finishedAt: number | null
 }
 
+/** Active split view of a window: active tab on the left, `second` on the right. */
+export type SplitInfo = { second: number; ratio: number }
+
 export type ShellEvent =
-  | { type: 'tabsChanged'; tabs: TabInfo[]; active: number | null }
+  | { type: 'tabsChanged'; tabs: TabInfo[]; active: number | null; split: SplitInfo | null }
   | {
       type: 'uiChanged'
       ui: UiState
@@ -136,6 +139,7 @@ export type MenuAnchor = { x: number; y: number; width: number; height: number }
 /** Items of the "⋮" menu popup. */
 export type MenuAction =
   | 'newTab'
+  | 'newWindow'
   | 'bookmarks'
   | 'history'
   | 'downloads'
@@ -190,6 +194,12 @@ export type UiCommand =
   | { type: 'clearFinishedDownloads' }
   | { type: 'find'; text: string; forward: boolean; matchCase: boolean; findNext: boolean }
   | { type: 'closeFind' }
+  | { type: 'newWindow' }
+  | { type: 'splitTab'; tabId: number; targetTabId: number; side: 'left' | 'right' }
+  | { type: 'unsplitTab'; tabId: number }
+  | { type: 'setSplitRatio'; ratio: number }
+  | { type: 'unsplit' }
+  | { type: 'moveTab'; tabId: number; index: number }
 
 type CefQueryOptions = {
   request: string
