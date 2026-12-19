@@ -98,9 +98,33 @@ export type SearchEngine =
 
 export const DEFAULT_SEARCH_ENGINE: SearchEngine = 'google'
 
+export type BookmarkInfo = { id: number; title: string; url: string; createdAt: number }
+export type HistoryEntryInfo = { url: string; title: string; visitedAt: number }
+export type DownloadInfo = {
+  id: number
+  url: string
+  filename: string
+  path: string
+  totalBytes: number
+  receivedBytes: number
+  percent: number
+  state: 'progress' | 'paused' | 'completed' | 'cancelled' | 'interrupted'
+  startedAt: number
+  finishedAt: number | null
+}
+
 export type ShellEvent =
   | { type: 'tabsChanged'; tabs: TabInfo[]; active: number | null }
-  | { type: 'uiChanged'; ui: UiState; adblockEnabled: boolean; searchEngine: SearchEngine }
+  | {
+      type: 'uiChanged'
+      ui: UiState
+      adblockEnabled: boolean
+      searchEngine: SearchEngine
+      downloadsAsk: boolean
+    }
+  | { type: 'bookmarksChanged'; bookmarks: BookmarkInfo[] }
+  | { type: 'historyChanged'; entries: HistoryEntryInfo[] }
+  | { type: 'downloadsChanged'; downloads: DownloadInfo[] }
   | { type: 'transferPreview'; preview: TransferPreview }
   | { type: 'transferStatus'; status: TransferStatus }
 
@@ -110,7 +134,15 @@ export type WindowAction = 'minimize' | 'maximizeToggle' | 'close' | 'dragStart'
 export type MenuAnchor = { x: number; y: number; width: number; height: number }
 
 /** Items of the "⋮" menu popup. */
-export type MenuAction = 'newTab' | 'settings' | 'widgets' | 'about' | 'exit'
+export type MenuAction =
+  | 'newTab'
+  | 'bookmarks'
+  | 'history'
+  | 'downloads'
+  | 'settings'
+  | 'widgets'
+  | 'about'
+  | 'exit'
 
 export type UiCommand =
   | { type: 'sync' }
@@ -141,6 +173,23 @@ export type UiCommand =
   | { type: 'decryptSnapshot'; password: string }
   | { type: 'confirmImportSnapshot' }
   | { type: 'clearTransferStatus' }
+  | { type: 'toggleBookmark' }
+  | { type: 'removeBookmark'; id: number }
+  | { type: 'renameBookmark'; id: number; title: string }
+  | { type: 'requestHistory' }
+  | { type: 'removeHistoryEntry'; url: string; visitedAt: number }
+  | { type: 'clearHistory' }
+  | { type: 'setDownloadsAsk'; ask: boolean }
+  | { type: 'pauseDownload'; id: number }
+  | { type: 'resumeDownload'; id: number }
+  | { type: 'cancelDownload'; id: number }
+  | { type: 'retryDownload'; id: number }
+  | { type: 'openDownload'; id: number }
+  | { type: 'showDownloadInFolder'; id: number }
+  | { type: 'removeDownload'; id: number }
+  | { type: 'clearFinishedDownloads' }
+  | { type: 'find'; text: string; forward: boolean; matchCase: boolean; findNext: boolean }
+  | { type: 'closeFind' }
 
 type CefQueryOptions = {
   request: string
@@ -155,10 +204,16 @@ declare global {
     __bamFocusOmnibox?: () => void
     /** Opens the Settings dialog on a section (called by the shell). */
     __bamOpenSettings?: (tab: string) => void
+    /** Opens an internal library page: bookmarks / history / downloads. */
+    __bamOpenPage?: (page: string) => void
     /** The "⋮" menu popup was closed (called by the shell). */
     __bamMenuClosed?: () => void
     /** F11 fullscreen was toggled (hide/show the browser chrome). */
     __bamFullscreen?: (on: boolean) => void
+    /** Find bar popup hooks (called by the shell). */
+    __bamFindFocus?: () => void
+    __bamFindNext?: (direction: number) => void
+    __bamFindResult?: (count: number, active: number, finalUpdate: boolean) => void
   }
 }
 

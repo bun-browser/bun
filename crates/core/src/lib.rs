@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 pub mod assets;
+pub mod library;
 pub mod session;
 pub mod settings;
 pub mod url;

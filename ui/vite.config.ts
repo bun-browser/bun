@@ -2,9 +2,10 @@ import { svelte } from '@sveltejs/vite-plugin-svelte'
 import { defineConfig } from 'vite'
 
 // The built UI is loaded from a loopback HTTP server inside CEF, so every
-// asset URL stays relative to the html entry. Two pages are built:
-// * index.html — the main browser UI (tabs, toolbar, settings dialog);
-// * menu.html  — the "⋮" menu popup shown in its own small window.
+// asset URL stays relative to the html entry. Three pages are built:
+// * index.html   — the main browser UI (tabs, toolbar, settings dialog);
+// * menu.html    — the "⋮" menu popup shown in its own small window;
+// * findbar.html — the find-in-page bar shown in its own small window.
 export default defineConfig({
   base: './',
   plugins: [svelte()],
@@ -16,6 +17,7 @@ export default defineConfig({
       input: {
         main: 'index.html',
         menu: 'menu.html',
+        findbar: 'findbar.html',
       },
     },
   },

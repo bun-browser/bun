@@ -11,27 +11,27 @@ use cef::wrapper::message_router::{
 use cef::*;
 use bam_ipc::TabId;
 
-use super::{adblock, bridge, tabs, ui_server, window};
+use super::{adblock, bridge, findbar, tabs, ui_server, window};
 
 /// The rest of the host passes native window handles as `isize`; CEF has its
 /// own handle types per platform, converted here.
 #[cfg(target_os = "windows")]
-fn cef_window(raw: isize) -> sys::HWND {
+pub(super) fn cef_window(raw: isize) -> sys::HWND {
     sys::HWND(raw as *mut _)
 }
 
 #[cfg(target_os = "windows")]
-fn raw_window(handle: sys::HWND) -> isize {
+pub(super) fn raw_window(handle: sys::HWND) -> isize {
     handle.0 as isize
 }
 
 #[cfg(not(target_os = "windows"))]
-fn cef_window(raw: isize) -> sys::cef_window_handle_t {
+pub(super) fn cef_window(raw: isize) -> sys::cef_window_handle_t {
     raw as _
 }
 
 #[cfg(not(target_os = "windows"))]
-fn raw_window(handle: sys::cef_window_handle_t) -> isize {
+pub(super) fn raw_window(handle: sys::cef_window_handle_t) -> isize {
     handle as _
 }
 
@@ -54,13 +54,15 @@ static UI_SERVER: OnceLock<ui_server::UiServer> = OnceLock::new();
 
 /// What a hosted browser is used for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role {
+pub(super) enum Role {
     /// Full-window browser rendering the sidebar, toolbar and backdrop.
     Ui,
     /// Page content of a tab.
     Content(TabId),
     /// The "⋮" menu popup (own small top-level window above the main one).
     Menu,
+    /// The find-in-page bar popup (own small top-level window).
+    FindBar,
 }
 
 /// State of the open "⋮" menu popup. `browser` is `None` until CEF reports
@@ -333,7 +335,7 @@ wrap_render_process_handler! {
 // ── Browser client & handlers ───────────────────────────────────────────
 
 wrap_client! {
-    struct BamClient {
+    pub(super) struct BamClient {
         role: Role,
     }
 
@@ -362,6 +364,14 @@ wrap_client! {
             Some(BamPermissionHandler::new())
         }
 
+        fn download_handler(&self) -> Option<DownloadHandler> {
+            Some(BamDownloadHandler::new())
+        }
+
+        fn find_handler(&self) -> Option<FindHandler> {
+            Some(BamFindHandler::new())
+        }
+
         fn on_process_message_received(
             &self,
             browser: Option<&mut Browser>,
@@ -375,6 +385,24 @@ wrap_client! {
                 source_process,
                 message.cloned(),
             ) as i32
+        }
+    }
+}
+
+wrap_find_handler! {
+    struct BamFindHandler;
+
+    impl FindHandler {
+        fn on_find_result(
+            &self,
+            _browser: Option<&mut Browser>,
+            _identifier: i32,
+            count: i32,
+            _selection_rect: Option<&Rect>,
+            active_match_ordinal: i32,
+            final_update: i32,
+        ) {
+            findbar::on_find_result(count, active_match_ordinal, final_update != 0);
         }
     }
 }
@@ -693,7 +721,7 @@ wrap_keyboard_handler! {
     impl KeyboardHandler {
         fn on_pre_key_event(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             event: Option<&KeyEvent>,
             _os_event: Option<&mut sys::MSG>,
             _is_keyboard_shortcut: Option<&mut i32>,
@@ -708,6 +736,9 @@ wrap_keyboard_handler! {
             let shift = event.modifiers & KEY_SHIFT != 0;
             let alt = event.modifiers & KEY_ALT != 0;
             let vk = event.windows_key_code;
+            let from_findbar = browser
+                .map(|b| Some(b.identifier()) == findbar::browser_id())
+                .unwrap_or(false);
             if ctrl || alt {
                 host_log(&format!(
                     "key: vk=0x{vk:02x} mods=0x{:x} type={}",
@@ -724,6 +755,16 @@ wrap_keyboard_handler! {
             // Esc leaves fullscreen.
             if vk == 0x1B && !ctrl && !alt && window::is_fullscreen(main_hwnd()) {
                 toggle_fullscreen();
+                return 1;
+            }
+            // Esc inside the find bar closes it.
+            if vk == 0x1B && !ctrl && !alt && from_findbar && findbar::is_open() {
+                findbar::close();
+                return 1;
+            }
+            // F3 / Shift+F3: next / previous match while the find bar is open.
+            if vk == 0x72 && !ctrl && !alt && findbar::is_open() {
+                findbar::next(if shift { -1 } else { 1 });
                 return 1;
             }
 
@@ -756,6 +797,26 @@ wrap_keyboard_handler! {
                     0xBC => {
                         // Ctrl+, : open Settings
                         let _ = tabs::open_settings("general");
+                        return 1;
+                    }
+                    0x42 => {
+                        // Ctrl+B: bookmarks
+                        let _ = tabs::open_page("bookmarks");
+                        return 1;
+                    }
+                    0x48 => {
+                        // Ctrl+H: history
+                        let _ = tabs::open_page("history");
+                        return 1;
+                    }
+                    0x4A => {
+                        // Ctrl+J: downloads
+                        let _ = tabs::open_page("downloads");
+                        return 1;
+                    }
+                    0x46 => {
+                        // Ctrl+F: find in page (opens / focuses the find bar)
+                        findbar::toggle_or_open();
                         return 1;
                     }
                     0x09 => {
@@ -919,6 +980,7 @@ fn on_browser_created(role: Role, browser: Browser) {
             }
         }
         Role::Content(tab_id) => tabs::attach_browser(tab_id, browser),
+        Role::FindBar => findbar::on_browser_created(browser),
     }
 }
 
@@ -955,6 +1017,9 @@ fn on_browser_closed(browser: &mut Browser) {
             }
         }
     }
+    if let Some(Role::FindBar) = role {
+        findbar::on_browser_closed();
+    }
     if remaining == 0 {
         quit_message_loop();
     }
@@ -975,14 +1040,33 @@ pub fn toggle_menu(anchor: bam_ipc::MenuAnchor) {
     }
 }
 
+/// URL of a popup page (`menu.html`, `findbar.html`) served by the UI server,
+/// carrying the active theme as query parameters (popups are separate
+/// documents and do not share the UI page's DOM/CSS variables).
+pub(super) fn popup_page_url(page: &str) -> Option<String> {
+    let server = UI_SERVER.get()?;
+    let mut url = server.base_url.replace("index.html", page);
+    let ui = tabs::ui_state();
+    let style = serde_json::to_value(ui.surface_style)
+        .ok()
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+        .unwrap_or_else(|| "matte".to_string());
+    let pastel = serde_json::to_value(ui.pastel_mode)
+        .ok()
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+        .unwrap_or_else(|| "light".to_string());
+    url.push_str(&format!(
+        "?accent={}&style={style}&pastel={pastel}",
+        ui.accent_color.replace('#', "%23")
+    ));
+    Some(url)
+}
+
 fn open_menu(anchor: bam_ipc::MenuAnchor) -> Result<(), String> {
     let main = main_hwnd();
     if main == 0 {
         return Err("no main window".into());
     }
-    let Some(server) = UI_SERVER.get() else {
-        return Err("ui server not running".into());
-    };
     let scale = window::dpi_scale();
     let px = |v: i32| (v as f32 * scale).round() as i32;
     let width = px(MENU_WIDTH_CSS).max(120);
@@ -1008,21 +1092,9 @@ fn open_menu(anchor: bam_ipc::MenuAnchor) -> Result<(), String> {
             width,
         });
     }
-    let mut menu_url = server.base_url.replace("index.html", "menu.html");
-    // Popup pages are separate documents: pass the active theme in the URL.
-    let ui = tabs::ui_state();
-    let style = serde_json::to_value(ui.surface_style)
-        .ok()
-        .and_then(|v| v.as_str().map(|s| s.to_string()))
-        .unwrap_or_else(|| "matte".to_string());
-    let pastel = serde_json::to_value(ui.pastel_mode)
-        .ok()
-        .and_then(|v| v.as_str().map(|s| s.to_string()))
-        .unwrap_or_else(|| "light".to_string());
-    menu_url.push_str(&format!(
-        "?accent={}&style={style}&pastel={pastel}",
-        ui.accent_color.replace('#', "%23")
-    ));
+    let Some(menu_url) = popup_page_url("menu.html") else {
+        return Err("ui server not running".into());
+    };
     host_log(&format!("menu opened at {x},{y} ({width}x{height})"));
     let bounds = Rect {
         x: 0,
@@ -1115,10 +1187,50 @@ fn menu_browser_id() -> Option<i32> {
     })
 }
 
-/// Whether `id` belongs to one of the browser's own UI surfaces (the main UI
-/// or the "⋮" menu popup) — the only browsers allowed to drive the shell.
+/// Whether `id` belongs to one of the browser's own UI surfaces (the main UI,
+/// the "⋮" menu popup or the find bar) — the only browsers allowed to drive
+/// the shell.
 pub fn is_trusted_ui(id: i32) -> bool {
-    Some(id) == ui_browser_id() || Some(id) == menu_browser_id()
+    Some(id) == ui_browser_id()
+        || Some(id) == menu_browser_id()
+        || Some(id) == findbar::browser_id()
+}
+
+/// Closes the find-in-page bar if it is open.
+pub fn close_findbar() {
+    findbar::close();
+}
+
+/// Runs a find request from the find bar on the active content browser.
+pub fn find_in_active(text: &str, forward: bool, match_case: bool, find_next: bool) {
+    let Some(browser) = tabs::active_content_browser() else {
+        findbar::report(0, 0);
+        return;
+    };
+    let Some(host) = browser.host() else {
+        return;
+    };
+    if text.is_empty() {
+        host.stop_finding(1);
+        findbar::report(0, 0);
+        return;
+    }
+    let text = CefString::from(text);
+    host.find(
+        Some(&text),
+        forward as i32,
+        match_case as i32,
+        find_next as i32,
+    );
+}
+
+/// Clears the search highlights in the active page.
+pub fn stop_finding_active() {
+    if let Some(browser) = tabs::active_content_browser() {
+        if let Some(host) = browser.host() {
+            host.stop_finding(1);
+        }
+    }
 }
 
 // ── Helpers for tabs / bridge / window ──────────────────────────────────
@@ -1222,7 +1334,7 @@ pub fn ui_eval(js: &str) {
 }
 
 /// Content rectangle of the main window in physical pixels.
-fn content_rect() -> bam_shell::Rect {
+pub(super) fn content_rect() -> bam_shell::Rect {
     let hwnd = main_hwnd();
     if hwnd == 0 {
         return bam_shell::Rect::default();
@@ -1332,6 +1444,7 @@ pub fn apply_current_layout() {
     }
     let (width, height) = window::client_size(hwnd);
     layout_browsers(width, height);
+    findbar::reposition();
 }
 
 /// Called from the window procedure on `WM_SIZE`.
@@ -1353,9 +1466,9 @@ fn layout_browsers(width: i32, height: i32) {
                 let rect = match entry.role {
                     Role::Ui => layout.ui,
                     Role::Content(_) => layout.content,
-                    // The menu popup lives in its own top-level window and
-                    // manages its own rectangle.
-                    Role::Menu => return None,
+                    // Popups live in their own top-level windows and manage
+                    // their own rectangles.
+                    Role::Menu | Role::FindBar => return None,
                 };
                 if rect.is_empty() {
                     return None;
@@ -1414,5 +1527,117 @@ pub fn destroy_window() {
     if hwnd != 0 {
         window::destroy_main_window(hwnd);
         host_log("main window destroyed");
+    }
+}
+
+// ── Downloads ───────────────────────────────────────────────────────────
+
+/// CEF download callbacks kept per download id for pause/resume/cancel.
+static DOWNLOAD_CALLBACKS: Mutex<Vec<(u32, DownloadItemCallback)>> = Mutex::new(Vec::new());
+
+fn remember_download_callback(id: u32, callback: DownloadItemCallback) {
+    if let Ok(mut list) = DOWNLOAD_CALLBACKS.lock() {
+        list.retain(|(existing, _)| *existing != id);
+        list.push((id, callback));
+        if list.len() > 64 {
+            let overflow = list.len() - 64;
+            list.drain(..overflow);
+        }
+    }
+}
+
+pub fn download_pause(id: u32) {
+    if let Ok(list) = DOWNLOAD_CALLBACKS.lock() {
+        if let Some((_, callback)) = list.iter().find(|(existing, _)| *existing == id) {
+            callback.pause();
+        }
+    }
+}
+
+pub fn download_resume(id: u32) {
+    if let Ok(list) = DOWNLOAD_CALLBACKS.lock() {
+        if let Some((_, callback)) = list.iter().find(|(existing, _)| *existing == id) {
+            callback.resume();
+        }
+    }
+}
+
+pub fn download_cancel(id: u32) {
+    if let Ok(list) = DOWNLOAD_CALLBACKS.lock() {
+        if let Some((_, callback)) = list.iter().find(|(existing, _)| *existing == id) {
+            callback.cancel();
+        }
+    }
+}
+
+wrap_download_handler! {
+    struct BamDownloadHandler;
+
+    impl DownloadHandler {
+        fn can_download(
+            &self,
+            _browser: Option<&mut Browser>,
+            _url: Option<&CefString>,
+            _request_method: Option<&CefString>,
+        ) -> i32 {
+            1
+        }
+
+        fn on_before_download(
+            &self,
+            _browser: Option<&mut Browser>,
+            download_item: Option<&mut DownloadItem>,
+            suggested_name: Option<&CefString>,
+            callback: Option<&mut BeforeDownloadCallback>,
+        ) -> i32 {
+            let (Some(item), Some(callback)) = (download_item, callback) else {
+                return 0;
+            };
+            let id = item.id();
+            let url = CefString::from(&item.url()).to_string();
+            let suggested = suggested_name
+                .map(|name| name.to_string())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| "download".to_string());
+            match super::library::prepare_download(id, &url, &suggested) {
+                Some(path) => {
+                    let path_string = CefString::from(path.to_string_lossy().as_ref());
+                    callback.cont(Some(&path_string), 0);
+                    1
+                }
+                None => 0,
+            }
+        }
+
+        fn on_download_updated(
+            &self,
+            _browser: Option<&mut Browser>,
+            download_item: Option<&mut DownloadItem>,
+            callback: Option<&mut DownloadItemCallback>,
+        ) {
+            let Some(item) = download_item else {
+                return;
+            };
+            let id = item.id();
+            if let Some(callback) = callback {
+                remember_download_callback(id, callback.clone());
+            }
+            let url = CefString::from(&item.url()).to_string();
+            let path = CefString::from(&item.full_path()).to_string();
+            let total = item.total_bytes();
+            let received = item.received_bytes();
+            let state = if item.is_complete() != 0 {
+                "completed"
+            } else if item.is_canceled() != 0 {
+                "cancelled"
+            } else if item.is_interrupted() != 0 {
+                "interrupted"
+            } else if item.is_paused() != 0 {
+                "paused"
+            } else {
+                "progress"
+            };
+            super::library::download_updated(id, &url, &path, total, received, state);
+        }
     }
 }

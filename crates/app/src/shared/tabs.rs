@@ -128,13 +128,88 @@ pub fn emit_ui_state() {
             state.settings.ui.clone(),
             state.settings.adblock_enabled,
             state.settings.search_engine,
+            state.settings.downloads_ask,
         )
     };
     bridge::push_event(ShellEvent::UiChanged {
         ui: snapshot.0,
         adblock_enabled: snapshot.1,
         search_engine: snapshot.2,
+        downloads_ask: snapshot.3,
     });
+}
+
+/// Whether downloads should show the Save dialog (true) or auto-save into the
+/// user's Downloads folder (false).
+pub fn downloads_ask() -> bool {
+    STATE
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|state| state.settings.downloads_ask))
+        .unwrap_or(true)
+}
+
+/// Updates the "ask where to save downloads" preference.
+pub fn set_downloads_ask(ask: bool) -> Result<(), String> {
+    let settings = {
+        let mut guard = STATE.lock().map_err(|_| "tabs state poisoned")?;
+        let state = guard.as_mut().ok_or("tabs not initialized")?;
+        state.settings.downloads_ask = ask;
+        state.settings.clone()
+    };
+    save_settings_to_disk(&settings);
+    emit_ui_state();
+    Ok(())
+}
+
+/// URL and title of the active tab when it shows a regular web page.
+pub fn active_web_page() -> Option<(String, String)> {
+    let guard = STATE.lock().ok()?;
+    let state = guard.as_ref()?;
+    let tab = state.tabs.iter().find(|tab| tab.id == state.active)?;
+    if tab.url.starts_with("http://") || tab.url.starts_with("https://") {
+        let title = if tab.title.trim().is_empty() {
+            tab.url.clone()
+        } else {
+            tab.title.clone()
+        };
+        Some((tab.url.clone(), title))
+    } else {
+        None
+    }
+}
+
+/// Opens one of the internal library pages (Bookmarks / History / Downloads):
+/// hides the active content browser and tells the UI to show the page.
+pub fn open_page(name: &str) -> Result<(), String> {
+    host::close_menu();
+    host::close_findbar();
+    let browser = {
+        let mut guard = STATE.lock().map_err(|_| "tabs state poisoned")?;
+        let state = guard.as_mut().ok_or("tabs not initialized")?;
+        state.overlay_visible = true;
+        let active = state.active;
+        state
+            .tabs
+            .iter()
+            .find(|tab| tab.id == active)
+            .and_then(|tab| tab.browser.clone())
+    };
+    if let Some(browser) = browser {
+        host::set_browser_visible(&browser, false);
+    }
+    host::focus_ui();
+    match name {
+        "bookmarks" => super::library::emit_bookmarks(),
+        "history" => super::library::emit_history(),
+        "downloads" => super::library::emit_downloads(),
+        _ => {}
+    }
+    let clean: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    host::ui_eval(&format!(
+        "window.__bamOpenPage && window.__bamOpenPage('{clean}');"
+    ));
+    Ok(())
 }
 
 /// Chooses the omnibox search engine, persists it and pushes the new state.
@@ -232,6 +307,9 @@ pub fn set_shield_enabled(enabled: bool) -> Result<(), String> {
 /// Hides the active content browser while an in-UI panel covers the viewport,
 /// and brings it back when the panel closes.
 pub fn set_overlay(visible: bool) -> Result<(), String> {
+    if visible {
+        host::close_findbar();
+    }
     let browser = {
         let mut guard = STATE.lock().map_err(|_| "tabs state poisoned")?;
         let state = guard.as_mut().ok_or("tabs not initialized")?;
@@ -540,6 +618,7 @@ pub fn handle_command(cmd: UiCommand) -> Result<(), String> {
             emit_tabs();
             emit_ui_state();
             super::transfer::emit_last_status();
+            super::library::emit_bookmarks();
             Ok(())
         }
         UiCommand::Navigate { url } => navigate_active(&url),
@@ -624,6 +703,76 @@ pub fn handle_command(cmd: UiCommand) -> Result<(), String> {
             super::transfer::clear_status();
             Ok(())
         }
+        UiCommand::ToggleBookmark => {
+            super::library::toggle_bookmark_active();
+            Ok(())
+        }
+        UiCommand::RemoveBookmark { id } => {
+            super::library::remove_bookmark(id);
+            Ok(())
+        }
+        UiCommand::RenameBookmark { id, title } => {
+            super::library::rename_bookmark(id, &title);
+            Ok(())
+        }
+        UiCommand::RequestHistory => {
+            super::library::emit_history();
+            Ok(())
+        }
+        UiCommand::RemoveHistoryEntry { url, visited_at } => {
+            super::library::remove_history_entry_cmd(&url, visited_at);
+            Ok(())
+        }
+        UiCommand::ClearHistory => {
+            super::library::clear_history_cmd();
+            Ok(())
+        }
+        UiCommand::SetDownloadsAsk { ask } => set_downloads_ask(ask),
+        UiCommand::PauseDownload { id } => {
+            super::library::pause_download(id);
+            Ok(())
+        }
+        UiCommand::ResumeDownload { id } => {
+            super::library::resume_download(id);
+            Ok(())
+        }
+        UiCommand::CancelDownload { id } => {
+            super::library::cancel_download(id);
+            Ok(())
+        }
+        UiCommand::RetryDownload { id } => {
+            super::library::retry_download(id);
+            Ok(())
+        }
+        UiCommand::OpenDownload { id } => {
+            super::library::open_download(id);
+            Ok(())
+        }
+        UiCommand::ShowDownloadInFolder { id } => {
+            super::library::show_download_in_folder(id);
+            Ok(())
+        }
+        UiCommand::RemoveDownload { id } => {
+            super::library::remove_download(id);
+            Ok(())
+        }
+        UiCommand::ClearFinishedDownloads => {
+            super::library::clear_finished_downloads();
+            Ok(())
+        }
+        UiCommand::Find {
+            text,
+            forward,
+            match_case,
+            find_next,
+        } => {
+            host::find_in_active(&text, forward, match_case, find_next);
+            Ok(())
+        }
+        UiCommand::CloseFind => {
+            host::close_findbar();
+            Ok(())
+        }
     }
 }
 
@@ -635,6 +784,9 @@ fn menu_action(action: MenuAction) -> Result<(), String> {
             new_tab(None);
             Ok(())
         }
+        MenuAction::Bookmarks => open_page("bookmarks"),
+        MenuAction::History => open_page("history"),
+        MenuAction::Downloads => open_page("downloads"),
         MenuAction::Settings => open_settings("general"),
         MenuAction::Widgets => open_settings("widgets"),
         MenuAction::About => open_settings("about"),
@@ -650,6 +802,7 @@ fn menu_action(action: MenuAction) -> Result<(), String> {
 /// while the dialog is up; the UI closes it with `SetOverlay { visible:false }`.
 pub fn open_settings(section: &str) -> Result<(), String> {
     host::close_menu();
+    host::close_findbar();
     let browser = {
         let mut guard = STATE.lock().map_err(|_| "tabs state poisoned")?;
         let state = guard.as_mut().ok_or("tabs not initialized")?;
@@ -790,6 +943,20 @@ fn active_browser() -> Option<Browser> {
         .and_then(|t| t.browser.clone())
 }
 
+/// Browser of the active tab (used by the find bar).
+pub fn active_content_browser() -> Option<Browser> {
+    active_browser()
+}
+
+/// Gives keyboard focus back to the active page (after the find bar closes).
+pub fn focus_active_content() {
+    if let Some(browser) = active_browser() {
+        if let Some(host) = browser.host() {
+            host.set_focus(1);
+        }
+    }
+}
+
 fn history(action: impl FnOnce(&Browser)) -> Result<(), String> {
     if let Some(browser) = active_browser() {
         action(&browser);
@@ -830,6 +997,7 @@ fn resume_active_if_suspended() -> bool {
 /// Navigates the active tab to `input` (URL or search query).
 pub fn navigate_active(input: &str) -> Result<(), String> {
     host::close_menu();
+    host::close_findbar();
     let engine = STATE
         .lock()
         .ok()
@@ -910,6 +1078,7 @@ pub fn navigate_active(input: &str) -> Result<(), String> {
 /// page; `url` navigates it right away when given.
 pub fn new_tab(url: Option<&str>) {
     host::close_menu();
+    host::close_findbar();
     let old_browser = {
         let Ok(mut guard) = STATE.lock() else {
             return;
@@ -945,6 +1114,7 @@ pub fn new_tab(url: Option<&str>) {
 /// Switches to `tab_id`. A sleeping tab gets its browser created here.
 pub fn activate_tab(tab_id: TabId) {
     host::close_menu();
+    host::close_findbar();
     let (old_browser, new_browser) = {
         let Ok(mut guard) = STATE.lock() else {
             return;
@@ -989,6 +1159,7 @@ pub fn activate_tab(tab_id: TabId) {
 
 /// Closes `tab_id`. Closing the last tab leaves a fresh new-tab page open.
 pub fn close_tab(tab_id: TabId) {
+    host::close_findbar();
     let closed = {
         let Ok(mut guard) = STATE.lock() else {
             return;
@@ -1275,7 +1446,7 @@ pub fn detach_browser(tab_id: TabId, browser: &mut Browser) {
 
 pub fn on_title_change(browser: &Browser, title: &str) {
     let id = browser.identifier();
-    let changed = {
+    let visited = {
         let Ok(mut guard) = STATE.lock() else {
             return;
         };
@@ -1285,13 +1456,15 @@ pub fn on_title_change(browser: &Browser, title: &str) {
         match state.tabs.iter_mut().find(|t| t.browser_id == Some(id)) {
             Some(tab) if tab.title != title => {
                 tab.title = title.to_string();
-                true
+                Some(tab.url.clone())
             }
-            _ => false,
+            _ => None,
         }
     };
-    if changed {
+    if let Some(url) = visited {
         emit_tabs();
+        // History records the final page title of every web page visit.
+        super::library::record_visit(&url, title);
     }
 }
 

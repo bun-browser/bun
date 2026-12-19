@@ -1,0 +1,443 @@
+//! Small persistent user-facing stores kept in the profile root:
+//! `bookmarks.json`, `history.jsonl` and `downloads.json`.
+//!
+//! All writes are atomic (temporary sibling + rename) except the history
+//! log, which is append-only and compacted when it grows too large.
+
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+/// Soft size limit of `history.jsonl` before it is compacted.
+pub const HISTORY_MAX_BYTES: u64 = 4 * 1024 * 1024;
+/// Number of newest visits kept when compacting the history log.
+pub const HISTORY_KEEP_ENTRIES: usize = 4000;
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "store".to_string());
+    let tmp = path.with_file_name(format!("{name}.tmp"));
+    fs::write(&tmp, bytes)?;
+    fs::rename(&tmp, path).map_err(|err| {
+        let _ = fs::remove_file(&tmp);
+        err
+    })
+}
+
+// ── Bookmarks ───────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bookmark {
+    pub id: u64,
+    pub title: String,
+    pub url: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Bookmarks {
+    pub version: u32,
+    pub items: Vec<Bookmark>,
+}
+
+impl Default for Bookmarks {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            items: Vec::new(),
+        }
+    }
+}
+
+impl Bookmarks {
+    /// Loads bookmarks; a missing or malformed file yields an empty list.
+    pub fn load(path: &Path) -> Bookmarks {
+        let Ok(text) = fs::read_to_string(path) else {
+            return Bookmarks::default();
+        };
+        let mut bookmarks: Bookmarks = serde_json::from_str(&text).unwrap_or_default();
+        // Drop duplicates / blank URLs defensively.
+        bookmarks.items.retain(|b| !b.url.is_empty());
+        bookmarks
+    }
+
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        write_atomic(path, &json)
+    }
+
+    pub fn contains(&self, url: &str) -> bool {
+        self.items.iter().any(|b| b.url == url)
+    }
+
+    pub fn find_by_url(&self, url: &str) -> Option<&Bookmark> {
+        self.items.iter().find(|b| b.url == url)
+    }
+
+    fn next_id(&self) -> u64 {
+        self.items.iter().map(|b| b.id).max().unwrap_or(0) + 1
+    }
+
+    /// Adds a bookmark unless the URL is already bookmarked.
+    pub fn add(&mut self, url: impl Into<String>, title: impl Into<String>, now: i64) -> &Bookmark {
+        let url = url.into();
+        if let Some(pos) = self.items.iter().position(|b| b.url == url) {
+            return &self.items[pos];
+        }
+        let id = self.next_id();
+        self.items.push(Bookmark {
+            id,
+            title: title.into(),
+            url,
+            created_at: now,
+        });
+        self.items.last().expect("just pushed")
+    }
+
+    /// Adds the URL if missing, removes it otherwise. Returns `true` when the
+    /// URL is bookmarked afterwards.
+    pub fn toggle(&mut self, url: &str, title: &str, now: i64) -> bool {
+        if let Some(pos) = self.items.iter().position(|b| b.url == url) {
+            self.items.remove(pos);
+            false
+        } else {
+            self.add(url, title, now);
+            true
+        }
+    }
+
+    pub fn remove(&mut self, id: u64) -> bool {
+        let before = self.items.len();
+        self.items.retain(|b| b.id != id);
+        self.items.len() != before
+    }
+
+    pub fn rename(&mut self, id: u64, title: &str) -> bool {
+        match self.items.iter_mut().find(|b| b.id == id) {
+            Some(bookmark) => {
+                bookmark.title = title.to_string();
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+// ── History ─────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryEntry {
+    pub url: String,
+    pub title: String,
+    /// Unix seconds.
+    pub visited_at: i64,
+}
+
+/// Appends one visit to the JSON-lines history log.
+pub fn append_history(path: &Path, entry: &HistoryEntry) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let line = serde_json::to_string(entry).map_err(io::Error::other)?;
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    writeln!(file, "{line}")
+}
+
+/// Loads up to `limit` newest visits (newest first). Malformed lines are
+/// skipped so a truncated tail never breaks the whole history.
+pub fn load_history(path: &Path, limit: usize) -> Vec<HistoryEntry> {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<HistoryEntry> = text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<HistoryEntry>(line).ok())
+        .collect();
+    entries.reverse();
+    entries.truncate(limit);
+    entries
+}
+
+/// Rewrites the log (oldest first) through the atomic temp+rename path.
+fn rewrite_history_oldest_first(path: &Path, entries_oldest_first: &[HistoryEntry]) -> io::Result<()> {
+    let mut bytes = Vec::new();
+    for entry in entries_oldest_first {
+        let line = serde_json::to_string(entry).map_err(io::Error::other)?;
+        bytes.extend_from_slice(line.as_bytes());
+        bytes.push(b'\n');
+    }
+    write_atomic(path, &bytes)
+}
+
+/// Reverses a newest-first list into the on-disk (oldest-first) order.
+fn oldest_first(mut newest_first: Vec<HistoryEntry>) -> Vec<HistoryEntry> {
+    newest_first.reverse();
+    newest_first
+}
+
+/// Removes every visit matching `(url, visited_at)`.
+pub fn remove_history_entry(path: &Path, url: &str, visited_at: i64) -> io::Result<()> {
+    let entries = load_history(path, usize::MAX);
+    let kept: Vec<HistoryEntry> = entries
+        .into_iter()
+        .filter(|e| !(e.url == url && e.visited_at == visited_at))
+        .collect();
+    rewrite_history_oldest_first(path, &oldest_first(kept))
+}
+
+/// Deletes the whole history log.
+pub fn clear_history(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+/// Compacts the log when it grows past `max_bytes`, keeping the newest
+/// `keep` visits.
+pub fn prune_history(path: &Path, max_bytes: u64, keep: usize) -> io::Result<()> {
+    let Ok(meta) = fs::metadata(path) else {
+        return Ok(());
+    };
+    if meta.len() <= max_bytes {
+        return Ok(());
+    }
+    let newest = load_history(path, keep);
+    rewrite_history_oldest_first(path, &oldest_first(newest))
+}
+
+// ── Downloads ───────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadRecord {
+    pub id: u64,
+    pub url: String,
+    pub filename: String,
+    pub path: String,
+    #[serde(default)]
+    pub total_bytes: i64,
+    #[serde(default)]
+    pub received_bytes: i64,
+    /// `"progress"` | `"paused"` | `"completed"` | `"cancelled"` | `"interrupted"`
+    pub state: String,
+    pub started_at: i64,
+    #[serde(default)]
+    pub finished_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Downloads {
+    pub version: u32,
+    pub items: Vec<DownloadRecord>,
+}
+
+impl Default for Downloads {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            items: Vec::new(),
+        }
+    }
+}
+
+impl Downloads {
+    /// Loads the download list. Transient states from a previous run are
+    /// turned into `"interrupted"` because the process is gone.
+    pub fn load(path: &Path) -> Downloads {
+        let Ok(text) = fs::read_to_string(path) else {
+            return Downloads::default();
+        };
+        let mut downloads: Downloads = serde_json::from_str(&text).unwrap_or_default();
+        for item in &mut downloads.items {
+            if item.state == "progress" || item.state == "paused" {
+                item.state = "interrupted".to_string();
+            }
+        }
+        downloads
+    }
+
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        write_atomic(path, &json)
+    }
+
+    pub fn next_id(&self) -> u64 {
+        self.items.iter().map(|d| d.id).max().unwrap_or(0) + 1
+    }
+
+    pub fn get_mut(&mut self, id: u64) -> Option<&mut DownloadRecord> {
+        self.items.iter_mut().find(|d| d.id == id)
+    }
+
+    pub fn remove(&mut self, id: u64) -> bool {
+        let before = self.items.len();
+        self.items.retain(|d| d.id != id);
+        self.items.len() != before
+    }
+}
+
+// ── Tests ───────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "bam-library-test-{}-{}-{}",
+            std::process::id(),
+            name,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn bookmarks_toggle_rename_remove_round_trip() {
+        let dir = temp_dir("bookmarks");
+        let path = dir.join("bookmarks.json");
+        let mut b = Bookmarks::load(&path);
+        assert!(b.items.is_empty());
+        assert!(b.toggle("https://a.example/", "A", 10));
+        assert!(b.contains("https://a.example/"));
+        assert_eq!(b.items[0].id, 1);
+        assert!(!b.toggle("https://a.example/", "A", 11));
+        assert!(!b.contains("https://a.example/"));
+        let added = b.add("https://b.example/", "B", 20).clone();
+        assert_eq!(added.id, 1);
+        // Adding the same URL again is a no-op (keeps the original id/title).
+        assert_eq!(b.add("https://b.example/", "B2", 21).id, 1);
+        assert_eq!(b.items.len(), 1);
+        assert!(b.rename(1, "Bee"));
+        assert!(!b.rename(99, "nope"));
+        b.save(&path).unwrap();
+        let loaded = Bookmarks::load(&path);
+        assert_eq!(loaded, b);
+        assert_eq!(loaded.items[0].title, "Bee");
+        assert_eq!(loaded.items.len(), 1);
+        // Corrupt file -> empty list.
+        fs::write(&path, b"{oops").unwrap();
+        assert!(Bookmarks::load(&path).items.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_append_load_remove_clear() {
+        let dir = temp_dir("history");
+        let path = dir.join("history.jsonl");
+        assert!(load_history(&path, 10).is_empty());
+        for i in 1..=5 {
+            append_history(
+                &path,
+                &HistoryEntry {
+                    url: format!("https://e.example/{i}"),
+                    title: format!("T{i}"),
+                    visited_at: i,
+                },
+            )
+            .unwrap();
+        }
+        let all = load_history(&path, 100);
+        assert_eq!(all.len(), 5);
+        assert_eq!(all[0].visited_at, 5, "newest first");
+        assert_eq!(load_history(&path, 2).len(), 2);
+        remove_history_entry(&path, "https://e.example/3", 3).unwrap();
+        let left = load_history(&path, 100);
+        assert_eq!(left.len(), 4);
+        assert!(left.iter().all(|e| e.visited_at != 3));
+        assert_eq!(left[0].visited_at, 5, "order preserved after removal");
+        // A malformed tail line must not break loading.
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "{{broken").unwrap();
+        assert_eq!(load_history(&path, 100).len(), 4);
+        clear_history(&path).unwrap();
+        assert!(load_history(&path, 100).is_empty());
+        clear_history(&path).unwrap(); // idempotent
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_prunes_when_large() {
+        let dir = temp_dir("prune");
+        let path = dir.join("history.jsonl");
+        for i in 1..=200 {
+            append_history(
+                &path,
+                &HistoryEntry {
+                    url: format!("https://e.example/{i}"),
+                    title: "x".repeat(40),
+                    visited_at: i,
+                },
+            )
+            .unwrap();
+        }
+        prune_history(&path, 2000, 10).unwrap();
+        let left = load_history(&path, 1000);
+        assert_eq!(left.len(), 10);
+        assert_eq!(left[0].visited_at, 200, "keeps the newest entries");
+        assert_eq!(left[9].visited_at, 191);
+        prune_history(&path, u64::MAX, 10).unwrap(); // no-op when small
+        assert_eq!(load_history(&path, 1000).len(), 10);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn downloads_round_trip_and_interrupt_on_load() {
+        let dir = temp_dir("downloads");
+        let path = dir.join("downloads.json");
+        let mut d = Downloads::load(&path);
+        assert_eq!(d.next_id(), 1);
+        d.items.push(DownloadRecord {
+            id: 1,
+            url: "https://e.example/file.bin".into(),
+            filename: "file.bin".into(),
+            path: "C:\\Users\\x\\Downloads\\file.bin".into(),
+            total_bytes: 1000,
+            received_bytes: 400,
+            state: "progress".into(),
+            started_at: 50,
+            finished_at: None,
+        });
+        d.items.push(DownloadRecord {
+            id: 2,
+            url: "https://e.example/done.zip".into(),
+            filename: "done.zip".into(),
+            path: "C:\\Users\\x\\Downloads\\done.zip".into(),
+            total_bytes: 10,
+            received_bytes: 10,
+            state: "completed".into(),
+            started_at: 40,
+            finished_at: Some(45),
+        });
+        assert_eq!(d.next_id(), 3);
+        d.save(&path).unwrap();
+        let mut loaded = Downloads::load(&path);
+        assert_eq!(loaded.items.len(), 2);
+        assert_eq!(loaded.items[0].state, "interrupted");
+        assert_eq!(loaded.items[1].state, "completed");
+        assert!(loaded.remove(1));
+        assert!(!loaded.remove(99));
+        assert!(loaded.get_mut(2).is_some());
+        loaded.save(&path).unwrap();
+        assert_eq!(Downloads::load(&path).items.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

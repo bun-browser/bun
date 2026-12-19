@@ -7,6 +7,11 @@
   const SECTIONS: MenuEntry[][] = [
     [{ action: 'newTab', label: 'New Tab', shortcut: 'Ctrl+T', icon: 'newtab' }],
     [
+      { action: 'bookmarks', label: 'Bookmarks', shortcut: 'Ctrl+B', icon: 'bookmarks' },
+      { action: 'history', label: 'History', shortcut: 'Ctrl+H', icon: 'history' },
+      { action: 'downloads', label: 'Downloads', shortcut: 'Ctrl+J', icon: 'downloads' },
+    ],
+    [
       { action: 'widgets', label: 'Widgets', icon: 'widgets' },
       { action: 'settings', label: 'Settings', shortcut: 'Ctrl+,', icon: 'settings' },
       { action: 'about', label: 'About Bam', icon: 'about' },
@@ -90,6 +95,12 @@
 {#snippet menuIcon(name: string)}
   {#if name === 'newtab'}
     <svg viewBox="0 0 16 16" width="16" height="16"><rect x="2" y="2.6" width="12" height="10.8" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M8 5.6v4.8M5.6 8h4.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg>
+  {:else if name === 'bookmarks'}
+    <svg viewBox="0 0 16 16" width="16" height="16"><path d="M4 2.2h8a1 1 0 0 1 1 1v10.6l-5-3.1-5 3.1V3.2a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" /></svg>
+  {:else if name === 'history'}
+    <svg viewBox="0 0 16 16" width="16" height="16"><path d="M2.6 8a5.4 5.4 0 1 0 1.6-3.8M2.4 2.4v2.7h2.7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /><path d="M8 5.2V8l2 1.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
+  {:else if name === 'downloads'}
+    <svg viewBox="0 0 16 16" width="16" height="16"><path d="M8 2.2v7.4M5 6.8L8 9.8l3-3M2.8 12.2h10.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
   {:else if name === 'widgets'}
     <svg viewBox="0 0 16 16" width="16" height="16"><rect x="2" y="2" width="5" height="5" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4" /><rect x="9" y="2" width="5" height="5" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4" /><rect x="2" y="9" width="5" height="5" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4" /><rect x="9" y="9" width="5" height="5" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4" /></svg>
   {:else if name === 'settings'}

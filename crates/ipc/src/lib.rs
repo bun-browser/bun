@@ -33,10 +33,49 @@ pub struct MenuAnchor {
 #[serde(rename_all = "camelCase")]
 pub enum MenuAction {
     NewTab,
+    Bookmarks,
+    History,
+    Downloads,
     Settings,
     Widgets,
     About,
     Exit,
+}
+
+/// A saved bookmark shown in the Bookmarks page and the toolbar star state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookmarkInfo {
+    pub id: u64,
+    pub title: String,
+    pub url: String,
+    pub created_at: i64,
+}
+
+/// One visit in the History page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryEntryInfo {
+    pub url: String,
+    pub title: String,
+    pub visited_at: i64,
+}
+
+/// One download in the Downloads page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadInfo {
+    pub id: u64,
+    pub url: String,
+    pub filename: String,
+    pub path: String,
+    pub total_bytes: i64,
+    pub received_bytes: i64,
+    pub percent: i32,
+    /// `"progress"` | `"paused"` | `"completed"` | `"cancelled"` | `"interrupted"`
+    pub state: String,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
 }
 
 /// Operations the UI can ask the shell to perform.
@@ -122,6 +161,39 @@ pub enum UiCommand {
     ConfirmImportSnapshot,
     /// Dismiss the last persisted transfer status banner.
     ClearTransferStatus,
+    /// Bookmark the active page (or remove it from bookmarks).
+    ToggleBookmark,
+    RemoveBookmark { id: u64 },
+    RenameBookmark { id: u64, title: String },
+    /// Ask the shell to push the current history list (`HistoryChanged`).
+    RequestHistory,
+    RemoveHistoryEntry {
+        url: String,
+        #[serde(rename = "visitedAt")]
+        visited_at: i64,
+    },
+    ClearHistory,
+    /// "Always ask where to save downloads" toggle.
+    SetDownloadsAsk { ask: bool },
+    PauseDownload { id: u64 },
+    ResumeDownload { id: u64 },
+    CancelDownload { id: u64 },
+    RetryDownload { id: u64 },
+    OpenDownload { id: u64 },
+    ShowDownloadInFolder { id: u64 },
+    RemoveDownload { id: u64 },
+    ClearFinishedDownloads,
+    /// Find `text` in the active page (sent by the find bar popup).
+    Find {
+        text: String,
+        forward: bool,
+        #[serde(default, rename = "matchCase")]
+        match_case: bool,
+        #[serde(rename = "findNext")]
+        find_next: bool,
+    },
+    /// Close the find bar and clear the search highlights.
+    CloseFind,
 }
 
 /// Counts shown in the transfer preview.
@@ -189,7 +261,15 @@ pub enum ShellEvent {
         adblock_enabled: bool,
         #[serde(rename = "searchEngine")]
         search_engine: SearchEngine,
+        #[serde(rename = "downloadsAsk")]
+        downloads_ask: bool,
     },
+    /// The bookmark list changed (toggle / rename / delete / sync).
+    BookmarksChanged { bookmarks: Vec<BookmarkInfo> },
+    /// The newest history entries (newest first) were requested or changed.
+    HistoryChanged { entries: Vec<HistoryEntryInfo> },
+    /// The download list or one of its items changed.
+    DownloadsChanged { downloads: Vec<DownloadInfo> },
     /// A `.bam` file was picked and parsed; show its preview / password prompt.
     TransferPreview { preview: TransferPreview },
     /// Result of a transfer operation (export/import success or an error).
@@ -269,12 +349,67 @@ mod tests {
             ui: UiState::default(),
             adblock_enabled: true,
             search_engine: SearchEngine::DuckDuckGo,
+            downloads_ask: true,
         };
         let json = serde_json::to_string(&ev).unwrap();
         assert!(json.starts_with(r#"{"type":"uiChanged""#), "{json}");
         assert!(json.contains("\"adblockEnabled\":true"), "{json}");
         assert!(json.contains("\"searchEngine\":\"duckDuckGo\""), "{json}");
+        assert!(json.contains("\"downloadsAsk\":true"), "{json}");
         assert_eq!(serde_json::from_str::<ShellEvent>(&json).unwrap(), ev);
+
+        let bookmarks = ShellEvent::BookmarksChanged {
+            bookmarks: vec![BookmarkInfo {
+                id: 3,
+                title: "Example".into(),
+                url: "https://example.org/".into(),
+                created_at: 11,
+            }],
+        };
+        let json = serde_json::to_string(&bookmarks).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"bookmarksChanged","bookmarks":[{"id":3,"title":"Example","url":"https://example.org/","createdAt":11}]}"#
+        );
+        let history = ShellEvent::HistoryChanged {
+            entries: vec![HistoryEntryInfo {
+                url: "https://example.org/".into(),
+                title: "Example".into(),
+                visited_at: 12,
+            }],
+        };
+        let json = serde_json::to_string(&history).unwrap();
+        assert!(json.contains("\"type\":\"historyChanged\"") && json.contains("\"visitedAt\":12"), "{json}");
+        assert_eq!(
+            serde_json::to_string(&UiCommand::RemoveHistoryEntry {
+                url: "https://a/".into(),
+                visited_at: 5,
+            })
+            .unwrap(),
+            r#"{"type":"removeHistoryEntry","url":"https://a/","visitedAt":5}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&UiCommand::SetDownloadsAsk { ask: false }).unwrap(),
+            r#"{"type":"setDownloadsAsk","ask":false}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&UiCommand::Find {
+                text: "bam".into(),
+                forward: true,
+                match_case: true,
+                find_next: false,
+            })
+            .unwrap(),
+            r#"{"type":"find","text":"bam","forward":true,"matchCase":true,"findNext":false}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&UiCommand::CloseFind).unwrap(),
+            r#"{"type":"closeFind"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&MenuAction::Bookmarks).unwrap(),
+            "\"bookmarks\""
+        );
 
         assert_eq!(
             serde_json::to_string(&UiCommand::SetSearchEngine {
@@ -461,6 +596,15 @@ mod tests {
                 action: MenuAction::About,
             },
             UiCommand::MenuAction {
+                action: MenuAction::Bookmarks,
+            },
+            UiCommand::MenuAction {
+                action: MenuAction::History,
+            },
+            UiCommand::MenuAction {
+                action: MenuAction::Downloads,
+            },
+            UiCommand::MenuAction {
                 action: MenuAction::Exit,
             },
             UiCommand::ResizeMenu { height: 248 },
@@ -482,6 +626,40 @@ mod tests {
             },
             UiCommand::ConfirmImportSnapshot,
             UiCommand::ClearTransferStatus,
+            UiCommand::ToggleBookmark,
+            UiCommand::RemoveBookmark { id: 4 },
+            UiCommand::RenameBookmark {
+                id: 4,
+                title: "Renamed".into(),
+            },
+            UiCommand::RequestHistory,
+            UiCommand::RemoveHistoryEntry {
+                url: "https://a/".into(),
+                visited_at: 5,
+            },
+            UiCommand::ClearHistory,
+            UiCommand::SetDownloadsAsk { ask: false },
+            UiCommand::PauseDownload { id: 1 },
+            UiCommand::ResumeDownload { id: 1 },
+            UiCommand::CancelDownload { id: 1 },
+            UiCommand::RetryDownload { id: 1 },
+            UiCommand::OpenDownload { id: 1 },
+            UiCommand::ShowDownloadInFolder { id: 1 },
+            UiCommand::RemoveDownload { id: 1 },
+            UiCommand::ClearFinishedDownloads,
+            UiCommand::Find {
+                text: "needle".into(),
+                forward: true,
+                match_case: false,
+                find_next: false,
+            },
+            UiCommand::Find {
+                text: "needle".into(),
+                forward: false,
+                match_case: true,
+                find_next: true,
+            },
+            UiCommand::CloseFind,
         ];
         for cmd in samples {
             let json = serde_json::to_string(&cmd).unwrap();

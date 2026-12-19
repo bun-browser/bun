@@ -6,6 +6,9 @@
     NEWTAB_URL,
     UI_LIMITS,
     send,
+    type BookmarkInfo,
+    type DownloadInfo,
+    type HistoryEntryInfo,
     type SearchEngine,
     type ShellEvent,
     type Side,
@@ -17,9 +20,9 @@
     type WindowAction,
   } from './lib/bridge'
 
-  // The only in-UI panel: Settings (opened from the "⋮" button in the toolbar).
-  // Widgets (the Shield card) is a section inside it.
-  type Panel = 'none' | 'settings'
+  // In-UI overlay pages: the Settings dialog and the internal library pages
+  // (Bookmarks / History / Downloads). Only one is open at a time.
+  type Panel = 'none' | 'settings' | 'bookmarks' | 'history' | 'downloads'
 
   let tabs = $state<TabInfo[]>([])
   let activeId = $state<number | null>(null)
@@ -31,6 +34,14 @@
   let searchEngine = $state<SearchEngine>(DEFAULT_SEARCH_ENGINE)
   let panel = $state<Panel>('none')
   let fullscreen = $state(false)
+  let bookmarks = $state<BookmarkInfo[]>([])
+  let historyEntries = $state<HistoryEntryInfo[]>([])
+  let downloads = $state<DownloadInfo[]>([])
+  let downloadsAsk = $state(true)
+  let librarySearch = $state('')
+  let historySearch = $state('')
+  let renamingId = $state<number | null>(null)
+  let renameValue = $state('')
 
   // ── Settings (Zen-style navigation + section cards, opened via "⋮") ──
 
@@ -558,6 +569,7 @@
     window.__bamFullscreen = (on: boolean) => {
       fullscreen = on
     }
+    window.__bamOpenPage = (page: string) => openPageFromShell(page)
     window.addEventListener('keydown', onGlobalKeydown)
     void send({ type: 'sync' })
     return () => {
@@ -565,17 +577,22 @@
       window.__bamEmit = undefined
       window.__bamFocusOmnibox = undefined
       window.__bamOpenSettings = undefined
+      window.__bamOpenPage = undefined
       window.__bamMenuClosed = undefined
       window.__bamFullscreen = undefined
     }
   })
 
-  /** Esc anywhere in the Settings dialog: clear the search first, then close. */
+  /** Esc anywhere in an overlay page: clear the search first, then close. */
   function onGlobalKeydown(e: KeyboardEvent) {
-    if (e.key !== 'Escape' || panel !== 'settings') return
+    if (e.key !== 'Escape' || panel === 'none') return
     e.preventDefault()
-    if (settingsQuery) settingsQuery = ''
-    else closePanel()
+    if (panel === 'settings') {
+      if (settingsQuery) settingsQuery = ''
+      else closePanel()
+    } else {
+      closePanel()
+    }
   }
 
   /** Called by the shell (Ctrl+, or a menu item) to show the Settings dialog
@@ -586,6 +603,104 @@
     settingsQuery = ''
     menuOpen = false
     panel = 'settings'
+  }
+
+  // ── Library pages (bookmarks / history / downloads) ──────────────────
+
+  const isBookmarked = $derived(
+    !!activeTab && bookmarks.some((bookmark) => bookmark.url === activeTab!.url),
+  )
+
+  const filteredBookmarks = $derived.by(() => {
+    const q = librarySearch.trim().toLowerCase()
+    const list = [...bookmarks].sort((a, b) => b.createdAt - a.createdAt)
+    if (!q) return list
+    return list.filter((bookmark) =>
+      `${bookmark.title} ${bookmark.url}`.toLowerCase().includes(q),
+    )
+  })
+
+  function dayKey(unix: number): string {
+    const d = new Date(unix * 1000)
+    return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`
+  }
+
+  function dayLabel(unix: number): string {
+    const d = new Date(unix * 1000)
+    const today = new Date()
+    const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1)
+    if (dayKey(unix) === dayKey(Math.floor(today.getTime() / 1000))) return 'Today'
+    if (dayKey(unix) === dayKey(Math.floor(yesterday.getTime() / 1000))) return 'Yesterday'
+    return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
+  }
+
+  const groupedHistory = $derived.by(() => {
+    const q = historySearch.trim().toLowerCase()
+    const groups: { day: string; label: string; items: HistoryEntryInfo[] }[] = []
+    for (const entry of historyEntries) {
+      if (q && !`${entry.title} ${entry.url}`.toLowerCase().includes(q)) continue
+      const key = dayKey(entry.visitedAt)
+      const last = groups[groups.length - 1]
+      if (last && last.day === key) last.items.push(entry)
+      else groups.push({ day: key, label: dayLabel(entry.visitedAt), items: [entry] })
+    }
+    return groups
+  })
+
+  function clockOf(unix: number): string {
+    return new Date(unix * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+  }
+
+  function formatBytes(value: number): string {
+    if (!value || value <= 0) return '0 B'
+    if (value < 1024) return `${value} B`
+    if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
+    if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB`
+    return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB`
+  }
+
+  function downloadStateLabel(state: DownloadInfo['state']): string {
+    if (state === 'completed') return 'Completed'
+    if (state === 'cancelled') return 'Cancelled'
+    if (state === 'interrupted') return 'Interrupted'
+    if (state === 'paused') return 'Paused'
+    return 'Downloading'
+  }
+
+  function openPageFromShell(page: string) {
+    if (page === 'bookmarks' || page === 'history' || page === 'downloads') {
+      panel = page
+      librarySearch = ''
+      historySearch = ''
+      renamingId = null
+      menuOpen = false
+    }
+  }
+
+  function openUrl(url: string) {
+    closePanel()
+    void send({ type: 'navigate', url })
+  }
+
+  function openUrlNewTab(url: string) {
+    closePanel()
+    void send({ type: 'newTab', url })
+  }
+
+  function startRename(bookmark: BookmarkInfo) {
+    renamingId = bookmark.id
+    renameValue = bookmark.title
+  }
+
+  function saveRename(id: number) {
+    const title = renameValue.trim()
+    renamingId = null
+    if (title) void send({ type: 'renameBookmark', id, title })
+  }
+
+  function setDownloadsAsk(ask: boolean) {
+    downloadsAsk = ask
+    void send({ type: 'setDownloadsAsk', ask })
   }
 
   function formatTransferDate(unix: number): string {
@@ -716,6 +831,19 @@
           : event.ui
       adblockEnabled = event.adblockEnabled
       searchEngine = event.searchEngine
+      downloadsAsk = event.downloadsAsk
+      return
+    }
+    if (event.type === 'bookmarksChanged') {
+      bookmarks = event.bookmarks
+      return
+    }
+    if (event.type === 'historyChanged') {
+      historyEntries = event.entries
+      return
+    }
+    if (event.type === 'downloadsChanged') {
+      downloads = event.downloads
       return
     }
     if (event.type !== 'tabsChanged') return
@@ -1108,6 +1236,17 @@
       </form>
 
       <div class="tool-group">
+        <button
+          class="tool-btn"
+          class:on={isBookmarked}
+          aria-label="Bookmark this page"
+          aria-pressed={isBookmarked}
+          title={isBookmarked ? 'Remove bookmark' : 'Bookmark this page'}
+          disabled={isNewTab}
+          onclick={() => send({ type: 'toggleBookmark' })}
+        >
+          <svg viewBox="0 0 16 16" width="15" height="15"><path d="M8 1.9l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.7l-3.8 2 .7-4.3-3.1-3 4.3-.6L8 1.9z" fill={isBookmarked ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></svg>
+        </button>
         <button
           class="tool-btn"
           class:on={shieldOn}
@@ -1582,6 +1721,146 @@
               </div>
             </div>
           </section>
+            </div>
+          </div>
+        </div>
+      {:else if panel === 'bookmarks' || panel === 'history' || panel === 'downloads'}
+        <div class="settings-overlay" role="presentation" onpointerdown={onOverlayDown}>
+          <div class="settings-window library-window" role="dialog" aria-modal="true" aria-label={panel}>
+            <div class="library-head">
+              <h2 class="library-title">
+                {panel === 'bookmarks' ? 'Bookmarks' : panel === 'history' ? 'History' : 'Downloads'}
+              </h2>
+              <button class="panel-close" aria-label="Close" title="Close (Esc)" onclick={closePanel}>
+                <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+              </button>
+            </div>
+            <div class="library-scroll">
+              {#if panel === 'bookmarks'}
+                <div class="library-bar">
+                  <input class="library-search" type="text" placeholder="Search bookmarks" aria-label="Search bookmarks" spellcheck="false" autocomplete="off" bind:value={librarySearch} />
+                  <span class="library-count">{filteredBookmarks.length} {filteredBookmarks.length === 1 ? 'bookmark' : 'bookmarks'}</span>
+                </div>
+                {#if filteredBookmarks.length === 0}
+                  <div class="library-empty">
+                    <p>{bookmarks.length === 0 ? 'No bookmarks yet.' : 'Nothing matches your search.'}</p>
+                    {#if bookmarks.length === 0}
+                      <p class="library-empty-sub">Click the star in the toolbar to save the current page here.</p>
+                    {/if}
+                  </div>
+                {:else}
+                  {#each filteredBookmarks as bookmark (bookmark.id)}
+                    <div class="lib-row">
+                      <span class="lib-badge" aria-hidden="true">{bookmark.title.trim().charAt(0).toUpperCase() || '★'}</span>
+                      {#if renamingId === bookmark.id}
+                        <!-- svelte-ignore a11y_autofocus -->
+                        <input
+                          class="lib-rename"
+                          autofocus
+                          aria-label="Bookmark title"
+                          bind:value={renameValue}
+                          onkeydown={(e) => {
+                            if (e.key === 'Enter') saveRename(bookmark.id)
+                            if (e.key === 'Escape') {
+                              e.stopPropagation()
+                              renamingId = null
+                            }
+                          }}
+                        />
+                        <button class="lib-btn primary" onclick={() => saveRename(bookmark.id)}>Save</button>
+                        <button class="lib-btn" onclick={() => (renamingId = null)}>Cancel</button>
+                      {:else}
+                        <button class="lib-main" title={bookmark.url} onclick={() => openUrl(bookmark.url)}>
+                          <span class="lib-title">{bookmark.title}</span>
+                          <span class="lib-url">{bookmark.url}</span>
+                        </button>
+                        <button class="lib-btn" title="Open in new tab" aria-label="Open in new tab" onclick={() => openUrlNewTab(bookmark.url)}>↗</button>
+                        <button class="lib-btn" title="Rename" aria-label="Rename bookmark" onclick={() => startRename(bookmark)}>✎</button>
+                        <button class="lib-btn danger" title="Remove" aria-label="Remove bookmark" onclick={() => send({ type: 'removeBookmark', id: bookmark.id })}>×</button>
+                      {/if}
+                    </div>
+                  {/each}
+                {/if}
+              {:else if panel === 'history'}
+                <div class="library-bar">
+                  <input class="library-search" type="text" placeholder="Search history" aria-label="Search history" spellcheck="false" autocomplete="off" bind:value={historySearch} />
+                  <span class="library-count">{historyEntries.length} visits</span>
+                  <button class="btn" onclick={() => send({ type: 'clearHistory' })}>Clear all</button>
+                </div>
+                {#if groupedHistory.length === 0}
+                  <div class="library-empty">
+                    <p>{historyEntries.length === 0 ? 'History is empty.' : 'Nothing matches your search.'}</p>
+                  </div>
+                {:else}
+                  {#each groupedHistory as group (group.day)}
+                    <div class="lib-group">{group.label}</div>
+                    {#each group.items as entry (`${entry.visitedAt}:${entry.url}`)}
+                      <div class="lib-row compact">
+                        <span class="lib-time">{clockOf(entry.visitedAt)}</span>
+                        <button class="lib-main" title={entry.url} onclick={() => openUrl(entry.url)}>
+                          <span class="lib-title">{entry.title}</span>
+                          <span class="lib-url">{entry.url}</span>
+                        </button>
+                        <button class="lib-btn danger" title="Remove from history" aria-label="Remove from history" onclick={() => send({ type: 'removeHistoryEntry', url: entry.url, visitedAt: entry.visitedAt })}>×</button>
+                      </div>
+                    {/each}
+                  {/each}
+                {/if}
+              {:else}
+                <div class="library-bar">
+                  <label class="transfer-check">
+                    <input type="checkbox" checked={downloadsAsk} onchange={(e) => setDownloadsAsk(e.currentTarget.checked)} />
+                    Always ask where to save files
+                  </label>
+                  <span class="library-grow"></span>
+                  <button class="btn" onclick={() => send({ type: 'clearFinishedDownloads' })}>Clear finished</button>
+                </div>
+                {#if downloads.length === 0}
+                  <div class="library-empty">
+                    <p>No downloads yet.</p>
+                    <p class="library-empty-sub">Files you download appear here with progress and quick actions.</p>
+                  </div>
+                {:else}
+                  {#each downloads as item (item.id)}
+                    <div class="download-row">
+                      <span class="lib-badge" aria-hidden="true">{item.filename.trim().charAt(0).toUpperCase() || '↓'}</span>
+                      <div class="download-info">
+                        <div class="download-top">
+                          <span class="lib-title">{item.filename}</span>
+                          <span class="download-state" class:ok={item.state === 'completed'} class:bad={item.state === 'cancelled' || item.state === 'interrupted'}>{downloadStateLabel(item.state)}</span>
+                        </div>
+                        <div class="download-bar">
+                          <span class="download-fill" class:done={item.state === 'completed'} class:bad={item.state === 'cancelled' || item.state === 'interrupted'} style={`width:${item.percent}%`}></span>
+                        </div>
+                        <div class="download-meta">
+                          {formatBytes(item.receivedBytes)}{#if item.totalBytes > 0} / {formatBytes(item.totalBytes)}{/if}
+                          {#if item.state === 'progress'} · {item.percent}%{/if}
+                          · <span class="lib-url">{item.path || item.url}</span>
+                        </div>
+                      </div>
+                      <div class="download-actions">
+                        {#if item.state === 'progress'}
+                          <button class="lib-btn" title="Pause" aria-label="Pause download" onclick={() => send({ type: 'pauseDownload', id: item.id })}>⏸</button>
+                          <button class="lib-btn danger" title="Cancel" aria-label="Cancel download" onclick={() => send({ type: 'cancelDownload', id: item.id })}>×</button>
+                        {:else if item.state === 'paused'}
+                          <button class="lib-btn" title="Resume" aria-label="Resume download" onclick={() => send({ type: 'resumeDownload', id: item.id })}>▶</button>
+                          <button class="lib-btn danger" title="Cancel" aria-label="Cancel download" onclick={() => send({ type: 'cancelDownload', id: item.id })}>×</button>
+                        {:else}
+                          {#if item.state === 'completed'}
+                            <button class="lib-btn primary" onclick={() => send({ type: 'openDownload', id: item.id })}>Open</button>
+                          {:else}
+                            <button class="lib-btn" title="Retry" onclick={() => send({ type: 'retryDownload', id: item.id })}>Retry</button>
+                          {/if}
+                          {#if item.path}
+                            <button class="lib-btn" title="Show in folder" aria-label="Show in folder" onclick={() => send({ type: 'showDownloadInFolder', id: item.id })}>Folder</button>
+                          {/if}
+                          <button class="lib-btn danger" title="Remove from list" aria-label="Remove from list" onclick={() => send({ type: 'removeDownload', id: item.id })}>×</button>
+                        {/if}
+                      </div>
+                    </div>
+                  {/each}
+                {/if}
+              {/if}
             </div>
           </div>
         </div>
@@ -3595,5 +3874,299 @@
   .toggle.on .toggle-knob {
     transform: translateX(16px);
     background: #10121a;
+  }
+
+  /* ── Library pages: Bookmarks / History / Downloads ─────────────────── */
+
+  .library-window {
+    flex-direction: column;
+    width: min(860px, 100%);
+    height: min(680px, 100%);
+    background: var(--panel-grad);
+  }
+
+  .library-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 18px 20px 14px 24px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .library-title {
+    flex: 1;
+    margin: 0;
+    font-size: 19px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    color: var(--text);
+  }
+
+  .library-scroll {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex: 1;
+    min-height: 0;
+    padding: 16px 20px 20px;
+    overflow-y: auto;
+  }
+
+  .library-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 4px;
+  }
+
+  .library-grow {
+    flex: 1;
+  }
+
+  .library-search {
+    flex: 1;
+    min-width: 0;
+    height: 34px;
+    padding: 0 12px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 13px;
+    outline: none;
+  }
+
+  .library-search:focus {
+    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+
+  .library-count {
+    color: var(--muted);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .library-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    flex: 1;
+    padding: 40px 16px;
+    text-align: center;
+    color: var(--muted);
+    font-size: 14px;
+  }
+
+  .library-empty p {
+    margin: 0;
+  }
+
+  .library-empty-sub {
+    font-size: 12px;
+    opacity: 0.8;
+  }
+
+  .lib-group {
+    margin: 10px 2px 2px;
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .lib-row,
+  .download-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 11px;
+    border: 1px solid transparent;
+    background: color-mix(in srgb, var(--surface) 55%, transparent);
+    transition: background 120ms ease, border-color 120ms ease;
+  }
+
+  .lib-row:hover,
+  .download-row:hover {
+    background: var(--surface-hover);
+    border-color: var(--border);
+  }
+
+  .lib-badge {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 13px;
+    font-weight: 700;
+  }
+
+  .lib-time {
+    flex: none;
+    width: 46px;
+    color: var(--muted);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+
+  .lib-main {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    text-align: left;
+    color: inherit;
+  }
+
+  .lib-title {
+    overflow: hidden;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 550;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lib-main:hover .lib-title {
+    color: var(--accent);
+  }
+
+  .lib-url {
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lib-rename {
+    flex: 1;
+    min-width: 0;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 13px;
+    outline: none;
+  }
+
+  .lib-btn {
+    flex: none;
+    display: grid;
+    place-items: center;
+    min-width: 28px;
+    height: 28px;
+    padding: 0 8px;
+    border-radius: 8px;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    transition: background 120ms ease, color 120ms ease;
+  }
+
+  .lib-btn:hover {
+    background: var(--surface-active);
+    color: var(--text);
+  }
+
+  .lib-btn.primary {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .lib-btn.danger:hover {
+    background: color-mix(in srgb, var(--danger) 18%, transparent);
+    color: var(--danger);
+  }
+
+  .download-row {
+    align-items: flex-start;
+    padding: 10px 12px;
+  }
+
+  .download-info {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .download-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .download-state {
+    flex: none;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--text) 8%, transparent);
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+  }
+
+  .download-state.ok {
+    background: color-mix(in srgb, #5fd38d 16%, transparent);
+    color: #7fe0a5;
+  }
+
+  .download-state.bad {
+    background: color-mix(in srgb, var(--danger) 16%, transparent);
+    color: var(--danger);
+  }
+
+  .download-bar {
+    height: 5px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--text) 10%, transparent);
+    overflow: hidden;
+  }
+
+  .download-fill {
+    display: block;
+    height: 100%;
+    max-width: 100%;
+    border-radius: inherit;
+    background: var(--accent);
+    transition: width 180ms ease;
+  }
+
+  .download-fill.done {
+    background: #5fd38d;
+  }
+
+  .download-fill.bad {
+    background: var(--danger);
+  }
+
+  .download-meta {
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .download-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+    padding-top: 2px;
   }
 </style>

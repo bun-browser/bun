@@ -20,14 +20,14 @@ mod imp {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
 
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows_sys::Win32::UI::Controls::Dialogs::{
         GetOpenFileNameW, GetSaveFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY,
         OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
     };
     use windows_sys::Win32::Graphics::Gdi::{
-        CreateRoundRectRgn, CreateSolidBrush, GetMonitorInfoW, MonitorFromWindow, SetWindowRgn,
-        MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        ClientToScreen, CreateRoundRectRgn, CreateSolidBrush, GetMonitorInfoW, MonitorFromWindow,
+        SetWindowRgn, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
@@ -694,7 +694,19 @@ mod imp {
         buffer[..copy_len].copy_from_slice(&name[..copy_len]);
         let filter = dialog_filter(label, pattern);
         let title_w = wide(title);
-        let ext_w = wide("bam");
+        // Default extension: taken from the suggested file name when it has
+        // one (e.g. `.pdf` for downloads, `.bam` for transfer files).
+        let derived_ext = default_name
+            .rsplit('.')
+            .next()
+            .filter(|ext| {
+                !ext.is_empty()
+                    && ext.len() <= 10
+                    && ext.chars().all(|c| c.is_ascii_alphanumeric())
+            })
+            .unwrap_or("bam")
+            .to_string();
+        let ext_w = wide(&derived_ext);
         let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
         ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
         ofn.hwndOwner = owner as HWND;
@@ -858,6 +870,129 @@ mod imp {
             let raw = hwnd as HWND;
             SetWindowPos(raw, std::ptr::null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
             apply_popup_region(raw, w, h, scale);
+        }
+    }
+
+    // ── Find-in-page bar popup window ────────────────────────────────────
+
+    const FINDBAR_CLASS_NAME: &str = "BamFindBarWindow";
+    static FINDBAR_REGISTERED: AtomicBool = AtomicBool::new(false);
+
+    /// WndProc of the frameless find bar popup. Unlike the menu it does NOT
+    /// close when it loses activation: the user keeps clicking/typing in the
+    /// page while the bar stays open. WM_CLOSE (Esc from the bar) closes it.
+    unsafe extern "system" fn findbar_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_CLOSE => {
+                host::close_findbar();
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    unsafe fn register_findbar_class(instance: *mut core::ffi::c_void) -> Result<(), String> {
+        let class_name = wide(FINDBAR_CLASS_NAME);
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(findbar_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: instance,
+            hIcon: std::ptr::null_mut(),
+            hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
+            hbrBackground: CreateSolidBrush(MENU_BG_COLOR),
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: class_name.as_ptr(),
+            hIconSm: std::ptr::null_mut(),
+        };
+        if RegisterClassExW(&wc) == 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() != Some(1410) {
+                return Err(format!("RegisterClassExW (findbar) failed: {err}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Creates the frameless popup window that hosts the find bar.
+    pub fn create_findbar_window(
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        owner: isize,
+        scale: f32,
+    ) -> Result<isize, String> {
+        unsafe {
+            let instance = GetModuleHandleW(std::ptr::null());
+            if !FINDBAR_REGISTERED.swap(true, Ordering::SeqCst) {
+                if let Err(err) = register_findbar_class(instance) {
+                    FINDBAR_REGISTERED.store(false, Ordering::SeqCst);
+                    return Err(err);
+                }
+            }
+            let class_name = wide(FINDBAR_CLASS_NAME);
+            let title = wide("Bam find bar");
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                class_name.as_ptr(),
+                title.as_ptr(),
+                WS_POPUP | WS_CLIPCHILDREN,
+                x,
+                y,
+                w,
+                h,
+                owner as HWND,
+                std::ptr::null_mut(),
+                instance,
+                std::ptr::null(),
+            );
+            if hwnd.is_null() {
+                return Err(format!(
+                    "CreateWindowExW (findbar) failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            apply_popup_region(hwnd, w, h, scale);
+            Ok(hwnd as isize)
+        }
+    }
+
+    /// Shows and activates the find bar so the user can type right away.
+    pub fn show_findbar_window(hwnd: isize) {
+        unsafe {
+            ShowWindow(hwnd as HWND, SW_SHOW);
+            SetForegroundWindow(hwnd as HWND);
+        }
+    }
+
+    pub fn destroy_findbar_window(hwnd: isize) {
+        unsafe {
+            DestroyWindow(hwnd as HWND);
+        }
+    }
+
+    pub fn move_findbar_window(hwnd: isize, x: i32, y: i32, w: i32, h: i32, scale: f32) {
+        unsafe {
+            let raw = hwnd as HWND;
+            SetWindowPos(raw, std::ptr::null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            apply_popup_region(raw, w, h, scale);
+        }
+    }
+
+    /// Converts a point in `owner`'s client coordinates to screen coordinates.
+    pub fn client_to_screen(owner: isize, x: i32, y: i32) -> (i32, i32) {
+        unsafe {
+            let mut point = POINT { x, y };
+            ClientToScreen(owner as HWND, &mut point);
+            (point.x, point.y)
         }
     }
 

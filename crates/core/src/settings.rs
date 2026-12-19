@@ -199,6 +199,9 @@ pub struct Settings {
     pub ui: UiState,
     /// Search engine used by the omnibox (Google by default).
     pub search_engine: SearchEngine,
+    /// Ask where to save each download (native Save dialog). When off, files
+    /// are saved automatically to the user's Downloads folder.
+    pub downloads_ask: bool,
 }
 
 impl Default for Settings {
@@ -210,6 +213,7 @@ impl Default for Settings {
             send_dnt: true,
             ui: UiState::default(),
             search_engine: SearchEngine::Google,
+            downloads_ask: true,
         }
     }
 }
@@ -289,6 +293,7 @@ mod tests {
         assert_eq!(s.ui, UiState::default());
         assert!(s.shield_enabled_for_site("example.com"));
         assert_eq!(s.search_engine, SearchEngine::Google);
+        assert!(s.downloads_ask);
     }
 
     #[test]
