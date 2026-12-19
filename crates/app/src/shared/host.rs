@@ -102,11 +102,21 @@ wrap_app! {
             ] {
                 cmd.append_switch(Some(&CefString::from(name)));
             }
+            // One renderer process per site instead of per tab: tabs of the
+            // same site share a renderer (~35 MB private each saved). Trade-off:
+            // a crashed renderer takes its same-site tabs down with it, and
+            // same-site tabs are not isolated from each other. That is the same
+            // model Chrome uses on Android and for memory-constrained devices.
+            cmd.append_switch(Some(&CefString::from("process-per-site")));
+            // SpareRendererForSitePerProcess: Chromium pre-spawns a spare
+            // renderer (~30 MB) for faster navigations; we would rather not
+            // pay that on every window.
             cmd.append_switch_with_value(
                 Some(&CefString::from("disable-features")),
                 Some(&CefString::from(
                     "Translate,MediaRouter,OptimizationHints,\
-                     AutofillServerCommunication,InterestFeedContentSuggestions",
+                     AutofillServerCommunication,InterestFeedContentSuggestions,\
+                     SpareRendererForSitePerProcess",
                 )),
             );
         }
@@ -631,6 +641,16 @@ pub fn main_hwnd() -> isize {
     MAIN_HWND.load(Ordering::SeqCst)
 }
 
+/// Milliseconds since the first `host_log` call in this process. Startup
+/// phases can be read straight from the log (`[+  123ms] ...`).
+fn elapsed_ms() -> u128 {
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis()
+}
+
 /// Appends a line to `logs/host.log` of the default profile. There is no
 /// console attached in sandbox mode, so this is how the host reports lifecycle
 /// events.
@@ -644,7 +664,7 @@ pub fn host_log(msg: &str) {
         .append(true)
         .open(path)
     {
-        let _ = writeln!(file, "{msg}");
+        let _ = writeln!(file, "[+{:>5}ms] {msg}", elapsed_ms());
     }
 }
 
