@@ -33,22 +33,38 @@
   --chrome-blur: none;
   --ribs: none;
   --grain: none;
+
+  /* Unified chrome panel (sidebar + toolbar in Zen-style side layouts): the
+     active surface style base, tinted by the accent colour. Popup windows
+     (menu, find bar) use `--sidebar`, which is tinted the same way below. */
+  --chrome-panel:
+    var(--grain), var(--ribs),
+    linear-gradient(180deg, color-mix(in srgb, var(--accent) 9%, #181b27) 0%, color-mix(in srgb, var(--accent) 5%, #10121a) 100%);
+  /* Rounded page card in side layouts (mirrors bam-shell CONTENT_GAP /
+     CONTENT_RADIUS). */
+  --content-gap: 8px;
+  --content-radius: 12px;
+  --content-ring: inset 0 0 0 1px var(--border);
 }
 
 /* Matte (default): flat, quiet surfaces without gradients or gloss. */
 :root[data-surface='matte'] {
+  --sidebar: color-mix(in srgb, var(--accent) 8%, #171923);
   --panel-grad: #10121a;
   --sidebar-grad: var(--sidebar);
   --backdrop-grad:
     radial-gradient(720px 360px at 50% 28%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 72%),
     #10121a;
   --shadow-strong: 0 18px 54px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(0, 0, 0, 0.42);
+  --chrome-panel:
+    var(--grain), var(--ribs),
+    linear-gradient(180deg, color-mix(in srgb, var(--accent) 9%, #181b27) 0%, color-mix(in srgb, var(--accent) 5%, #10121a) 100%);
 }
 
 /* Glass: translucent frosted layers. */
 :root[data-surface='glass'] {
   --bg: #0d0f17;
-  --sidebar: rgba(22, 26, 39, 0.62);
+  --sidebar: color-mix(in srgb, var(--accent) 8%, rgba(22, 26, 39, 0.62));
   --surface: rgba(255, 255, 255, 0.065);
   --surface-hover: rgba(255, 255, 255, 0.11);
   --surface-active: rgba(255, 255, 255, 0.15);
@@ -64,6 +80,10 @@
     linear-gradient(180deg, rgba(16, 19, 31, 0.86) 0%, rgba(11, 13, 21, 0.82) 100%);
   --shadow-strong: 0 30px 90px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.12);
   --chrome-blur: blur(18px) saturate(1.25);
+  --chrome-panel:
+    var(--grain), var(--ribs),
+    radial-gradient(900px 420px at 50% 0%, color-mix(in srgb, var(--accent) 26%, transparent), transparent 70%),
+    linear-gradient(180deg, color-mix(in srgb, var(--accent) 10%, rgba(26, 31, 48, 0.74)) 0%, color-mix(in srgb, var(--accent) 6%, rgba(14, 17, 28, 0.70)) 100%);
 }
 
 /* Pastel: soft low-contrast palette, dark or light base. */
@@ -85,6 +105,10 @@
   --backdrop-grad:
     radial-gradient(900px 480px at 50% 30%, color-mix(in srgb, var(--accent) 20%, transparent), transparent 70%),
     linear-gradient(180deg, #232030 0%, #1a1825 100%);
+  --sidebar: color-mix(in srgb, var(--accent) 12%, #262335);
+  --chrome-panel:
+    var(--grain), var(--ribs),
+    linear-gradient(180deg, color-mix(in srgb, var(--accent) 12%, #2b273c) 0%, color-mix(in srgb, var(--accent) 7%, #1f1c2d) 100%);
 }
 
 :root[data-surface='pastel'][data-pastel='light'] {
@@ -108,13 +132,21 @@
     radial-gradient(900px 480px at 50% 30%, color-mix(in srgb, var(--accent) 32%, transparent), transparent 70%),
     linear-gradient(180deg, #f6f0fa 0%, #ece3f4 100%);
   --shadow-strong: 0 30px 90px rgba(60, 40, 90, 0.22), 0 0 0 1px rgba(60, 40, 90, 0.08);
+  --sidebar: color-mix(in srgb, var(--accent) 12%, #ece4f3);
+  --chrome-panel:
+    var(--grain), var(--ribs),
+    linear-gradient(180deg, color-mix(in srgb, var(--accent) 16%, #f3edf9) 0%, color-mix(in srgb, var(--accent) 9%, #eae1f3) 100%);
 }
 
 /* Ribbed: matte base with fine ribs and grain. */
 :root[data-surface='ribbed'] {
+  --sidebar: color-mix(in srgb, var(--accent) 9%, #1c1e2a);
   --panel-grad: #14151d;
   --sidebar-grad: linear-gradient(180deg, #1c1e2a 0%, #161821 100%);
   --backdrop-grad: #101119;
+  --chrome-panel:
+    var(--grain), var(--ribs),
+    linear-gradient(180deg, color-mix(in srgb, var(--accent) 9%, #1d1f2b) 0%, color-mix(in srgb, var(--accent) 5%, #12141c) 100%);
   --ribs: repeating-linear-gradient(
     0deg,
     color-mix(in srgb, var(--text) 4.5%, transparent) 0px,
@@ -125,8 +157,10 @@
   --grain: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.055 0'/></filter><rect width='140' height='140' filter='url(%23n)'/></svg>");
 }
 
-/* Frosted glass applies to the main chrome surfaces. */
-:root[data-surface='glass'] .shell .sidebar,
+/* Frosted glass applies to the main chrome surfaces (the Zen-style side
+   panel gets its blur over the whole unified panel). */
+:root[data-surface='glass'] .shell.side-left,
+:root[data-surface='glass'] .shell.side-right,
 :root[data-surface='glass'] .settings-window,
 :root[data-surface='glass'] .menu,
 :root[data-surface='glass'] .sheet {
@@ -134,9 +168,10 @@
   -webkit-backdrop-filter: var(--chrome-blur);
 }
 
-/* Ribbed texture on the chrome and panels. */
-:root[data-surface='ribbed'] .shell .sidebar,
-:root[data-surface='ribbed'] .toolbar,
+/* Ribbed texture on the top-mode chrome and panels (the side-mode unified
+   panel already carries grain/ribs in `--chrome-panel`). */
+:root[data-surface='ribbed'] .shell.top .sidebar,
+:root[data-surface='ribbed'] .shell.top .toolbar,
 :root[data-surface='ribbed'] .settings-window,
 :root[data-surface='ribbed'] .set-card,
 :root[data-surface='ribbed'] .menu,

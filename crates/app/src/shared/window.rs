@@ -510,6 +510,24 @@ mod imp {
         }
     }
 
+    /// Rounds the corners of a child window (e.g. a content browser in the
+    /// Zen-style page card). `radius <= 0` removes the region again.
+    pub fn set_child_round_region(child: isize, w: i32, h: i32, radius: i32) {
+        unsafe {
+            let raw = child as HWND;
+            if radius <= 0 || w <= 0 || h <= 0 {
+                SetWindowRgn(raw, std::ptr::null_mut(), 1);
+                return;
+            }
+            let diameter = (radius * 2).max(2);
+            let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, diameter, diameter);
+            if !rgn.is_null() {
+                // On success the system owns the region.
+                SetWindowRgn(raw, rgn, 1);
+            }
+        }
+    }
+
     /// Moves a child window to the top of the sibling z-order (above the UI
     /// browser) without activating it.
     pub fn raise_child(child: isize) {

@@ -1606,6 +1606,7 @@ pub fn show_content_browser(window: WindowId, tab_id: TabId, browser: &Browser, 
         let rect = pane_rect(window, tab_id);
         if !rect.is_empty() {
             window::move_child(child, &rect);
+            window::set_child_round_region(child, rect.w, rect.h, content_radius(window));
         }
         window::set_child_visible(child, true);
         // Content browsers must stay above the full-window UI browser.
@@ -1662,11 +1663,38 @@ fn current_layout(window: WindowId, width: i32, height: i32) -> bam_shell::Layou
         layout.content.y += bar;
         layout.content.h = (layout.content.h - bar).max(0);
     }
+    // Zen-style sidebar layouts: the page sits as a rounded card inset from
+    // the unified chrome panel (sidebar + toolbar) on every side.
+    if placement != bam_shell::SidebarPlacement::Top && layout.sidebar_width > 0 {
+        let gap = ((bam_shell::CONTENT_GAP as f32) * window::dpi_scale(hwnd)).round() as i32;
+        layout = layout.inset_content(gap);
+    }
     layout
 }
 
 /// Height of the optional bookmarks bar in CSS pixels (must match `.bm-bar`).
 const BOOKMARKS_BAR_HEIGHT_CSS: i32 = 30;
+
+/// Corner radius (physical px) of the rounded page card of `window`; 0 when
+/// the content is rectangular (Top layout, collapsed sidebar, fullscreen).
+fn content_radius(window: WindowId) -> i32 {
+    use bam_core::settings::SidebarSide;
+    let hwnd = tabs::window_hwnd(window);
+    if hwnd == 0 || window::is_fullscreen(hwnd) {
+        return 0;
+    }
+    let ui = tabs::ui_state();
+    if matches!(ui.sidebar_side, SidebarSide::Top) {
+        return 0;
+    }
+    let scale = window::dpi_scale(hwnd);
+    let (w, _h) = window::client_size(hwnd);
+    let sidebar_w = ((ui.sidebar_width as f32) * scale).round() as i32;
+    if w - sidebar_w < bam_shell::MIN_CONTENT_WIDTH {
+        return 0;
+    }
+    ((bam_shell::CONTENT_RADIUS as f32) * scale).round() as i32
+}
 
 /// Re-applies the layout for the window's current client size.
 pub fn apply_current_layout(window: WindowId) {
@@ -1716,7 +1744,8 @@ fn layout_browsers(window: WindowId, width: i32, height: i32) {
             None => None,
         }
     };
-    let moves: Vec<(isize, bam_shell::Rect)> = {
+    let radius = content_radius(window);
+    let moves: Vec<(isize, bam_shell::Rect, bool)> = {
         let Ok(browsers) = BROWSERS.lock() else {
             return;
         };
@@ -1724,6 +1753,7 @@ fn layout_browsers(window: WindowId, width: i32, height: i32) {
             .iter()
             .filter_map(|entry| {
                 let host = entry.browser.host()?;
+                let is_content = matches!(entry.role, Role::Content(_));
                 let rect = match entry.role {
                     Role::Ui(w) if w == window => layout.ui,
                     Role::Ui(_) => return None,
@@ -1745,12 +1775,15 @@ fn layout_browsers(window: WindowId, width: i32, height: i32) {
                     return None;
                 }
                 host.was_resized();
-                Some((raw_window(host.window_handle()), rect))
+                Some((raw_window(host.window_handle()), rect, is_content))
             })
             .collect()
     };
-    for (child, rect) in moves {
+    for (child, rect, is_content) in moves {
         window::move_child(child, &rect);
+        if is_content {
+            window::set_child_round_region(child, rect.w, rect.h, radius);
+        }
     }
 }
 

@@ -51,6 +51,13 @@ pub const TAB_STRIP_HEIGHT: i32 = 36;
 /// Minimum width the content area should keep before the sidebar collapses.
 pub const MIN_CONTENT_WIDTH: i32 = 320;
 
+/// Gap in logical pixels between the unified chrome panel (sidebar + toolbar)
+/// and the page content in sidebar layouts.
+pub const CONTENT_GAP: i32 = 8;
+
+/// Corner radius in logical pixels of the page content card in sidebar layouts.
+pub const CONTENT_RADIUS: i32 = 12;
+
 /// Rectangles for every CEF browser hosted by the main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Layout {
@@ -136,6 +143,22 @@ impl Layout {
                 }
             }
         }
+    }
+
+    /// Insets the content rectangle by `gap` physical pixels on all sides, so
+    /// the unified chrome panel shows through around a rounded page card in
+    /// sidebar layouts. The gap is clamped so content never becomes negative.
+    pub fn inset_content(mut self, gap: i32) -> Self {
+        let gap = gap.max(0);
+        let dx = gap.min(self.content.w / 2);
+        let dy = gap.min(self.content.h / 2);
+        self.content = Rect::new(
+            self.content.x + dx,
+            self.content.y + dy,
+            self.content.w - 2 * dx,
+            self.content.h - 2 * dy,
+        );
+        self
     }
 
     /// Convenience wrapper for customisable chrome sizes in logical pixels,
@@ -269,6 +292,24 @@ mod tests {
             Layout::compute(575, 600, SIDEBAR_WIDTH, TOOLBAR_HEIGHT, 0, SidebarPlacement::Left);
         assert_eq!(too_narrow.sidebar_width, 0);
         assert_eq!(too_narrow.content, Rect::new(0, TOOLBAR_HEIGHT, 575, 600 - TOOLBAR_HEIGHT));
+    }
+
+    #[test]
+    fn inset_content_leaves_a_uniform_gap_around_the_page_card() {
+        let l = left_layout(1280, 800).inset_content(8);
+        assert_eq!(l.content, Rect::new(SIDEBAR_WIDTH + 8, TOOLBAR_HEIGHT + 8, 1280 - SIDEBAR_WIDTH - 16, 800 - TOOLBAR_HEIGHT - 16));
+        // The sidebar itself is still full height and unchanged.
+        assert_eq!(l.sidebar, Rect::new(0, 0, SIDEBAR_WIDTH, 800));
+        // Huge gaps collapse content to zero instead of going negative.
+        let tiny = left_layout(400, 200).inset_content(1000);
+        assert_eq!(tiny.content.w, 0);
+        assert_eq!(tiny.content.h, 0);
+        // Zero/negative gap is a no-op.
+        assert_eq!(left_layout(1000, 600).inset_content(0).content, left_layout(1000, 600).content);
+        assert_eq!(left_layout(1000, 600).inset_content(-5).content, left_layout(1000, 600).content);
+        // Right sidebar: the gap sits on both sides of the page card too.
+        let r = Layout::compute(1280, 800, 256, 44, 0, SidebarPlacement::Right).inset_content(8);
+        assert_eq!(r.content, Rect::new(8, 52, 1280 - 256 - 16, 800 - 44 - 16));
     }
 
     #[test]

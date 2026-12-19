@@ -2230,10 +2230,61 @@
     order: 1;
   }
 
+  /* Zen-style unified chrome panel in sidebar layouts: the sidebar, toolbar
+     and optional bookmarks bar share one surface (tinted by the active theme
+     accent), and the page is a rounded card inset by the content gap. The
+     gap/radius mirror bam-shell CONTENT_GAP / CONTENT_RADIUS. */
+  .shell.side-left,
+  .shell.side-right {
+    background: var(--chrome-panel);
+  }
+
+  .shell.side-left .sidebar,
+  .shell.side-right .sidebar {
+    background: transparent;
+    border-right: none;
+    border-left: none;
+  }
+
+  .shell.side-left .toolbar,
+  .shell.side-right .toolbar {
+    background: transparent;
+    border-bottom: none;
+  }
+
+  .shell.side-left .bm-bar,
+  .shell.side-right .bm-bar {
+    background: transparent;
+    border-bottom: none;
+  }
+
+  .shell.side-left .viewport,
+  .shell.side-right .viewport {
+    margin: var(--content-gap);
+    border-radius: var(--content-radius);
+    background: var(--bg);
+    box-shadow: var(--content-ring);
+  }
+
+  /* The sidebar resize grip has no permanent divider line on the unified
+     panel; it lights up in the accent color on hover/drag. */
+  .shell.side-left .sidebar-resizer:not(:hover):not(.active):not(:focus-visible)::after,
+  .shell.side-right .sidebar-resizer:not(:hover):not(.active):not(:focus-visible)::after {
+    background: transparent;
+    box-shadow: none;
+  }
+
   /* F11 fullscreen: the content browser covers the whole window, the chrome
      stays hidden until fullscreen is left. */
   .shell.fullscreen {
     display: block;
+    background: var(--bg);
+  }
+
+  .shell.fullscreen .viewport {
+    margin: 0;
+    border-radius: 0;
+    box-shadow: none;
   }
 
   .shell.fullscreen .sidebar,
