@@ -1,12 +1,17 @@
 //! Browser-process host: CEF application hooks, browser registry, and the
-//! glue between CEF callbacks and the native window.
+//! glue between CEF callbacks, the native window and the tab model.
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 
+use cef::wrapper::message_router::{
+    MessageRouterConfig, MessageRouterRendererSide, MessageRouterRendererSideHandlerCallbacks,
+    RendererSideRouter,
+};
 use cef::*;
+use kaze_ipc::TabId;
 
-use super::window;
+use super::{bridge, tabs, ui_server, window};
 
 /// The rest of the host passes native window handles as `isize`; CEF has its
 /// own handle types per platform, converted here.
@@ -40,20 +45,25 @@ static BROWSERS: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 /// Set once the user asked to close the window.
 static CLOSING: AtomicBool = AtomicBool::new(false);
 
+/// Loopback HTTP server that serves the UI bundle. Kept alive for the whole
+/// process lifetime.
+static UI_SERVER: OnceLock<ui_server::UiServer> = OnceLock::new();
+
 /// What a hosted browser is used for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     /// Full-window browser rendering the sidebar, toolbar and backdrop.
     Ui,
-    /// Page content of the active tab (M1).
-    #[allow(dead_code)]
-    Content,
+    /// Page content of a tab.
+    Content(TabId),
 }
 
 struct Entry {
     role: Role,
     browser: Browser,
 }
+
+// ── CEF application object ──────────────────────────────────────────────
 
 wrap_app! {
     pub struct KazeApp;
@@ -63,18 +73,8 @@ wrap_app! {
             Some(KazeBrowserProcessHandler::new())
         }
 
-        fn on_before_command_line_processing(
-            &self,
-            _process_type: Option<&CefString>,
-            command_line: Option<&mut CommandLine>,
-        ) {
-            let Some(cmd) = command_line else {
-                return;
-            };
-            // M0 only: the Svelte UI is loaded from ui/dist over file:// and
-            // Chromium blocks ES module scripts there without this switch.
-            // M1 serves the UI from a kaze:// scheme handler instead; remove.
-            cmd.append_switch(Some(&CefString::from("allow-file-access-from-files")));
+        fn render_process_handler(&self) -> Option<RenderProcessHandler> {
+            Some(KazeRenderProcessHandler::new())
         }
     }
 }
@@ -91,8 +91,24 @@ wrap_browser_process_handler! {
 
 fn on_context_initialized() {
     let cmd = command_line_get_global().expect("global command line");
-    let url = super::start_url(&cmd);
-    host_log(&format!("context initialized, start url = {url}"));
+
+    window::enable_dpi_awareness();
+    bridge::init_router();
+    tabs::init(super::start_url(&cmd));
+
+    let ui_url = match ui_server::start(super::resolve_ui_dir(&cmd)) {
+        Ok(server) => {
+            let url = server.base_url.clone();
+            let _ = UI_SERVER.set(server);
+            url
+        }
+        Err(err) => {
+            host_log(&format!("cannot start UI server: {err}"));
+            quit_message_loop();
+            return;
+        }
+    };
+    host_log(&format!("ui server: {ui_url}"));
 
     let width = 1280;
     let height = 800;
@@ -100,6 +116,7 @@ fn on_context_initialized() {
         Ok(hwnd) => hwnd,
         Err(err) => {
             eprintln!("[kaze] cannot create main window: {err}");
+            host_log(&format!("cannot create main window: {err}"));
             quit_message_loop();
             return;
         }
@@ -107,6 +124,10 @@ fn on_context_initialized() {
     MAIN_HWND.store(hwnd, Ordering::SeqCst);
 
     let (client_w, client_h) = window::client_size(hwnd);
+    host_log(&format!(
+        "ui browser bounds: {client_w}x{client_h} (dpi scale {})",
+        window::dpi_scale()
+    ));
     let bounds = Rect {
         x: 0,
         y: 0,
@@ -115,7 +136,9 @@ fn on_context_initialized() {
     };
 
     // Alloy (chrome-less) runtime style gives us plain native child windows
-    // with no Chromium-owned frame, toolbar or menus.
+    // with no Chromium-owned frame, toolbar or menus. The UI browser is
+    // created first and covers the whole client area; content browsers are
+    // created later and therefore sit above it inside `Layout::content`.
     let window_info = WindowInfo {
         runtime_style: RuntimeStyle::ALLOY,
         ..Default::default()
@@ -123,7 +146,7 @@ fn on_context_initialized() {
     .set_as_child(cef_window(hwnd), &bounds);
 
     let browser_settings = BrowserSettings::default();
-    let url = CefString::from(url.as_str());
+    let url = CefString::from(ui_url.as_str());
     let mut client = KazeClient::new(Role::Ui);
     browser_host_create_browser(
         Some(&window_info),
@@ -135,7 +158,59 @@ fn on_context_initialized() {
     );
 
     window::show_main_window(hwnd);
+    host_log("context initialized");
 }
+
+// ── Renderer-side message router ────────────────────────────────────────
+
+static RENDERER_ROUTER: OnceLock<Arc<RendererSideRouter>> = OnceLock::new();
+
+fn renderer_router() -> &'static Arc<RendererSideRouter> {
+    RENDERER_ROUTER.get_or_init(|| {
+        <RendererSideRouter as MessageRouterRendererSide>::new(MessageRouterConfig::default())
+    })
+}
+
+wrap_render_process_handler! {
+    struct KazeRenderProcessHandler;
+
+    impl RenderProcessHandler {
+        fn on_context_created(
+            &self,
+            browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            context: Option<&mut V8Context>,
+        ) {
+            renderer_router().on_context_created(browser.cloned(), frame.cloned(), context.cloned());
+        }
+
+        fn on_context_released(
+            &self,
+            browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            context: Option<&mut V8Context>,
+        ) {
+            renderer_router().on_context_released(browser.cloned(), frame.cloned(), context.cloned());
+        }
+
+        fn on_process_message_received(
+            &self,
+            browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            source_process: ProcessId,
+            message: Option<&mut ProcessMessage>,
+        ) -> i32 {
+            renderer_router().on_process_message_received(
+                browser.cloned(),
+                frame.cloned(),
+                Some(source_process),
+                message.cloned(),
+            ) as i32
+        }
+    }
+}
+
+// ── Browser client & handlers ───────────────────────────────────────────
 
 wrap_client! {
     struct KazeClient {
@@ -150,6 +225,33 @@ wrap_client! {
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
             Some(KazeLifeSpanHandler::new(self.role))
         }
+
+        fn load_handler(&self) -> Option<LoadHandler> {
+            Some(KazeLoadHandler::new())
+        }
+
+        fn request_handler(&self) -> Option<RequestHandler> {
+            Some(KazeRequestHandler::new())
+        }
+
+        fn keyboard_handler(&self) -> Option<KeyboardHandler> {
+            Some(KazeKeyboardHandler::new())
+        }
+
+        fn on_process_message_received(
+            &self,
+            browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            source_process: ProcessId,
+            message: Option<&mut ProcessMessage>,
+        ) -> i32 {
+            bridge::router_on_process_message(
+                browser.cloned(),
+                frame.cloned(),
+                source_process,
+                message.cloned(),
+            ) as i32
+        }
     }
 }
 
@@ -157,19 +259,166 @@ wrap_display_handler! {
     struct KazeDisplayHandler;
 
     impl DisplayHandler {
-        fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
-            let (Some(title), hwnd) = (title, MAIN_HWND.load(Ordering::SeqCst)) else {
+        fn on_title_change(&self, browser: Option<&mut Browser>, title: Option<&CefString>) {
+            let (Some(browser), Some(title)) = (browser, title) else {
                 return;
             };
-            if hwnd != 0 {
-                let title = title.to_string();
-                let full_title = if title == kaze_core::APP_NAME {
-                    title
-                } else {
-                    format!("{title} — {}", kaze_core::APP_NAME)
-                };
-                window::set_title(hwnd, &full_title);
+            tabs::on_title_change(browser, &title.to_string());
+        }
+
+        fn on_address_change(
+            &self,
+            browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            url: Option<&CefString>,
+        ) {
+            let (Some(browser), Some(frame), Some(url)) = (browser, frame, url) else {
+                return;
+            };
+            if frame.is_main() != 0 {
+                tabs::on_address_change(browser, &url.to_string());
             }
+        }
+    }
+}
+
+wrap_load_handler! {
+    struct KazeLoadHandler;
+
+    impl LoadHandler {
+        fn on_loading_state_change(
+            &self,
+            browser: Option<&mut Browser>,
+            is_loading: i32,
+            can_go_back: i32,
+            can_go_forward: i32,
+        ) {
+            let Some(browser) = browser else {
+                return;
+            };
+            tabs::on_loading_state_change(
+                browser,
+                is_loading != 0,
+                can_go_back != 0,
+                can_go_forward != 0,
+            );
+        }
+    }
+}
+
+wrap_request_handler! {
+    struct KazeRequestHandler;
+
+    impl RequestHandler {
+        fn on_before_browse(
+            &self,
+            browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            _user_gesture: i32,
+            _is_redirect: i32,
+        ) -> i32 {
+            if let (Some(browser), Some(frame)) = (browser.cloned(), frame.cloned()) {
+                bridge::router_on_before_browse(browser, frame);
+            }
+            0
+        }
+    }
+}
+
+// CEF event-flag bits (include/internal/cef_types.h): SHIFT = 2, CTRL = 4, ALT = 8.
+const KEY_SHIFT: u32 = 0x2;
+const KEY_CTRL: u32 = 0x4;
+const KEY_ALT: u32 = 0x8;
+
+// Global browser shortcuts (work no matter which browser has focus).
+wrap_keyboard_handler! {
+    struct KazeKeyboardHandler;
+
+    impl KeyboardHandler {
+        fn on_pre_key_event(
+            &self,
+            _browser: Option<&mut Browser>,
+            event: Option<&KeyEvent>,
+            _os_event: Option<&mut sys::MSG>,
+            _is_keyboard_shortcut: Option<&mut i32>,
+        ) -> i32 {
+            let Some(event) = event else {
+                return 0;
+            };
+            if event.type_ != KeyEventType::KEYDOWN && event.type_ != KeyEventType::RAWKEYDOWN {
+                return 0;
+            }
+            let ctrl = event.modifiers & KEY_CTRL != 0;
+            let shift = event.modifiers & KEY_SHIFT != 0;
+            let alt = event.modifiers & KEY_ALT != 0;
+            let vk = event.windows_key_code;
+            if ctrl || alt {
+                host_log(&format!(
+                    "key: vk=0x{vk:02x} mods=0x{:x} type={}",
+                    event.modifiers,
+                    event.type_.get_raw()
+                ));
+            }
+
+            if ctrl && alt {
+                return 0;
+            }
+
+            if ctrl {
+                match vk {
+                    0x54 => {
+                        // Ctrl+T
+                        tabs::new_tab(None);
+                        return 1;
+                    }
+                    0x57 => {
+                        // Ctrl+W
+                        tabs::close_active();
+                        return 1;
+                    }
+                    0x4C => {
+                        // Ctrl+L
+                        tabs::focus_omnibox();
+                        return 1;
+                    }
+                    0x52 => {
+                        // Ctrl+R
+                        tabs::reload_active();
+                        return 1;
+                    }
+                    0x09 => {
+                        // Ctrl+Tab / Ctrl+Shift+Tab
+                        tabs::cycle_tab(if shift { -1 } else { 1 });
+                        return 1;
+                    }
+                    _ => {}
+                }
+                // Ctrl+1 .. Ctrl+9
+                if (0x31..=0x39).contains(&vk) {
+                    tabs::activate_index(vk - 0x31);
+                    return 1;
+                }
+            } else if alt && !shift {
+                match vk {
+                    0x25 => {
+                        // Alt+Left: back
+                        tabs::back_active();
+                        return 1;
+                    }
+                    0x27 => {
+                        // Alt+Right: forward
+                        tabs::forward_active();
+                        return 1;
+                    }
+                    _ => {}
+                }
+            } else if !ctrl && !shift && !alt && vk == 0x74 {
+                // F5: reload
+                tabs::reload_active();
+                return 1;
+            }
+            0
         }
     }
 }
@@ -188,8 +437,6 @@ wrap_life_span_handler! {
 
         fn do_close(&self, _browser: Option<&mut Browser>) -> i32 {
             // CEF semantics: 0 = allow the close, non-zero = cancel it.
-            // The window gets torn down once the last browser reports
-            // on_before_close.
             0
         }
 
@@ -198,34 +445,111 @@ wrap_life_span_handler! {
                 on_browser_closed(&mut browser);
             }
         }
+
+        fn on_before_popup(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _popup_id: i32,
+            target_url: Option<&CefString>,
+            _target_frame_name: Option<&CefString>,
+            _target_disposition: WindowOpenDisposition,
+            _user_gesture: i32,
+            _popup_features: Option<&PopupFeatures>,
+            _window_info: Option<&mut WindowInfo>,
+            _client: Option<&mut Option<Client>>,
+            _settings: Option<&mut BrowserSettings>,
+            _extra_info: Option<&mut Option<DictionaryValue>>,
+            _no_javascript_access: Option<&mut i32>,
+        ) -> i32 {
+            // target=_blank / window.open: open the URL in a new Kaze tab
+            // instead of letting CEF create its own popup window.
+            if let Some(url) = target_url {
+                let url = url.to_string();
+                if kaze_core::url::normalize_input(&url).is_some() {
+                    tabs::new_tab(Some(&url));
+                }
+            }
+            1
+        }
+    }
+}
+
+// ── Registry & lifecycle ────────────────────────────────────────────────
+
+// Posted right after the UI browser is created so the initial state and the
+// `--url=` target are handled outside of `on_after_created`.
+wrap_task! {
+    struct StartUrlTask;
+
+    impl Task {
+        fn execute(&self) {
+            tabs::open_start_url();
+        }
     }
 }
 
 fn on_browser_created(role: Role, browser: Browser) {
-    if let Ok(mut browsers) = BROWSERS.lock() {
-        browsers.push(Entry { role, browser });
-        host_log(&format!("browser created ({role:?}), total={}", browsers.len()));
+    let total = match BROWSERS.lock() {
+        Ok(mut browsers) => {
+            browsers.push(Entry {
+                role,
+                browser: browser.clone(),
+            });
+            browsers.len()
+        }
+        Err(_) => 0,
+    };
+    host_log(&format!("browser created ({role:?}), total={total}"));
+
+    // `on_after_created` can arrive after the window was shown/resized (CEF
+    // creates browsers asynchronously), so re-apply the current layout to
+    // every registered browser before it is shown.
+    apply_current_layout();
+
+    match role {
+        Role::Ui => {
+            if let Some(host) = browser.host() {
+                host.set_focus(1);
+            }
+            let mut task = StartUrlTask::new();
+            post_task(ThreadId::UI, Some(&mut task));
+        }
+        Role::Content(tab_id) => tabs::attach_browser(tab_id, browser),
     }
 }
 
 fn on_browser_closed(browser: &mut Browser) {
-    let remaining = {
+    bridge::router_on_before_close(browser.clone());
+
+    let (remaining, role) = {
         let Ok(mut browsers) = BROWSERS.lock() else {
             return;
         };
-        if let Some(pos) = browsers.iter().position(|entry| {
+        let role = browsers
+            .iter()
+            .find(|entry| {
+                let candidate = entry.browser.clone();
+                candidate.is_same(Some(browser)) != 0
+            })
+            .map(|entry| entry.role);
+        browsers.retain(|entry| {
             let candidate = entry.browser.clone();
-            candidate.is_same(Some(browser)) != 0
-        }) {
-            browsers.remove(pos);
-        }
-        browsers.len()
+            candidate.is_same(Some(browser)) == 0
+        });
+        (browsers.len(), role)
     };
-    host_log(&format!("browser closed, remaining={remaining}"));
+    host_log(&format!("browser closed ({role:?}), remaining={remaining}"));
+
+    if let Some(Role::Content(tab_id)) = role {
+        tabs::detach_browser(tab_id, browser);
+    }
     if remaining == 0 {
         quit_message_loop();
     }
 }
+
+// ── Helpers for tabs / bridge / window ──────────────────────────────────
 
 /// Raw handle of the main native window, 0 when it does not exist.
 pub fn main_hwnd() -> isize {
@@ -234,7 +558,7 @@ pub fn main_hwnd() -> isize {
 
 /// Appends a line to `logs/host.log` of the default profile. There is no
 /// console attached in sandbox mode, so this is how the host reports lifecycle
-/// events while the browser is young.
+/// events.
 pub fn host_log(msg: &str) {
     use std::io::Write;
     let path = kaze_core::ProfilePaths::default_profile()
@@ -249,8 +573,126 @@ pub fn host_log(msg: &str) {
     }
 }
 
+fn ui_browser() -> Option<Browser> {
+    let browsers = BROWSERS.lock().ok()?;
+    browsers
+        .iter()
+        .find(|entry| entry.role == Role::Ui)
+        .map(|entry| entry.browser.clone())
+}
+
+/// CEF identifier of the UI browser, if it exists. Used by the bridge to
+/// reject commands coming from anything other than the browser's own UI.
+pub fn ui_browser_id() -> Option<i32> {
+    ui_browser().map(|browser| browser.identifier())
+}
+
+pub fn focus_browser(browser: &Browser) {
+    if let Some(host) = browser.host() {
+        host.set_focus(1);
+    }
+}
+
+/// Gives keyboard focus back to the UI browser (sidebar / toolbar).
+pub fn focus_ui() {
+    if let Some(browser) = ui_browser() {
+        focus_browser(&browser);
+    }
+}
+
+/// Evaluates a script in the UI browser's main frame.
+pub fn ui_eval(js: &str) {
+    if let Some(browser) = ui_browser() {
+        if let Some(frame) = browser.main_frame() {
+            let code = CefString::from(js);
+            frame.execute_java_script(Some(&code), None, 0);
+        }
+    }
+}
+
+/// Content rectangle of the main window in physical pixels.
+fn content_rect() -> kaze_shell::Rect {
+    let hwnd = main_hwnd();
+    if hwnd == 0 {
+        return kaze_shell::Rect::default();
+    }
+    let (width, height) = window::client_size(hwnd);
+    kaze_shell::Layout::for_window(width, height, window::dpi_scale()).content
+}
+
+/// Creates the content browser of `tab_id` and loads `url` into it.
+pub fn create_content_browser(tab_id: TabId, url: &str) {
+    let hwnd = main_hwnd();
+    if hwnd == 0 {
+        return;
+    }
+    let rect = content_rect();
+    let bounds = Rect {
+        x: rect.x,
+        y: rect.y,
+        width: rect.w.max(1),
+        height: rect.h.max(1),
+    };
+    let window_info = WindowInfo {
+        runtime_style: RuntimeStyle::ALLOY,
+        ..Default::default()
+    }
+    .set_as_child(cef_window(hwnd), &bounds);
+
+    let browser_settings = BrowserSettings::default();
+    let url = CefString::from(url);
+    let mut client = KazeClient::new(Role::Content(tab_id));
+    browser_host_create_browser(
+        Some(&window_info),
+        Some(&mut client),
+        Some(&url),
+        Some(&browser_settings),
+        None,
+        None,
+    );
+}
+
+/// Shows or hides a content browser. Showing repositions it to the current
+/// content rectangle and gives it keyboard focus.
+pub fn set_browser_visible(browser: &Browser, visible: bool) {
+    let Some(host) = browser.host() else {
+        return;
+    };
+    let child = raw_window(host.window_handle());
+    if visible {
+        let rect = content_rect();
+        if !rect.is_empty() {
+            window::move_child(child, &rect);
+        }
+        window::set_child_visible(child, true);
+        // Content browsers must stay above the full-window UI browser.
+        window::raise_child(child);
+        host.was_hidden(0);
+        host.was_resized();
+        host.set_focus(1);
+    } else {
+        host.was_hidden(1);
+        window::set_child_visible(child, false);
+    }
+}
+
+/// Re-applies the layout for the window's current client size.
+fn apply_current_layout() {
+    let hwnd = main_hwnd();
+    if hwnd == 0 {
+        return;
+    }
+    let (width, height) = window::client_size(hwnd);
+    layout_browsers(width, height);
+}
+
 /// Called from the window procedure on `WM_SIZE`.
 pub fn on_main_window_resized(width: i32, height: i32) {
+    host_log(&format!("WM_SIZE {width}x{height}"));
+    layout_browsers(width, height);
+}
+
+fn layout_browsers(width: i32, height: i32) {
     let layout = kaze_shell::Layout::for_window(width, height, window::dpi_scale());
     let moves: Vec<(isize, kaze_shell::Rect)> = {
         let Ok(browsers) = BROWSERS.lock() else {
@@ -262,8 +704,11 @@ pub fn on_main_window_resized(width: i32, height: i32) {
                 let host = entry.browser.host()?;
                 let rect = match entry.role {
                     Role::Ui => layout.ui,
-                    Role::Content => layout.content,
+                    Role::Content(_) => layout.content,
                 };
+                if rect.is_empty() {
+                    return None;
+                }
                 host.was_resized();
                 Some((raw_window(host.window_handle()), rect))
             })
@@ -271,6 +716,21 @@ pub fn on_main_window_resized(width: i32, height: i32) {
     };
     for (child, rect) in moves {
         window::move_child(child, &rect);
+    }
+}
+
+/// Closes one content browser by destroying its child window. CEF then fires
+/// `on_before_close` for that browser only.
+///
+/// Note: `CefBrowserHost::CloseBrowser` must NOT be used here: for Alloy
+/// child browsers it closes the top-level owner window, i.e. the whole app.
+pub fn destroy_browser(browser: &Browser) {
+    let Some(host) = browser.host() else {
+        return;
+    };
+    let child = raw_window(host.window_handle());
+    if child != 0 {
+        window::destroy_child(child);
     }
 }
 
@@ -283,20 +743,9 @@ pub fn on_close_requested() {
     host_log("close requested");
 
     // The browsers are child windows, so CEF does not own the top-level
-    // window: we ask every browser to close (best effort) and destroy the
-    // main window ourselves. Destroying it destroys the CEF child windows,
+    // window: destroying the main window destroys the CEF child windows,
     // which fires on_before_close for each browser; the last one ends the
     // message loop.
-    let hosts: Vec<BrowserHost> = {
-        let Ok(browsers) = BROWSERS.lock() else {
-            return;
-        };
-        browsers.iter().filter_map(|entry| entry.browser.host()).collect()
-    };
-    for host in hosts {
-        host.close_browser(0);
-    }
-
     let hwnd = MAIN_HWND.swap(0, Ordering::SeqCst);
     if hwnd != 0 {
         window::destroy_main_window(hwnd);

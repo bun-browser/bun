@@ -9,9 +9,12 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-# CEF 158.1.1 ships Chromium 158. Keep this pinned; bump deliberately
-# (see README "Updating CEF") because every bump is a security update.
-cef = { version = "=158.1.1", features = ["build-util"] }
+# Chromium 156 via CEF 156.7.0. Pinned deliberately: every bump is a security
+# update (see README "Updating CEF"). CEF 158.1.1 was tried first, but in that
+# build registering *any* custom scheme makes the network service reject
+# NetworkContext creation (mojo VALIDATION_ERROR_DESERIALIZATION_FAILED loop),
+# which breaks all page loads. Re-test 158+ when bumping.
+cef = { version = "=156.7.0", features = ["build-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
@@ -22,6 +25,7 @@ features = [
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",
     "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ]
 

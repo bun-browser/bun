@@ -35,13 +35,51 @@ fn bundle(release: bool) {
         .join("bundle");
     std::fs::create_dir_all(&out).expect("failed to create target/bundle");
 
-    match cef::build_util::win::build_bundle(&out, "kaze", release) {
-        Ok(exe) => println!("bundle ready: {}", exe.display()),
+    let exe = match cef::build_util::win::build_bundle(&out, "kaze", release) {
+        Ok(exe) => exe,
         Err(err) => {
             eprintln!("bundle failed: {err}");
             std::process::exit(1);
         }
+    };
+
+    // The UI bundle (`ui/dist`) is served by the kaze:// scheme handler from
+    // `<bundle>/ui`.
+    let ui_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("ui")
+        .join("dist");
+    if !ui_src.join("index.html").is_file() {
+        eprintln!(
+            "UI bundle not found in {}: run `npm run build` in ui/ first",
+            ui_src.display()
+        );
+        std::process::exit(1);
     }
+    let ui_dst = out.join("ui");
+    // Drop stale hashed assets from previous UI builds before copying.
+    let _ = std::fs::remove_dir_all(&ui_dst);
+    if let Err(err) = copy_dir(&ui_src, &ui_dst) {
+        eprintln!("failed to copy UI bundle: {err}");
+        std::process::exit(1);
+    }
+    println!("bundle ready: {} (UI copied to {})", exe.display(), ui_dst.display());
+}
+
+#[cfg(target_os = "windows")]
+fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let target = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(not(target_os = "windows"))]

@@ -14,8 +14,11 @@ publish.workspace = true
 name = "kaze"
 crate-type = ["cdylib"]
 
+# Development binary for non-sandbox runs (`--no-default-features`). Named
+# differently from the cdylib to avoid a `kaze.pdb` filename collision warning.
+# The sandbox bundle uses the cdylib + CEF's bootstrap.exe instead.
 [[bin]]
-name = "kaze"
+name = "kaze_dev"
 path = "src/main.rs"
 
 [[bin]]
@@ -34,6 +37,7 @@ cef.workspace = true
 kaze-core = { path = "../core" }
 kaze-ipc = { path = "../ipc" }
 kaze-shell = { path = "../shell" }
+serde_json.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys.workspace = true

@@ -1,58 +1,144 @@
 <script lang="ts">
-  type Tab = {
-    id: number
-    title: string
-    url: string
-    glyph: string
+  import { onMount } from 'svelte'
+  import { NEWTAB_URL, send, type ShellEvent, type TabInfo, type WindowAction } from './lib/bridge'
+
+  let tabs = $state<TabInfo[]>([])
+  let activeId = $state<number | null>(null)
+  let omniboxValue = $state('')
+  let editing = $state(false)
+  let omniboxEl: HTMLInputElement | undefined = $state()
+
+  const activeTab = $derived(tabs.find((t) => t.id === activeId) ?? null)
+  const isNewTab = $derived(!activeTab || activeTab.url === NEWTAB_URL)
+  const inputValue = $derived(editing ? omniboxValue : (activeTab?.url ?? ''))
+  const loading = $derived(activeTab?.loading ?? false)
+
+  onMount(() => {
+    window.__kazeEmit = (event: ShellEvent) => applyEvent(event)
+    window.__kazeFocusOmnibox = () => focusOmnibox()
+    void send({ type: 'sync' })
+    return () => {
+      window.__kazeEmit = undefined
+      window.__kazeFocusOmnibox = undefined
+    }
+  })
+
+  function applyEvent(event: ShellEvent) {
+    if (event.type !== 'tabsChanged') return
+    tabs = event.tabs
+    activeId = event.active
   }
 
-  let nextId = 3
-  let tabs = $state<Tab[]>([
-    { id: 1, title: 'New tab', url: 'kaze://newtab', glyph: '✦' },
-    { id: 2, title: 'Example Domain', url: 'https://example.com/', glyph: 'e' },
-    { id: 3, title: 'CEF · Chromium Embedded Framework', url: 'https://bitbucket.org/chromiumembedded/cef/', glyph: 'c' },
-  ])
-  let activeId = $state(1)
-
-  const active = $derived(tabs.find((t) => t.id === activeId) ?? tabs[0])
+  function control(action: WindowAction) {
+    void send({ type: 'windowControl', action })
+  }
 
   function selectTab(id: number) {
-    activeId = id
+    if (id !== activeId) void send({ type: 'activateTab', tabId: id })
   }
 
   function closeTab(id: number) {
-    const index = tabs.findIndex((t) => t.id === id)
-    if (index === -1) return
-    tabs = tabs.filter((t) => t.id !== id)
-    if (tabs.length === 0) {
-      addTab()
-    } else if (id === activeId) {
-      activeId = tabs[Math.min(index, tabs.length - 1)].id
-    }
+    void send({ type: 'closeTab', tabId: id })
   }
 
   function addTab() {
-    const tab: Tab = { id: nextId++, title: 'New tab', url: 'kaze://newtab', glyph: '✦' }
-    tabs = [...tabs, tab]
-    activeId = tab.id
+    void send({ type: 'newTab' })
+  }
+
+  function focusOmnibox() {
+    omniboxEl?.focus()
+    omniboxEl?.select()
+  }
+
+  function onOmniboxFocus(e: FocusEvent) {
+    editing = true
+    omniboxValue = activeTab && activeTab.url !== NEWTAB_URL ? activeTab.url : ''
+    const input = e.currentTarget as HTMLInputElement
+    queueMicrotask(() => input.select())
+  }
+
+  function onOmniboxInput(e: Event) {
+    editing = true
+    omniboxValue = (e.currentTarget as HTMLInputElement).value
+  }
+
+  function onOmniboxBlur() {
+    editing = false
+  }
+
+  function onOmniboxKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      editing = false
+      ;(e.currentTarget as HTMLInputElement).blur()
+    }
+  }
+
+  function submitOmnibox(e: SubmitEvent) {
+    e.preventDefault()
+    const value = (editing ? omniboxValue : (activeTab?.url ?? '')).trim()
+    editing = false
+    omniboxEl?.blur()
+    if (value) void send({ type: 'navigate', url: value })
+  }
+
+  // Drag regions: wait for a small pointer movement before handing the drag
+  // to the native window-move loop, so plain clicks and double-clicks
+  // (maximise) still work inside the web view.
+  function startDrag(e: PointerEvent) {
+    if (e.button !== 0) return
+    const target = e.target as HTMLElement | null
+    if (target?.closest('button, input, form, .tab, a')) return
+    const startX = e.clientX
+    const startY = e.clientY
+    const onMove = (ev: PointerEvent) => {
+      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 5) return
+      cleanup()
+      control('dragStart')
+    }
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', cleanup)
+      window.removeEventListener('pointercancel', cleanup)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', cleanup)
+    window.addEventListener('pointercancel', cleanup)
+  }
+
+  function glyphFor(tab: TabInfo): string {
+    if (tab.url === NEWTAB_URL) return '✦'
+    const source = tab.title && tab.title !== tab.url ? tab.title : tab.url
+    const ch = source.replace(/^https?:\/\/(www\.)?/, '').trim().charAt(0)
+    return ch ? ch.toUpperCase() : '·'
+  }
+
+  function labelFor(tab: TabInfo): string {
+    if (tab.title && tab.title !== tab.url && tab.title !== NEWTAB_URL) return tab.title
+    if (tab.url === NEWTAB_URL) return 'New tab'
+    return tab.url.replace(/^https?:\/\//, '').replace(/\/$/, '')
   }
 </script>
 
 <div class="shell">
   <aside class="sidebar">
-    <div class="brand-row">
+    <div
+      class="brand-row"
+      role="presentation"
+      onpointerdown={startDrag}
+      ondblclick={() => control('maximizeToggle')}
+    >
       <div class="brand">
         <span class="brand-mark" aria-hidden="true">k</span>
         <span class="brand-name">kaze</span>
       </div>
       <div class="window-controls">
-        <button class="win-btn" aria-label="Minimize">
+        <button class="win-btn" aria-label="Minimize" onclick={() => control('minimize')}>
           <svg viewBox="0 0 12 12" width="12" height="12"><path d="M2 6h8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" /></svg>
         </button>
-        <button class="win-btn" aria-label="Maximize">
+        <button class="win-btn" aria-label="Maximize" onclick={() => control('maximizeToggle')}>
           <svg viewBox="0 0 12 12" width="12" height="12"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.3" /></svg>
         </button>
-        <button class="win-btn close" aria-label="Close">
+        <button class="win-btn close" aria-label="Close" onclick={() => control('close')}>
           <svg viewBox="0 0 12 12" width="12" height="12"><path d="M2.6 2.6l6.8 6.8M9.4 2.6L2.6 9.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" /></svg>
         </button>
       </div>
@@ -66,7 +152,12 @@
 
     <div class="section-label">Tabs</div>
 
-    <nav class="tabs" aria-label="Open tabs">
+    <nav
+      class="tabs"
+      aria-label="Open tabs"
+      onpointerdown={startDrag}
+      ondblclick={() => control('maximizeToggle')}
+    >
       {#each tabs as tab (tab.id)}
         <div
           class="tab"
@@ -77,11 +168,11 @@
           onclick={() => selectTab(tab.id)}
           onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && selectTab(tab.id)}
         >
-          <span class="tab-glyph" aria-hidden="true">{tab.glyph}</span>
-          <span class="tab-title">{tab.title}</span>
+          <span class="tab-glyph" class:spinning={tab.loading} aria-hidden="true">{glyphFor(tab)}</span>
+          <span class="tab-title">{labelFor(tab)}</span>
           <button
             class="tab-close"
-            aria-label={`Close ${tab.title}`}
+            aria-label={`Close ${labelFor(tab)}`}
             onclick={(e) => {
               e.stopPropagation()
               closeTab(tab.id)
@@ -93,7 +184,7 @@
       {/each}
     </nav>
 
-    <div class="sidebar-spacer"></div>
+    <div class="sidebar-spacer" onpointerdown={startDrag} role="presentation"></div>
 
     <div class="sidebar-footer">
       <div class="shield-card">
@@ -109,24 +200,48 @@
   </aside>
 
   <section class="main">
-    <header class="toolbar">
+    <header
+      class="toolbar"
+      role="presentation"
+      onpointerdown={startDrag}
+      ondblclick={() => control('maximizeToggle')}
+    >
       <div class="nav-group">
-        <button class="nav-btn" aria-label="Back">
+        <button class="nav-btn" aria-label="Back" disabled={isNewTab} onclick={() => send({ type: 'back' })}>
           <svg viewBox="0 0 16 16" width="15" height="15"><path d="M9.8 3.4L5.2 8l4.6 4.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
         </button>
-        <button class="nav-btn" aria-label="Forward" disabled>
+        <button class="nav-btn" aria-label="Forward" disabled={isNewTab} onclick={() => send({ type: 'forward' })}>
           <svg viewBox="0 0 16 16" width="15" height="15"><path d="M6.2 3.4L10.8 8l-4.6 4.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
         </button>
-        <button class="nav-btn" aria-label="Reload">
-          <svg viewBox="0 0 16 16" width="14" height="14"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.6v2.9h-2.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
-        </button>
+        {#if loading}
+          <button class="nav-btn" aria-label="Stop" onclick={() => send({ type: 'stop' })}>
+            <svg viewBox="0 0 16 16" width="13" height="13"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+          </button>
+        {:else}
+          <button class="nav-btn" aria-label="Reload" disabled={isNewTab} onclick={() => send({ type: 'reload' })}>
+            <svg viewBox="0 0 16 16" width="14" height="14"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.6v2.9h-2.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
+          </button>
+        {/if}
       </div>
 
-      <div class="omnibox" role="search">
+      <form class="omnibox" role="search" onsubmit={submitOmnibox}>
         <span class="omni-dot" aria-hidden="true"></span>
-        <span class="omni-url">{active.url}</span>
+        <input
+          bind:this={omniboxEl}
+          class="omni-input"
+          type="text"
+          aria-label="Address and search"
+          placeholder="Search or enter address"
+          spellcheck="false"
+          autocomplete="off"
+          value={inputValue}
+          onfocus={onOmniboxFocus}
+          oninput={onOmniboxInput}
+          onblur={onOmniboxBlur}
+          onkeydown={onOmniboxKeydown}
+        />
         <span class="omni-key">Ctrl L</span>
-      </div>
+      </form>
 
       <div class="tool-group">
         <button class="tool-btn" aria-label="Shield">
@@ -139,15 +254,17 @@
     </header>
 
     <main class="viewport">
-      <div class="backdrop" aria-hidden={active.url !== 'kaze://newtab'}>
-        <div class="glow"></div>
-        <div class="backdrop-inner">
-          <div class="backdrop-mark">k</div>
-          <h1 class="backdrop-title">kaze</h1>
-          <p class="backdrop-tagline">a quiet browser</p>
+      {#if isNewTab}
+        <div class="backdrop">
+          <div class="glow"></div>
+          <div class="backdrop-inner">
+            <div class="backdrop-mark">k</div>
+            <h1 class="backdrop-title">kaze</h1>
+            <p class="backdrop-tagline">a quiet browser</p>
+          </div>
+          <div class="backdrop-foot">CEF 156 · Svelte 5 · Rust shell</div>
         </div>
-        <div class="backdrop-foot">UI shell · CEF 158 · Svelte 5</div>
-      </div>
+      {/if}
     </main>
   </section>
 </div>
@@ -270,6 +387,7 @@
     flex-direction: column;
     gap: 2px;
     padding: 0 8px;
+    min-height: 60px;
     overflow-y: auto;
   }
 
@@ -327,6 +445,20 @@
     color: var(--accent);
   }
 
+  .tab-glyph.spinning {
+    animation: glyph-pulse 1.2s ease-in-out infinite;
+  }
+
+  @keyframes glyph-pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.45;
+    }
+  }
+
   .tab-title {
     flex: 1;
     min-width: 0;
@@ -359,6 +491,7 @@
 
   .sidebar-spacer {
     flex: 1;
+    min-height: 24px;
   }
 
   .sidebar-footer {
@@ -470,6 +603,11 @@
     border-color: var(--border-strong);
   }
 
+  .omnibox:focus-within {
+    background: var(--surface-hover);
+    border-color: rgba(157, 184, 255, 0.45);
+  }
+
   .omni-dot {
     flex: none;
     width: 6px;
@@ -479,15 +617,29 @@
     box-shadow: 0 0 0 3px var(--accent-soft);
   }
 
-  .omni-url {
+  .omni-input {
     flex: 1;
     min-width: 0;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-    font-size: 13px;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
     color: var(--text-soft);
+    font: inherit;
+    font-size: 13px;
     letter-spacing: 0.005em;
+    user-select: text;
+    -webkit-user-select: text;
+    cursor: text;
+  }
+
+  .omni-input::placeholder {
+    color: rgba(124, 131, 153, 0.8);
+  }
+
+  .omni-input:focus {
+    color: var(--text);
   }
 
   .omni-key {

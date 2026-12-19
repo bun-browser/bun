@@ -1,49 +1,80 @@
 # Kaze
 
-Минималистичный браузер на CEF (Chromium 158) с оболочкой на Rust и UI на Svelte.
+Минималистичный браузер на CEF (Chromium) с оболочкой на Rust и UI на Svelte.
 Цели v1: вкладки, адблок, приватность. Платформа v1: Windows x64.
 
 ## Статус
 
-- **M0 — готово (Windows):** окно Win32 + CEF 158 в sandbox-режиме (bootstrap →
-  `kaze.dll`), загрузка Svelte-UI, рабочие sandbox-процессы (renderer, GPU,
-  storage), чистое закрытие окна, профиль в `%LOCALAPPDATA%\Kaze\profiles\default`,
-  лог хоста `logs/host.log`. 13 юнит-тестов (core/ipc/shell).
-- **M1 — следующий шаг:** frameless-окно, второй CEF-браузер под контент в
-  `Layout::content`, `CefMessageRouter` (UI ↔ shell), модель табов, навигация,
-  схема `kaze://` для UI вместо `file://` (убрать флаг
-  `--allow-file-access-from-files`), session restore.
+- **M0 — готово:** Win32-окно + CEF в sandbox-режиме (bootstrap → `kaze.dll`),
+  Svelte-UI, sandbox-процессы (renderer/GPU/storage), чистое закрытие, профиль в
+  `%LOCALAPPDATA%\Kaze\profiles\default`, лог хоста `logs/host.log`.
+- **M1 — готово (базовый браузер):**
+  - frameless-окно (перетаскивание за UI, изменение размера, maximize/restore по
+    рабочей области монитора, DPI awareness Per-Monitor-V2, центрирование);
+  - два CEF-браузера в одном окне: UI-браузер на весь клиент + контент-браузер
+    активного таба поверх него в `Layout::content` (sidebar 256 / toolbar 44);
+  - вкладки: создать / переключить / закрыть (последняя закрытая заменяется
+    новой new-tab страницей), ленивое создание контент-браузера, скрытие
+    неактивных (`was_hidden`), popup-окна (`target=_blank`) открываются в новой
+    вкладке;
+  - омнибокс: нормализация ввода (URL / localhost / IPv4 / поиск DuckDuckGo,
+    `javascript:`/`data:` не проходят как URL);
+  - IPC UI ↔ shell через `CefMessageRouter` (`cefQuery` + JSON-протокол
+    `kaze-ipc`, push событий через `__kazeEmit`);
+  - горячие клавиши (глобально, через `CefKeyboardHandler`): Ctrl+T, Ctrl+W,
+    Ctrl+L, Ctrl+R/F5, Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+1…9, Alt+←/→;
+  - закрытие приложения по ✕ из UI / Alt+F4 с чистым shutdown.
+- **Следующее:** session restore (вкладки/окно между запусками), адблок (M2),
+  приватность (M3), упаковка (M4).
 
 ## Структура
 
 ```
 kaze/
 ├─ crates/
-│  ├─ app/      бинарь kaze: CEF-хост, окно Win32, реестр браузеров, entry points
-│  ├─ core/     профили и пути (%LOCALAPPDATA%\Kaze\profiles\default), настройки
-│  ├─ shell/    геометрия раскладки (sidebar + toolbar + content), UI-модель
-│  └─ ipc/      типизированный протокол UI <-> shell (serde)
-├─ ui/          Svelte + Vite + TypeScript (собирается в ui/dist)
-├─ Cargo.toml   workspace
-└─ rust-toolchain.toml
+│  ├─ app/      бинарь kaze: CEF-хост, окно Win32, вкладки, IPC-мост, UI-сервер
+│  ├─ core/     профили, нормализация URL, маппинг путей UI-бандла
+│  ├─ shell/    геометрия раскладки (sidebar + toolbar + content)
+│  ├─ ipc/      типизированный протокол UI <-> shell (serde, camelCase)
+│  └─ xtask/    сборка бандла `cargo run -p kaze-xtask -- bundle [--release]`
+├─ ui/          Svelte 5 + Vite 8 + TypeScript
+└─ Cargo.toml
 ```
 
-## Как устроено окно (M0)
+## Как устроено
 
 ```
-┌─ главное окно Win32 ────────────────────────────────┐
-│ ┌─ CEF-браузер UI (весь клиент) ───────────────────┐ │
-│ │  Svelte: sidebar, toolbar, фон, new-tab          │ │
-│ │  ┌─ CEF-браузер контента (rect) ── (M1) ──────┐  │ │
-│ │  │  страница активной вкладки                 │  │ │
-│ │  └────────────────────────────────────────────┘  │ │
-│ └──────────────────────────────────────────────────┘ │
-└──────────────────────────────────────────────────────┘
+┌─ главное окно Win32 (frameless, WM_NCCALCSIZE→0, resize в WM_NCHITTEST) ─┐
+│ ┌─ CEF-браузер UI (весь клиент, z-низ) ─────────────────────────────────┐ │
+│ │  Svelte: sidebar (табы), toolbar (омнибокс), new-tab фон             │ │
+│ │  ┌─ CEF-браузер контента активного таба (z-верх) ──────────────────┐  │ │
+│ │  │  страница (Layout::content: x=256, y=44, остальное)            │  │ │
+│ │  └────────────────────────────────────────────────────────────────┘  │ │
+│ └───────────────────────────────────────────────────────────────────────┘ │
+└────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Оба браузера — дочерние окна главного окна (CEF Alloy runtime style, без
-хромовой рамки). UI-браузер лежит ниже, контент-браузер — поверх него в
-прямоугольнике `Layout::content`; со временем туда переедет страница.
+- **UI-бандл** (`ui/dist`) отдаётся крошечным loopback-HTTP-сервером внутри
+  браузерного процесса: `http://127.0.0.1:<эпhemeral-port>/s/<random-token>/`.
+  Так UI получает нормальный origin (ES-модули работают без флагов), а сервер
+  недоступен извне и не угадывается другими локальными процессами.
+- **Почему не `kaze://`:** в CEF 156 и 158 (проверено, sandbox и non-sandbox)
+  регистрация *любой* кастомной схемы ломает network service
+  (`NetworkContext` → `VALIDATION_ERROR_DESERIALIZATION_FAILED`), и страницы
+  перестают грузиться. Вернёмся к схеме, когда баг уйдёт в CEF.
+- **Почему CEF 156.7.0, а не 158.1.1:** та же история с кастомными схемами
+  воспроизводится и на 158; 156 — последний стабильный релиз с рабочим
+  поведением. Версия крейта закреплена в `Cargo.toml`; каждый бамп — это
+  обновление безопасности Chromium, после бампа прогонять сценарии из
+  «Проверки».
+- **IPC:** UI → shell — `window.cefQuery({request: JSON(UiCommand), onSuccess,
+  onFailure})`; shell → UI — `Frame::ExecuteJavaScript("window.__kazeEmit(...)")`.
+  Команды выполняются отложенной задачей на UI-потоке: `cef-rs`-роутер держит
+  свои мьютексы во время `on_query_str`, и синхронные вызовы CEF изнутри
+  (например `LoadURL` → `OnBeforeBrowse`) приводили бы к самодедлоку.
+- **Закрытие вкладки:** уничтожается HWND контент-браузера (`DestroyWindow`),
+  CEF шлёт `on_before_close` только ему. `CefBrowserHost::CloseBrowser` для
+  Alloy child-браузеров закрывает всё окно-владелец, поэтому не используется.
 
 ## Сборка (Windows)
 
@@ -51,32 +82,27 @@ kaze/
 CMake, Ninja, Node.js LTS.
 
 ```powershell
-# 1. UI (один раз и после изменений в ui/)
+# 1. UI (после изменений в ui/)
 cd ui
-npm install
-npm run build          # -> ui/dist/index.html
+npm.cmd install
+npm.cmd run build          # -> ui/dist/index.html
 
-# 2. Сборка бандла: kaze.exe (bootstrap), kaze.dll (хост), CEF, manifest
+# 2. Бандл: target/bundle/{kaze.exe (bootstrap), kaze.dll, CEF 156, kaze.exe.manifest, ui/}
 cd ..
 cargo run -p kaze-xtask -- bundle          # debug; добавь --release для релиза
 
-# 3. Запуск: UI берётся из ui/dist, если не передан --ui / KAZE_UI_DIR
-target\bundle\kaze.exe
-# или конкретная страница:
-target\bundle\kaze.exe --url=https://example.com/
-# или конкретный каталог с UI:
-target\bundle\kaze.exe --ui=C:\path\to\ui\dist
+# 3. Запуск
+.\target\bundle\kaze.exe
+.\target\bundle\kaze.exe --url=https://example.com/   # открыть URL при старте
 ```
 
-`xtask bundle` использует `cef::build_util::win::build_bundle`: собирает
-cdylib-цель `kaze.dll`, кладёт в `target/bundle` CEF DLL/ресурсы, `kaze.dll`,
-`bootstrap.exe` под именем `kaze.exe` и манифест `kaze.exe.manifest`.
+Полезные ключи: `--ui=<dir>` / `KAZE_UI_DIR` — свой каталог UI;
+`--remote-debugging-port=9333` — CDP для отладки обеих страниц
+(`http://127.0.0.1:9333/json/list`).
 
-Лог хоста (создание/закрытие браузеров, старт и выход): `%LOCALAPPDATA%\Kaze\profiles\default\logs\host.log`.
-
-Примечание M0: UI грузится из `ui/dist` по `file://`, поэтому хост временно
-добавляет Chromium-флаг `--allow-file-access-from-files` (иначе ES-модули
-блокируются CORS). В M1 UI будет отдаваться через схему `kaze://`, флаг уйдёт.
+Лог хоста: `%LOCALAPPDATA%\Kaze\profiles\default\logs\host.log`
+(создание/закрытие браузеров, команды, старт/выход). CEF-лог (WARNING+):
+`logs\cef.log`.
 
 ## Тесты
 
@@ -84,8 +110,16 @@ cdylib-цель `kaze.dll`, кладёт в `target/bundle` CEF DLL/ресурс
 cargo test -p kaze-core -p kaze-ipc -p kaze-shell
 ```
 
-## Обновление CEF
+`kaze-core`: профили, нормализация URL (поиск/URL/localhost/IP, опасные схемы),
+разбор путей UI; `kaze-ipc`: round-trip и точный JSON-формат команд (camelCase,
+`tabId`); `kaze-shell`: геометрия раскладки и DPI.
 
-Версия `cef` закреплена в `Cargo.toml` (`=158.1.1`). Каждый бамп — это
-обновление безопасности Chromium: поднимаем версию, пересобираем бандл,
-прогоняем ручной чек-лист (открытие страниц, вкладки, адблок, приватность).
+## Известные ограничения M1
+
+- Session restore ещё не сделан: после перезапуска открывается пустая вкладка.
+- Нет поиска по странице, зума, контекстного меню (стандартное Chromium-меню
+  CEF ещё не отключено), скачивания идут дефолтной логикой CEF.
+- Drag-регион: перетаскивание начинается с движения мыши по brand-row /
+  toolbar / пустому месту сайдбара; на элементах управления — обычные клики.
+- UI-сервер слушает loopback с токеном в пути; это не криптографическая защита,
+  а защита от случайного доступа соседних процессов.

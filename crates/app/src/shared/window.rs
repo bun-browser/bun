@@ -1,8 +1,16 @@
-//! Win32 main-window backend (M0: standard frame, single client area).
+//! Win32 main-window backend: frameless, resizable, DPI aware.
 //!
 //! Handles are passed around as `isize` (`HWND as isize`) so the rest of the
 //! host code does not need to depend on `windows-sys` types. A GTK backend for
 //! Linux will implement the same function set behind `#[cfg]`.
+//!
+//! Frameless design (M1):
+//! * window style is `WS_POPUP | WS_THICKFRAME | ...` with no caption;
+//! * `WM_NCCALCSIZE` returns 0 so the client area covers the whole window
+//!   (shrunk by the frame padding while maximised so nothing is cut off);
+//! * `WM_NCHITTEST` reports resize borders manually along the window edges;
+//! * dragging is initiated from the UI (`WindowControl::DragStart`), which
+//!   enters the native move loop via `WM_NCLBUTTONDOWN` + `HTCAPTION`.
 
 #[cfg(target_os = "windows")]
 mod imp {
@@ -11,13 +19,22 @@ mod imp {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, LoadCursorW,
-        PostQuitMessage, RegisterClassExW, SetWindowPos, SetWindowTextW, ShowWindow, CS_HREDRAW,
-        CS_VREDRAW, CW_USEDEFAULT, IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, WNDCLASSEXW,
-        WM_CLOSE, WM_DESTROY, WM_SIZE, WS_OVERLAPPEDWINDOW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowRect, IsZoomed,
+        LoadCursorW, PostQuitMessage, RegisterClassExW, SendMessageW, SetWindowPos, SetWindowTextW,
+        ShowWindow, SystemParametersInfoW, CS_HREDRAW, CS_VREDRAW, HTCAPTION, HTBOTTOM,
+        HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+        IDC_ARROW, NCCALCSIZE_PARAMS, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNA,
+        WNDCLASSEXW, WM_CLOSE, WM_DESTROY, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SIZE,
+        WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+        WS_THICKFRAME,
     };
 
     use kaze_shell::Rect;
@@ -26,10 +43,59 @@ mod imp {
 
     const CLASS_NAME: &str = "KazeMainWindow";
 
+    /// Resize grip in logical pixels (scaled by the window DPI).
+    const RESIZE_GRIP: i32 = 6;
+
     static REGISTERED: AtomicBool = AtomicBool::new(false);
 
     fn wide(s: &str) -> Vec<u16> {
         OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    fn grip_for_dpi(dpi: u32) -> i32 {
+        if dpi == 0 {
+            return RESIZE_GRIP;
+        }
+        ((RESIZE_GRIP * dpi as i32 + 48) / 96).max(4)
+    }
+
+    /// `WM_NCHITTEST` for the frameless window: the client area covers the
+    /// whole window, so resize borders are detected here by cursor position.
+    unsafe fn hit_test(hwnd: HWND, lparam: LPARAM) -> LRESULT {
+        let default = DefWindowProcW(hwnd, WM_NCHITTEST, 0, lparam);
+        if default != HTCLIENT as LRESULT || IsZoomed(hwnd) != 0 {
+            return default;
+        }
+
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        GetWindowRect(hwnd, &mut rect);
+
+        let x = (lparam & 0xFFFF) as u16 as i16 as i32;
+        let y = ((lparam >> 16) & 0xFFFF) as u16 as i16 as i32;
+        let grip = grip_for_dpi(GetDpiForWindow(hwnd));
+
+        let left = x < rect.left + grip;
+        let right = x >= rect.right - grip;
+        let top = y < rect.top + grip;
+        let bottom = y >= rect.bottom - grip;
+
+        let hit = match (left, right, top, bottom) {
+            (true, _, true, _) => HTTOPLEFT,
+            (_, true, true, _) => HTTOPRIGHT,
+            (true, _, _, true) => HTBOTTOMLEFT,
+            (_, true, _, true) => HTBOTTOMRIGHT,
+            (true, _, _, _) => HTLEFT,
+            (_, true, _, _) => HTRIGHT,
+            (_, _, true, _) => HTTOP,
+            (_, _, _, true) => HTBOTTOM,
+            _ => return default,
+        };
+        hit as LRESULT
     }
 
     unsafe extern "system" fn wnd_proc(
@@ -39,6 +105,28 @@ mod imp {
         lparam: LPARAM,
     ) -> LRESULT {
         match msg {
+            WM_NCCALCSIZE => {
+                // Client area == whole window, for both wParam variants: with
+                // TRUE (resize) the proposed rect is already the window rect;
+                // with FALSE (initial creation) leaving the RECT untouched
+                // means "no non-client area". Letting DefWindowProc handle
+                // wParam == FALSE would subtract the WS_THICKFRAME border.
+                //
+                // While maximised the window is inflated beyond its monitor by
+                // the (invisible) resize frame; make the client area exactly
+                // the monitor's work area so nothing is cut off or covered.
+                if wparam != 0 && IsZoomed(hwnd) != 0 {
+                    let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    let mut info: MONITORINFO = std::mem::zeroed();
+                    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                    if GetMonitorInfoW(monitor, &mut info) != 0 {
+                        let params = &mut *(lparam as *mut NCCALCSIZE_PARAMS);
+                        params.rgrc[0] = info.rcWork;
+                    }
+                }
+                0
+            }
+            WM_NCHITTEST => hit_test(hwnd, lparam),
             WM_SIZE => {
                 let width = (lparam & 0xFFFF) as u16 as i32;
                 let height = ((lparam >> 16) & 0xFFFF) as u16 as i32;
@@ -83,6 +171,15 @@ mod imp {
         Ok(())
     }
 
+    /// Opts the process into Per-Monitor-V2 DPI awareness so the UI and CEF
+    /// render crisply on scaled displays and coordinates are physical pixels.
+    /// Must run before any window is created.
+    pub fn enable_dpi_awareness() {
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+    }
+
     pub fn create_main_window(title: &str, width: i32, height: i32) -> Result<isize, String> {
         unsafe {
             let instance = GetModuleHandleW(std::ptr::null());
@@ -96,15 +193,44 @@ mod imp {
 
             let class_name = wide(CLASS_NAME);
             let window_title = wide(title);
+            let style = WS_POPUP
+                | WS_THICKFRAME
+                | WS_MINIMIZEBOX
+                | WS_MAXIMIZEBOX
+                | WS_SYSMENU
+                | WS_CLIPCHILDREN
+                | WS_CLIPSIBLINGS;
+
+            // Centre inside the work area (which excludes taskbars, wherever
+            // the user keeps them) and never exceed it.
+            let mut work = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                &mut work as *mut RECT as *mut core::ffi::c_void,
+                0,
+            );
+            let work_w = (work.right - work.left).max(1);
+            let work_h = (work.bottom - work.top).max(1);
+            let w = width.min(work_w);
+            let h = height.min(work_h);
+            let x = work.left + (work_w - w) / 2;
+            let y = work.top + (work_h - h) / 2;
+
             let hwnd = CreateWindowExW(
                 0,
                 class_name.as_ptr(),
                 window_title.as_ptr(),
-                WS_OVERLAPPEDWINDOW,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                width,
-                height,
+                style,
+                x,
+                y,
+                w,
+                h,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 instance,
@@ -129,6 +255,14 @@ mod imp {
     pub fn destroy_main_window(hwnd: isize) {
         unsafe {
             DestroyWindow(hwnd as HWND);
+        }
+    }
+
+    /// Destroys a single child window (used to close one tab's content
+    /// browser without touching the rest of the window).
+    pub fn destroy_child(child: isize) {
+        unsafe {
+            DestroyWindow(child as HWND);
         }
     }
 
@@ -163,6 +297,53 @@ mod imp {
                 rect.h,
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
+        }
+    }
+
+    pub fn set_child_visible(child: isize, visible: bool) {
+        unsafe {
+            ShowWindow(child as HWND, if visible { SW_SHOWNA } else { SW_HIDE });
+        }
+    }
+
+    /// Moves a child window to the top of the sibling z-order (above the UI
+    /// browser) without activating it.
+    pub fn raise_child(child: isize) {
+        unsafe {
+            SetWindowPos(
+                child as HWND,
+                std::ptr::null_mut(), // HWND_TOP
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    /// Hands the current mouse drag over to the native window-move loop.
+    /// Blocks until the user releases the mouse button; call on the UI thread.
+    pub fn drag_window(hwnd: isize) {
+        unsafe {
+            ReleaseCapture();
+            SendMessageW(hwnd as HWND, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
+        }
+    }
+
+    pub fn minimize(hwnd: isize) {
+        unsafe {
+            ShowWindow(hwnd as HWND, SW_MINIMIZE);
+        }
+    }
+
+    pub fn toggle_maximize(hwnd: isize) {
+        unsafe {
+            if IsZoomed(hwnd as HWND) != 0 {
+                ShowWindow(hwnd as HWND, SW_RESTORE);
+            } else {
+                ShowWindow(hwnd as HWND, SW_MAXIMIZE);
+            }
         }
     }
 

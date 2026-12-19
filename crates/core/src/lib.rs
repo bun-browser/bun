@@ -6,6 +6,9 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod assets;
+pub mod url;
+
 /// Human-readable application name (window titles, profile directory).
 pub const APP_NAME: &str = "Kaze";
 

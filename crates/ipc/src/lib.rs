@@ -1,12 +1,12 @@
 //! Typed messages exchanged between the Svelte UI (running in the UI browser)
 //! and the Rust shell.
 //!
-//! Both directions are JSON over `CefMessageRouter`:
-//! * UI -> shell: [`UiCommand`], serialised with a `"type"` tag in camelCase.
-//! * shell -> UI: [`ShellEvent`], serialised the same way.
+//! * UI -> shell: [`UiCommand`], sent as JSON over `window.cefQuery`.
+//! * shell -> UI: [`ShellEvent`], pushed with `window.__kazeEmit(event)` via
+//!   `Frame::execute_java_script`.
 //!
-//! Keeping the protocol in its own crate lets the UI contract be tested and
-//! documented without pulling in CEF.
+//! Both are serialised with a `"type"` tag in camelCase, so the TypeScript
+//! types in `ui/src/lib/bridge.ts` mirror these enums one-to-one.
 
 use serde::{Deserialize, Serialize};
 
@@ -17,20 +17,33 @@ pub type TabId = u32;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum UiCommand {
+    /// Ask the shell to push a fresh tab snapshot (sent once by the UI after
+    /// it has loaded).
+    Sync,
     /// Load a URL (or search query) in the active tab.
     Navigate { url: String },
-    /// Open a new tab, optionally with a URL.
+    /// Open a new tab, optionally navigating it to a URL.
     NewTab { url: Option<String> },
     /// Close a tab.
-    CloseTab { tab_id: TabId },
+    ///
+    /// Note: `rename_all` on the enum renames variant names only, not fields,
+    /// hence the explicit camelCase field renames (the TS bridge sends
+    /// `tabId`).
+    CloseTab {
+        #[serde(rename = "tabId")]
+        tab_id: TabId,
+    },
     /// Make a tab active.
-    ActivateTab { tab_id: TabId },
+    ActivateTab {
+        #[serde(rename = "tabId")]
+        tab_id: TabId,
+    },
     /// History navigation for the active tab.
     Back,
     Forward,
     Reload,
     Stop,
-    /// Title-bar drag / window buttons for the frameless window.
+    /// Frameless-window controls.
     WindowControl { action: WindowAction },
 }
 
@@ -41,23 +54,17 @@ pub enum WindowAction {
     Minimize,
     MaximizeToggle,
     Close,
+    /// The user started dragging a drag-region; the shell enters the native
+    /// window-move loop.
+    DragStart,
 }
 
 /// Events pushed by the shell to keep the UI in sync.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ShellEvent {
-    /// Full tab list snapshot after any structural change.
+    /// Full tab list snapshot after any change (tabs, titles, URLs, loading).
     TabsChanged { tabs: Vec<TabInfo>, active: Option<TabId> },
-    /// Navigation state of the active tab changed.
-    ActiveTabChanged {
-        tab_id: TabId,
-        url: String,
-        title: String,
-        can_go_back: bool,
-        can_go_forward: bool,
-        loading: bool,
-    },
 }
 
 /// UI-facing description of a single tab.
@@ -84,8 +91,33 @@ mod tests {
     }
 
     #[test]
+    fn tab_commands_use_camel_case_fields() {
+        assert_eq!(
+            serde_json::to_string(&UiCommand::ActivateTab { tab_id: 3 }).unwrap(),
+            r#"{"type":"activateTab","tabId":3}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&UiCommand::CloseTab { tab_id: 4 }).unwrap(),
+            r#"{"type":"closeTab","tabId":4}"#
+        );
+        let parsed: UiCommand =
+            serde_json::from_str(r#"{"type":"activateTab","tabId":9}"#).unwrap();
+        assert_eq!(parsed, UiCommand::ActivateTab { tab_id: 9 });
+    }
+
+    #[test]
+    fn window_actions_are_camel_case() {
+        let json = serde_json::to_string(&UiCommand::WindowControl {
+            action: WindowAction::MaximizeToggle,
+        })
+        .unwrap();
+        assert_eq!(json, r#"{"type":"windowControl","action":"maximizeToggle"}"#);
+    }
+
+    #[test]
     fn commands_round_trip() {
         let samples = [
+            UiCommand::Sync,
             UiCommand::NewTab {
                 url: Some("https://example.com".into()),
             },
@@ -97,7 +129,13 @@ mod tests {
             UiCommand::Reload,
             UiCommand::Stop,
             UiCommand::WindowControl {
-                action: WindowAction::MaximizeToggle,
+                action: WindowAction::DragStart,
+            },
+            UiCommand::WindowControl {
+                action: WindowAction::Minimize,
+            },
+            UiCommand::WindowControl {
+                action: WindowAction::Close,
             },
         ];
         for cmd in samples {
@@ -119,7 +157,14 @@ mod tests {
             active: Some(1),
         };
         let json = serde_json::to_string(&ev).unwrap();
+        assert!(json.starts_with(r#"{"type":"tabsChanged","#), "{json}");
         let back: ShellEvent = serde_json::from_str(&json).unwrap();
         assert_eq!(ev, back);
+    }
+
+    #[test]
+    fn unknown_commands_are_rejected() {
+        assert!(serde_json::from_str::<UiCommand>(r#"{"type":"rm -rf"}"#).is_err());
+        assert!(serde_json::from_str::<UiCommand>("not json").is_err());
     }
 }
