@@ -163,6 +163,8 @@ pub enum UiCommand {
         open_tabs: bool,
         #[serde(rename = "replaceTabs")]
         replace_tabs: bool,
+        #[serde(rename = "applyBookmarks", default)]
+        apply_bookmarks: bool,
     },
     /// Forget the previewed key / snapshot.
     CancelTransfer,
@@ -509,9 +511,24 @@ mod tests {
                 apply_settings: true,
                 open_tabs: false,
                 replace_tabs: true,
+                apply_bookmarks: false,
             })
             .unwrap(),
-            r#"{"type":"applyKey","applySettings":true,"openTabs":false,"replaceTabs":true}"#
+            r#"{"type":"applyKey","applySettings":true,"openTabs":false,"replaceTabs":true,"applyBookmarks":false}"#
+        );
+        // Older senders without `applyBookmarks` still deserialize.
+        let legacy: UiCommand = serde_json::from_str(
+            r#"{"type":"applyKey","applySettings":true,"openTabs":true,"replaceTabs":false}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            legacy,
+            UiCommand::ApplyKey {
+                apply_settings: true,
+                open_tabs: true,
+                replace_tabs: false,
+                apply_bookmarks: false,
+            }
         );
         assert_eq!(
             serde_json::to_string(&UiCommand::PickExportSnapshot {
@@ -614,6 +631,7 @@ mod tests {
                     accent_color: "#ff8800".into(),
                     surface_style: bam_core::settings::SurfaceStyle::Glass,
                     pastel_mode: bam_core::settings::PastelMode::Dark,
+                    show_bookmarks_bar: true,
                 },
             },
             UiCommand::WindowControl {
@@ -668,6 +686,13 @@ mod tests {
                 apply_settings: true,
                 open_tabs: true,
                 replace_tabs: false,
+                apply_bookmarks: true,
+            },
+            UiCommand::ApplyKey {
+                apply_settings: true,
+                open_tabs: true,
+                replace_tabs: false,
+                apply_bookmarks: false,
             },
             UiCommand::CancelTransfer,
             UiCommand::PickExportSnapshot {

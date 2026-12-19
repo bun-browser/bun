@@ -63,6 +63,13 @@ pub const CONTENTS_KEY: &[&str] = &["settings", "session"];
 pub const SNAPSHOT_DIRS: &[&str] = &["Local Storage", "IndexedDB", "Session Storage", "WebStorage"];
 /// SQLite history database (copied as a single file after a clean shutdown).
 pub const HISTORY_FILE: &str = "History";
+/// Reserved snapshot storage folder for Bam's own root-level library files
+/// (bookmarks, history log, downloads list).
+pub const LIBRARY_DIR: &str = "Bam Library";
+/// Root-level profile files included in a full snapshot.
+pub const LIBRARY_FILES: &[&str] = &["bookmarks.json", "history.jsonl", "downloads.json"];
+/// File name of the bundled bookmarks list inside a settings key.
+pub const KEY_BOOKMARKS_FILE: &str = "bookmarks.json";
 
 type Res<T> = Result<T, String>;
 
@@ -252,6 +259,8 @@ pub struct KeyBundle {
     pub manifest: Manifest,
     pub settings: Settings,
     pub session: Session,
+    /// Raw `bookmarks.json` bundled in the key, if any (validated JSON).
+    pub bookmarks: Option<Vec<u8>>,
 }
 
 // ── Zip helpers ─────────────────────────────────────────────────────────
@@ -419,6 +428,26 @@ pub fn export_key(
     app_version: &str,
     now: i64,
 ) -> Res<Vec<u8>> {
+    export_key_with_bookmarks(settings, session, None, app_version, now)
+}
+
+/// Builds a light settings-key archive that additionally carries the user's
+/// bookmarks (`bookmarks.json` bytes) when provided.
+pub fn export_key_with_bookmarks(
+    settings: &Settings,
+    session: &Session,
+    bookmarks_json: Option<&[u8]>,
+    app_version: &str,
+    now: i64,
+) -> Res<Vec<u8>> {
+    if let Some(bytes) = bookmarks_json {
+        serde_json::from_slice::<bam_core::library::Bookmarks>(bytes)
+            .map_err(|e| format!("bookmarks: {e}"))?;
+    }
+    let mut contents: Vec<String> = CONTENTS_KEY.iter().map(|c| c.to_string()).collect();
+    if bookmarks_json.is_some() {
+        contents.push("bookmarks".to_string());
+    }
     let manifest = Manifest {
         format: FORMAT.to_string(),
         format_version: FORMAT_VERSION,
@@ -426,7 +455,7 @@ pub fn export_key(
         created_at: now,
         app_version: app_version.to_string(),
         encrypted: false,
-        contents: CONTENTS_KEY.iter().map(|c| c.to_string()).collect(),
+        contents,
         counts: Counts {
             tabs: session.tabs_len(),
             paused_sites: settings.disabled_sites.len(),
@@ -434,7 +463,7 @@ pub fn export_key(
         },
         cipher: None,
     };
-    let entries = vec![
+    let mut entries = vec![
         ("manifest.json".to_string(), manifest_bytes(&manifest)?),
         (
             "settings.json".to_string(),
@@ -445,6 +474,9 @@ pub fn export_key(
             serde_json::to_vec_pretty(session).map_err(|e| format!("session: {e}"))?,
         ),
     ];
+    if let Some(bytes) = bookmarks_json {
+        entries.push((KEY_BOOKMARKS_FILE.to_string(), bytes.to_vec()));
+    }
     build_zip(&entries, true)
 }
 
@@ -463,10 +495,19 @@ pub fn read_key(archive_bytes: &[u8]) -> Res<KeyBundle> {
     let settings: Settings = parse_json(settings_bytes, "settings")?;
     let session: Session = parse_json(session_bytes, "session")?;
     validate_session(&session)?;
+    let bookmarks = match entry(&entries, KEY_BOOKMARKS_FILE) {
+        Some(bytes) => {
+            serde_json::from_slice::<bam_core::library::Bookmarks>(bytes)
+                .map_err(|e| format!("bookmarks: {e}"))?;
+            Some(bytes.to_vec())
+        }
+        None => None,
+    };
     Ok(KeyBundle {
         manifest,
         settings,
         session,
+        bookmarks,
     })
 }
 
@@ -498,6 +539,12 @@ pub fn export_snapshot(
         .collect();
     if history {
         contents.push("history".to_string());
+    }
+    let library = storage
+        .iter()
+        .any(|file| file.path.starts_with(&format!("{LIBRARY_DIR}/")));
+    if library {
+        contents.push("library".to_string());
     }
     let mut manifest = Manifest {
         format: FORMAT.to_string(),
@@ -650,7 +697,17 @@ pub fn read_snapshot(archive_bytes: &[u8], password: Option<&str>) -> Res<Snapsh
 /// entry that belongs to the whitelisted snapshot data.
 pub fn validate_storage_path(rel: &str) -> Res<String> {
     let safe = normalize_entry(rel)?;
-    let top = safe.split('/').next().unwrap_or("");
+    let mut parts = safe.split('/');
+    let top = parts.next().unwrap_or("");
+    if top == LIBRARY_DIR {
+        // Only the whitelisted root-level library files are allowed, directly
+        // inside the reserved folder.
+        let name = parts.next().unwrap_or("");
+        if !LIBRARY_FILES.contains(&name) || parts.next().is_some() {
+            return Err(format!("unexpected library entry: {safe}"));
+        }
+        return Ok(safe);
+    }
     let allowed = SNAPSHOT_DIRS.contains(&top) || top == HISTORY_FILE || top == "History-journal";
     if !allowed {
         return Err(format!("unexpected storage entry: {top}"));
@@ -715,7 +772,13 @@ fn collect_dir(dir: &Path, rel_prefix: &str, out: &mut Vec<StorageFile>) -> Res<
 pub fn apply_profile_data(default_dir: &Path, files: &[StorageFile]) -> Res<()> {
     let mut checked = Vec::with_capacity(files.len());
     for file in files {
-        checked.push((validate_storage_path(&file.path)?, file.bytes.as_slice()));
+        let rel = validate_storage_path(&file.path)?;
+        // Library files live in the profile root and are applied separately
+        // by `apply_library_files`.
+        if rel.starts_with(&format!("{LIBRARY_DIR}/")) {
+            continue;
+        }
+        checked.push((rel, file.bytes.as_slice()));
     }
     fs::create_dir_all(default_dir).map_err(|e| format!("create profile dir: {e}"))?;
     for dir in SNAPSHOT_DIRS {
@@ -736,6 +799,47 @@ pub fn apply_profile_data(default_dir: &Path, files: &[StorageFile]) -> Res<()> 
             fs::create_dir_all(parent).map_err(|e| format!("create storage dir: {e}"))?;
         }
         fs::write(&path, bytes).map_err(|e| format!("write storage file: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Collects Bam's own root-level library files (bookmarks, history log,
+/// downloads list) from the profile root for a full snapshot.
+pub fn collect_library_files(profile_root: &Path) -> Res<Vec<StorageFile>> {
+    let mut out = Vec::new();
+    for name in LIBRARY_FILES {
+        let path = profile_root.join(name);
+        if path.is_file() {
+            let bytes = fs::read(&path).map_err(|e| format!("read {name}: {e}"))?;
+            out.push(StorageFile {
+                path: format!("{LIBRARY_DIR}/{name}"),
+                bytes,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Writes the library files of a snapshot back into the profile root; library
+/// files absent from the snapshot are removed (the snapshot is authoritative).
+pub fn apply_library_files(profile_root: &Path, files: &[StorageFile]) -> Res<()> {
+    fs::create_dir_all(profile_root).map_err(|e| format!("create profile dir: {e}"))?;
+    let mut written: Vec<String> = Vec::new();
+    for file in files {
+        let rel = validate_storage_path(&file.path)?;
+        let Some(name) = rel.strip_prefix(&format!("{LIBRARY_DIR}/")) else {
+            continue;
+        };
+        write_file_atomic(&profile_root.join(name), &file.bytes)?;
+        written.push(name.to_string());
+    }
+    for name in LIBRARY_FILES {
+        if !written.iter().any(|w| w == name) {
+            let path = profile_root.join(name);
+            if path.is_file() {
+                let _ = fs::remove_file(&path);
+            }
+        }
     }
     Ok(())
 }
@@ -892,9 +996,54 @@ mod tests {
         assert_eq!(bundle.manifest.counts.paused_sites, 1);
         assert_eq!(bundle.settings, settings);
         assert_eq!(bundle.session, session);
+        assert!(bundle.bookmarks.is_none());
+        assert!(!bundle.manifest.contents.contains(&"bookmarks".to_string()));
         // The key is a zip with a readable manifest.
         let manifest = read_manifest(&bytes).unwrap();
         assert_eq!(manifest.kind, TransferKind::Key);
+    }
+
+    #[test]
+    fn key_with_bookmarks_round_trip() {
+        let settings = sample_settings();
+        let session = sample_session();
+        let bookmarks_json = br#"{"version":1,"items":[{"id":1,"title":"Example","url":"https://example.org/","createdAt":5}]}"#;
+        let bytes = export_key_with_bookmarks(
+            &settings,
+            &session,
+            Some(bookmarks_json),
+            "0.1.0",
+            42,
+        )
+        .unwrap();
+        let bundle = read_key(&bytes).unwrap();
+        assert!(bundle.manifest.contents.contains(&"bookmarks".to_string()));
+        assert_eq!(bundle.bookmarks.as_deref(), Some(&bookmarks_json[..]));
+        assert_eq!(bundle.settings, settings);
+        assert_eq!(bundle.session, session);
+
+        // Malformed bookmarks are rejected both on export and on read.
+        assert!(export_key_with_bookmarks(
+            &settings,
+            &session,
+            Some(b"{broken"),
+            "0.1.0",
+            42
+        )
+        .is_err());
+        let entries = read_entries(&bytes).unwrap();
+        let tampered: Vec<(String, Vec<u8>)> = entries
+            .iter()
+            .map(|(name, bytes)| {
+                if name == KEY_BOOKMARKS_FILE {
+                    (name.clone(), b"{oops".to_vec())
+                } else {
+                    (name.clone(), bytes.to_vec())
+                }
+            })
+            .collect();
+        let bad = build_zip(&tampered, true).unwrap();
+        assert!(read_key(&bad).is_err());
     }
 
     #[test]
@@ -1102,6 +1251,10 @@ mod tests {
         assert!(validate_storage_path("History").is_ok());
         assert!(validate_storage_path("Network/Cookies").is_err());
         assert!(validate_storage_path("../x").is_err());
+        assert!(validate_storage_path("Bam Library/bookmarks.json").is_ok());
+        assert!(validate_storage_path("Bam Library/history.jsonl").is_ok());
+        assert!(validate_storage_path("Bam Library/evil.exe").is_err());
+        assert!(validate_storage_path("Bam Library/sub/bookmarks.json").is_err());
     }
 
     #[test]
@@ -1152,6 +1305,66 @@ mod tests {
             bytes: vec![1],
         }];
         assert!(apply_profile_data(&target, &bad).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn library_files_collect_apply_and_snapshot() {
+        let root = temp_dir("library");
+        let profile = root.join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(profile.join("bookmarks.json"), b"{\"version\":1,\"items\":[]}").unwrap();
+        fs::write(profile.join("history.jsonl"), b"line1\n").unwrap();
+        fs::write(profile.join("downloads.json"), b"{\"version\":1,\"items\":[]}").unwrap();
+        let collected = collect_library_files(&profile).unwrap();
+        let names: Vec<&str> = collected.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(names.len(), 3);
+        assert!(names.contains(&"Bam Library/bookmarks.json"));
+        assert!(names.contains(&"Bam Library/history.jsonl"));
+        assert!(names.contains(&"Bam Library/downloads.json"));
+
+        // A snapshot carrying library files round-trips and marks "library".
+        let mut storage = sample_storage();
+        storage.extend(collected.clone());
+        let bytes = export_snapshot(
+            &serde_json::to_vec(&Settings::default()).unwrap(),
+            &serde_json::to_vec(&sample_session()).unwrap(),
+            &[],
+            &storage,
+            None,
+            "0.1.0",
+            42,
+        )
+        .unwrap();
+        let manifest = read_manifest(&bytes).unwrap();
+        assert!(manifest.contents.contains(&"library".to_string()));
+        let payload = read_snapshot(&bytes, None).unwrap();
+        let library: Vec<StorageFile> = payload
+            .storage
+            .iter()
+            .filter(|f| f.path.starts_with("Bam Library/"))
+            .cloned()
+            .collect();
+        assert_eq!(library.len(), 3);
+
+        // Applying replaces the root files and removes ones absent from the set.
+        let target = root.join("target");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("history.jsonl"), b"old").unwrap();
+        fs::write(target.join("downloads.json"), b"old-dl").unwrap();
+        let only_bookmarks = vec![StorageFile {
+            path: "Bam Library/bookmarks.json".into(),
+            bytes: b"new-bookmarks".to_vec(),
+        }];
+        apply_library_files(&target, &only_bookmarks).unwrap();
+        assert_eq!(fs::read(target.join("bookmarks.json")).unwrap(), b"new-bookmarks");
+        assert!(!target.join("history.jsonl").exists());
+        assert!(!target.join("downloads.json").exists());
+
+        // apply_profile_data never touches the library folder inside Default.
+        let default = root.join("Default");
+        apply_profile_data(&default, &storage).unwrap();
+        assert!(!default.join("Bam Library").exists());
         let _ = fs::remove_dir_all(&root);
     }
 

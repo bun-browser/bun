@@ -1646,7 +1646,7 @@ fn current_layout(window: WindowId, width: i32, height: i32) -> bam_shell::Layou
         SidebarSide::Left => bam_shell::SidebarPlacement::Left,
         SidebarSide::Right => bam_shell::SidebarPlacement::Right,
     };
-    bam_shell::Layout::for_window(
+    let mut layout = bam_shell::Layout::for_window(
         width,
         height,
         window::dpi_scale(hwnd),
@@ -1654,8 +1654,19 @@ fn current_layout(window: WindowId, width: i32, height: i32) -> bam_shell::Layou
         ui.toolbar_height as i32,
         ui.tab_height as i32,
         placement,
-    )
+    );
+    // Optional bookmarks bar: a slim strip under the toolbar drawn by the UI;
+    // the content browsers start below it.
+    if ui.show_bookmarks_bar {
+        let bar = ((BOOKMARKS_BAR_HEIGHT_CSS as f32) * window::dpi_scale(hwnd)).round() as i32;
+        layout.content.y += bar;
+        layout.content.h = (layout.content.h - bar).max(0);
+    }
+    layout
 }
+
+/// Height of the optional bookmarks bar in CSS pixels (must match `.bm-bar`).
+const BOOKMARKS_BAR_HEIGHT_CSS: i32 = 30;
 
 /// Re-applies the layout for the window's current client size.
 pub fn apply_current_layout(window: WindowId) {

@@ -147,6 +147,8 @@ pub struct UiState {
     pub surface_style: SurfaceStyle,
     /// Light/dark base when `surface_style` is `Pastel`.
     pub pastel_mode: PastelMode,
+    /// Show a slim bookmarks bar under the toolbar.
+    pub show_bookmarks_bar: bool,
 }
 
 impl Default for UiState {
@@ -162,6 +164,7 @@ impl Default for UiState {
             accent_color: DEFAULT_ACCENT_COLOR.to_string(),
             surface_style: SurfaceStyle::Matte,
             pastel_mode: PastelMode::Light,
+            show_bookmarks_bar: false,
         }
     }
 }
@@ -430,6 +433,7 @@ mod tests {
         assert!(json.contains("\"accentColor\":\"#9db8ff\""), "{json}");
         assert!(json.contains("\"surfaceStyle\":\"matte\""), "{json}");
         assert!(json.contains("\"pastelMode\":\"light\""), "{json}");
+        assert!(json.contains("\"showBookmarksBar\":false"), "{json}");
         assert_eq!(serde_json::to_string(&SurfaceStyle::Ribbed).unwrap(), "\"ribbed\"");
         assert_eq!(serde_json::to_string(&SurfaceStyle::Glass).unwrap(), "\"glass\"");
     }

@@ -955,8 +955,9 @@ pub fn handle_command(window: WindowId, cmd: UiCommand) -> Result<(), String> {
             apply_settings,
             open_tabs,
             replace_tabs,
+            apply_bookmarks,
         } => {
-            super::transfer::apply_key(apply_settings, open_tabs, replace_tabs);
+            super::transfer::apply_key(apply_settings, open_tabs, replace_tabs, apply_bookmarks);
             Ok(())
         }
         UiCommand::CancelTransfer => {
@@ -1176,8 +1177,9 @@ pub fn set_overlay(window: WindowId, visible: bool) -> Result<(), String> {
         state.overlay_visible = visible;
         state.visible_browsers()
     };
+    // `visible` is the overlay flag: an overlay hides the content browsers.
     for (tab_id, browser) in &browsers {
-        host::show_content_browser(window, *tab_id, browser, visible);
+        host::show_content_browser(window, *tab_id, browser, !visible);
     }
     if visible || browsers.is_empty() {
         host::focus_ui(window);

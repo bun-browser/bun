@@ -41,6 +41,7 @@ export type UiState = {
   accentColor: string
   surfaceStyle: SurfaceStyle
   pastelMode: PastelMode
+  showBookmarksBar: boolean
 }
 
 export const DEFAULT_UI: UiState = {
@@ -54,6 +55,7 @@ export const DEFAULT_UI: UiState = {
   accentColor: '#9db8ff',
   surfaceStyle: 'matte',
   pastelMode: 'light',
+  showBookmarksBar: false,
 }
 
 export const UI_LIMITS = {
@@ -170,7 +172,13 @@ export type UiCommand =
   | { type: 'resizeMenu'; height: number }
   | { type: 'pickExportKey' }
   | { type: 'pickImportKey' }
-  | { type: 'applyKey'; applySettings: boolean; openTabs: boolean; replaceTabs: boolean }
+  | {
+      type: 'applyKey'
+      applySettings: boolean
+      openTabs: boolean
+      replaceTabs: boolean
+      applyBookmarks: boolean
+    }
   | { type: 'cancelTransfer' }
   | { type: 'pickExportSnapshot'; password: string | null }
   | { type: 'pickImportSnapshot' }

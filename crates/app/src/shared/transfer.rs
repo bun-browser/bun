@@ -487,7 +487,23 @@ pub fn pick_export_key() {
     };
     let settings = tabs::settings_snapshot().unwrap_or_default();
     let session = tabs::session_snapshot().unwrap_or_else(empty_session);
-    let bytes = match bam_transfer::export_key(&settings, &session, APP_VERSION, bam_transfer::unix_now()) {
+    // The light key also carries the bookmarks list when there is one.
+    let bookmarks_path = bam_core::ProfilePaths::active().root.join("bookmarks.json");
+    let bookmarks_bytes = std::fs::read(&bookmarks_path)
+        .ok()
+        .filter(|bytes| !bytes.is_empty());
+    let bookmarks_count = bookmarks_bytes
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice::<bam_core::library::Bookmarks>(bytes).ok())
+        .map(|bookmarks| bookmarks.items.len())
+        .unwrap_or(0);
+    let bytes = match bam_transfer::export_key_with_bookmarks(
+        &settings,
+        &session,
+        bookmarks_bytes.as_deref(),
+        APP_VERSION,
+        bam_transfer::unix_now(),
+    ) {
         Ok(bytes) => bytes,
         Err(err) => {
             emit_status(false, &format!("Could not build the key: {err}"), None, false);
@@ -498,9 +514,10 @@ pub fn pick_export_key() {
         Ok(()) => emit_status(
             true,
             &format!(
-                "Settings key saved: {} tabs, {} paused sites",
+                "Settings key saved: {} tabs, {} paused sites, {} bookmarks",
                 session.tabs_len(),
-                settings.disabled_sites.len()
+                settings.disabled_sites.len(),
+                bookmarks_count
             ),
             Some(&path),
             true,
@@ -546,7 +563,12 @@ pub fn pick_import_key() {
     }
 }
 
-pub fn apply_key(apply_settings: bool, open_tabs: bool, replace_tabs: bool) {
+pub fn apply_key(
+    apply_settings: bool,
+    open_tabs: bool,
+    replace_tabs: bool,
+    apply_bookmarks: bool,
+) {
     let bundle = LAST_KEY.lock().ok().and_then(|mut guard| guard.take());
     let Some(bundle) = bundle else {
         emit_status(false, "No settings key is waiting to be applied", None, false);
@@ -559,6 +581,30 @@ pub fn apply_key(apply_settings: bool, open_tabs: bool, replace_tabs: bool) {
             return;
         }
         parts.push("settings applied".to_string());
+    }
+    if apply_bookmarks {
+        if let Some(bytes) = bundle.bookmarks.as_deref() {
+            let imported = (|| -> Result<usize, String> {
+                let bookmarks: bam_core::library::Bookmarks = serde_json::from_slice(bytes)
+                    .map_err(|e| format!("bookmarks: {e}"))?;
+                let path = bam_core::ProfilePaths::active().root.join("bookmarks.json");
+                bam_transfer::write_file_atomic(&path, bytes)?;
+                Ok(bookmarks.items.len())
+            })();
+            match imported {
+                Ok(count) => {
+                    super::library::emit_bookmarks();
+                    parts.push(format!(
+                        "{count} {} imported",
+                        if count == 1 { "bookmark" } else { "bookmarks" }
+                    ));
+                }
+                Err(err) => {
+                    emit_status(false, &err, None, false);
+                    return;
+                }
+            }
+        }
     }
     if open_tabs {
         match tabs::import_tabs(&bundle.session, replace_tabs) {
@@ -776,7 +822,8 @@ fn finish_export(job: PendingExport) {
             }
         };
         let default_dir = bam_transfer::cef_default_dir(&profile.data);
-        let storage = bam_transfer::collect_profile_data(&default_dir)?;
+        let mut storage = bam_transfer::collect_profile_data(&default_dir)?;
+        storage.extend(bam_transfer::collect_library_files(&profile.root)?);
         let bytes = bam_transfer::export_snapshot(
             &job.settings_json,
             &session_bytes,
@@ -822,6 +869,9 @@ fn write_backup_dir(
     for (name, source) in [
         ("settings.json", profile.settings_file()),
         ("session.json", profile.session_file()),
+        ("bookmarks.json", profile.root.join("bookmarks.json")),
+        ("history.jsonl", profile.root.join("history.jsonl")),
+        ("downloads.json", profile.root.join("downloads.json")),
     ] {
         if source.is_file() {
             std::fs::copy(&source, dir.join(name)).map_err(|e| format!("backup {name}: {e}"))?;
@@ -878,7 +928,16 @@ fn finish_import(job: PendingImport) {
             .map_err(|e| format!("session: {e}"))?;
         bam_transfer::write_file_atomic(&profile.session_file(), &session_json)?;
 
-        bam_transfer::apply_profile_data(&default_dir, &job.payload.storage)?;
+        let (library_files, data_files): (Vec<_>, Vec<_>) = job
+            .payload
+            .storage
+            .iter()
+            .cloned()
+            .partition(|file| file.path.starts_with(&format!("{}/", bam_transfer::LIBRARY_DIR)));
+        bam_transfer::apply_profile_data(&default_dir, &data_files)?;
+        if job.payload.manifest.contents.iter().any(|c| c == "library") {
+            bam_transfer::apply_library_files(&profile.root, &library_files)?;
+        }
         let cookies_json = serde_json::to_vec_pretty(&job.payload.cookies)
             .map_err(|e| format!("cookies: {e}"))?;
         bam_transfer::write_file_atomic(&pending_cookies_path(), &cookies_json)?;

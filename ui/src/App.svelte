@@ -80,6 +80,7 @@
     | 'adblockEnabled'
     | 'showNewTabButton'
     | 'alwaysShowTabClose'
+    | 'showBookmarksBar'
   type SettingItem = {
     cat: SettingsTab
     group: string
@@ -188,6 +189,15 @@
       label: 'Always show tab close buttons',
       hint: 'Otherwise they appear on hover and on the active tab',
       keywords: 'close x button hover tabs',
+    },
+    {
+      cat: 'appearance',
+      group: 'Bookmarks',
+      kind: 'toggle',
+      id: 'showBookmarksBar',
+      label: 'Show the bookmarks bar',
+      hint: 'A slim bar with your bookmarks under the toolbar (click a bookmark to open it)',
+      keywords: 'bookmarks bar favorites star',
     },
     {
       cat: 'widgets',
@@ -458,6 +468,7 @@
   let transferStatus = $state<TransferStatus | null>(null)
   let transferError = $state('')
   let keyApplySettings = $state(true)
+  let keyApplyBookmarks = $state(true)
   let keyOpenTabs = $state(true)
   let keyTabsMode = $state<'add' | 'replace'>('add')
   let snapshotProtect = $state(true)
@@ -757,7 +768,7 @@
   }
 
   function applyKey() {
-    if (!keyApplySettings && !keyOpenTabs) {
+    if (!keyApplySettings && !keyOpenTabs && !keyApplyBookmarks) {
       transferError = 'Select at least one option to apply.'
       return
     }
@@ -768,6 +779,7 @@
       applySettings: keyApplySettings,
       openTabs: keyOpenTabs,
       replaceTabs: keyOpenTabs && keyTabsMode === 'replace',
+      applyBookmarks: keyApplyBookmarks,
     })
   }
 
@@ -831,6 +843,7 @@
       transferConfirmImport = false
       if (event.preview.kind === 'key') {
         keyApplySettings = true
+        keyApplyBookmarks = true
         keyOpenTabs = true
         keyTabsMode = 'add'
       }
@@ -1143,6 +1156,7 @@
     if (id === 'sidebarShieldWidget') return ui.sidebarShieldWidget
     if (id === 'showNewTabButton') return ui.showNewTabButton
     if (id === 'alwaysShowTabClose') return ui.alwaysShowTabClose
+    if (id === 'showBookmarksBar') return ui.showBookmarksBar
     return false
   }
 
@@ -1151,6 +1165,7 @@
     else if (id === 'sidebarShieldWidget') updateUi({ sidebarShieldWidget: !ui.sidebarShieldWidget })
     else if (id === 'showNewTabButton') updateUi({ showNewTabButton: !ui.showNewTabButton })
     else if (id === 'alwaysShowTabClose') updateUi({ alwaysShowTabClose: !ui.alwaysShowTabClose })
+    else if (id === 'showBookmarksBar') updateUi({ showBookmarksBar: !ui.showBookmarksBar })
   }
 
   function closePanel() {
@@ -1512,6 +1527,26 @@
       </div>
     </header>
 
+    {#if ui.showBookmarksBar}
+      <div class="bm-bar" role="toolbar" aria-label="Bookmarks bar">
+        {#if bookmarks.length === 0}
+          <span class="bm-empty">Bookmarks you add with the star appear here</span>
+        {:else}
+          {#each [...bookmarks].sort((a, b) => b.createdAt - a.createdAt) as bookmark (bookmark.id)}
+            <button
+              type="button"
+              class="bm-item"
+              title={bookmark.url}
+              onclick={() => openUrl(bookmark.url)}
+            >
+              <span class="bm-dot" aria-hidden="true">{bookmark.title.trim().charAt(0).toUpperCase() || '★'}</span>
+              <span class="bm-label">{bookmark.title}</span>
+            </button>
+          {/each}
+        {/if}
+      </div>
+    {/if}
+
     <main class="viewport">
       {#if panel === 'settings'}
         <div class="settings-overlay" role="presentation" onpointerdown={onOverlayDown}>
@@ -1586,7 +1621,7 @@
                   <div class="set-card">
                     <div class="transfer-block">
                       <div class="set-row-text">
-                        <span class="set-row-label">Light key — settings, layout, paused sites and open tabs</span>
+                        <span class="set-row-label">Light key — settings, layout, paused sites, bookmarks and open tabs</span>
                         <span class="set-row-hint">A small .bam file without cookies or passwords. Applied immediately, no restart needed.</span>
                       </div>
                       <div class="widget-actions">
@@ -1604,6 +1639,9 @@
                           <span>{formatTransferDate(transferPreview.createdAt)}</span>
                           <span>{transferPreview.counts.tabs} {transferPreview.counts.tabs === 1 ? 'tab' : 'tabs'}</span>
                           <span>{transferPreview.counts.pausedSites} paused {transferPreview.counts.pausedSites === 1 ? 'site' : 'sites'}</span>
+                          {#if transferPreview.contents.includes('bookmarks')}
+                            <span>bookmarks</span>
+                          {/if}
                           {#if layoutLabel(transferPreview.layout)}
                             <span>{layoutLabel(transferPreview.layout)}</span>
                           {/if}
@@ -1620,6 +1658,12 @@
                             <input type="checkbox" bind:checked={keyApplySettings} />
                             Apply settings, layout and Shield
                           </label>
+                          {#if transferPreview.contents.includes('bookmarks')}
+                            <label class="transfer-check">
+                              <input type="checkbox" bind:checked={keyApplyBookmarks} />
+                              Replace bookmarks with the key's bookmarks
+                            </label>
+                          {/if}
                           <label class="transfer-check">
                             <input type="checkbox" bind:checked={keyOpenTabs} />
                             Open tabs from the key
@@ -1647,7 +1691,7 @@
                   <div class="set-card">
                     <div class="transfer-block">
                       <div class="set-row-text">
-                        <span class="set-row-label">Everything: settings, tabs, cookies, site storage and history</span>
+                        <span class="set-row-label">Everything: settings, tabs, cookies, site storage, history, bookmarks and downloads</span>
                         <span class="set-row-hint">
                           The browser closes and reopens to write a consistent snapshot. Cookies contain site logins —
                           keep the file private or protect it with a password.
@@ -1713,6 +1757,9 @@
                             <span>{transferPreview.counts.storageFiles} storage files</span>
                             {#if transferPreview.counts.history}
                               <span>history</span>
+                            {/if}
+                            {#if transferPreview.contents.includes('library')}
+                              <span>bookmarks, history &amp; downloads</span>
                             {/if}
                             {#if layoutLabel(transferPreview.layout)}
                               <span>{layoutLabel(transferPreview.layout)}</span>
@@ -4586,5 +4633,70 @@
 
   .tab-menu-item:hover {
     background: var(--surface-hover);
+  }
+
+  /* ── Optional bookmarks bar (under the toolbar) ───────────────────── */
+
+  .bm-bar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+    height: 30px;
+    padding: 0 10px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel-grad);
+    scrollbar-width: none;
+  }
+
+  .bm-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    max-width: 200px;
+    height: 22px;
+    padding: 0 8px 0 4px;
+    border-radius: 7px;
+    color: var(--text-soft);
+    font-size: 12px;
+    transition: background 110ms ease, color 110ms ease;
+  }
+
+  .bm-item:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+
+  .bm-dot {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 16px;
+    height: 16px;
+    border-radius: 5px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 9px;
+    font-weight: 700;
+  }
+
+  .bm-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bm-empty {
+    padding: 0 4px;
+    color: var(--muted);
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+
+  .shell.fullscreen .bm-bar {
+    display: none;
   }
 </style>
