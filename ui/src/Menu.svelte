@@ -53,6 +53,18 @@
   }
 
   onMount(() => {
+    // The popup is a separate document: the shell passes the active theme in
+    // the URL (?accent=%23rrggbb&style=...&pastel=...).
+    const params = new URLSearchParams(location.search)
+    const root = document.documentElement
+    root.dataset.surface = params.get('style') || 'matte'
+    root.dataset.pastel = params.get('pastel') || 'light'
+    const accent = params.get('accent') || '#9db8ff'
+    const mixed =
+      root.dataset.surface === 'pastel' && root.dataset.pastel === 'light'
+        ? `color-mix(in srgb, ${accent} 72%, #1d1830)`
+        : accent
+    root.style.setProperty('--accent', mixed)
     window.addEventListener('keydown', onKeydown)
 
     const report = () => {
@@ -120,8 +132,8 @@
     flex-direction: column;
     width: 100%;
     padding: 6px;
-    background: #181b26;
-    border: 1px solid rgba(255, 255, 255, 0.09);
+    background: var(--sidebar);
+    border: 1px solid var(--border);
     border-radius: 14px;
   }
 

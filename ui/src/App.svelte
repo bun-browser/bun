@@ -7,6 +7,7 @@
     send,
     type ShellEvent,
     type Side,
+    type SurfaceStyle,
     type TabInfo,
     type TransferPreview,
     type TransferStatus,
@@ -49,7 +50,7 @@
   type SettingItem = {
     cat: SettingsTab
     group: string
-    kind: 'layout' | 'range' | 'toggle' | 'status' | 'action' | 'keys' | 'shield'
+    kind: 'layout' | 'range' | 'toggle' | 'status' | 'action' | 'keys' | 'shield' | 'theme'
     label: string
     hint?: string
     keywords?: string
@@ -103,6 +104,14 @@
       label: 'Restore default layout',
       hint: 'Tabs on top (classic) · toolbar 44 px · tabs 36 px',
       keywords: 'reset defaults restore',
+    },
+    {
+      cat: 'appearance',
+      group: 'Color & finish',
+      kind: 'theme',
+      label: 'Theme',
+      hint: 'Accent color and surface finish of the browser chrome',
+      keywords: 'accent color theme style matte glass pastel ribbed texture finish palette',
     },
     {
       cat: 'appearance',
@@ -348,6 +357,38 @@
     { id: 'left', label: 'Sidebar left' },
     { id: 'right', label: 'Sidebar right' },
   ]
+
+  const ACCENT_PRESETS = [
+    '#9db8ff',
+    '#b69cff',
+    '#ff9cc8',
+    '#ffb07a',
+    '#8fe0b0',
+    '#7fd9e8',
+    '#ff8f8f',
+    '#e6cf8e',
+  ]
+
+  const FINISH_OPTIONS: { id: SurfaceStyle; label: string }[] = [
+    { id: 'matte', label: 'Matte' },
+    { id: 'glass', label: 'Glass' },
+    { id: 'pastel', label: 'Pastel' },
+    { id: 'ribbed', label: 'Ribbed' },
+  ]
+
+  // Applies the chosen theme to the document: finish, pastel base and accent.
+  $effect(() => {
+    const root = document.documentElement
+    root.dataset.surface = ui.surfaceStyle
+    root.dataset.pastel = ui.pastelMode
+    // On the light pastel base the accent is slightly deepened so text/icons
+    // drawn with it keep enough contrast; fills still read as the same hue.
+    const accent =
+      ui.surfaceStyle === 'pastel' && ui.pastelMode === 'light'
+        ? `color-mix(in srgb, ${ui.accentColor} 72%, #1d1830)`
+        : ui.accentColor
+    root.style.setProperty('--accent', accent)
+  })
 
   let settingsTab = $state<SettingsTab>('general')
   let settingsQuery = $state('')
@@ -1360,6 +1401,68 @@
                             {/each}
                           </div>
                         </div>
+                      {:else if item.kind === 'theme'}
+                        <div class="theme-picker">
+                          <div class="set-row-text">
+                            <span class="set-row-label">{item.label}</span>
+                            {#if item.hint}
+                              <span class="set-row-hint">{item.hint}</span>
+                            {/if}
+                          </div>
+                          <div class="theme-line">
+                            <span class="theme-caption">Accent color</span>
+                            <div class="swatches" role="group" aria-label="Accent color">
+                              {#each ACCENT_PRESETS as color (color)}
+                                <button
+                                  type="button"
+                                  class="swatch"
+                                  class:active={ui.accentColor.toLowerCase() === color}
+                                  style={`--swatch:${color}`}
+                                  aria-label={`Accent ${color}`}
+                                  aria-pressed={ui.accentColor.toLowerCase() === color}
+                                  onclick={() => updateUi({ accentColor: color })}
+                                ></button>
+                              {/each}
+                              <label class="swatch swatch-custom" style={`--swatch:${ui.accentColor}`} title="Custom color">
+                                <input
+                                  type="color"
+                                  value={ui.accentColor}
+                                  aria-label="Custom accent color"
+                                  oninput={(e) => updateUi({ accentColor: e.currentTarget.value })}
+                                />
+                                <span class="swatch-plus" aria-hidden="true">+</span>
+                              </label>
+                              <code class="theme-hex">{ui.accentColor}</code>
+                            </div>
+                          </div>
+                          <div class="theme-line">
+                            <span class="theme-caption">Surface finish</span>
+                            <div class="finish-cards" role="radiogroup" aria-label="Surface finish">
+                              {#each FINISH_OPTIONS as option (option.id)}
+                                <button
+                                  type="button"
+                                  class="finish-card"
+                                  class:active={ui.surfaceStyle === option.id}
+                                  role="radio"
+                                  aria-checked={ui.surfaceStyle === option.id}
+                                  onclick={() => updateUi({ surfaceStyle: option.id })}
+                                >
+                                  <span class="finish-thumb {option.id}"></span>
+                                  <span class="finish-label">{option.label}</span>
+                                </button>
+                              {/each}
+                            </div>
+                          </div>
+                          {#if ui.surfaceStyle === 'pastel'}
+                            <div class="theme-line">
+                              <span class="theme-caption">Pastel base</span>
+                              <div class="segmented theme-seg" role="group" aria-label="Pastel base">
+                                <button class:active={ui.pastelMode === 'light'} onclick={() => updateUi({ pastelMode: 'light' })}>Light</button>
+                                <button class:active={ui.pastelMode === 'dark'} onclick={() => updateUi({ pastelMode: 'dark' })}>Dark</button>
+                              </div>
+                            </div>
+                          {/if}
+                        </div>
                       {:else}
                       <div class="set-row">
                         <div class="set-row-text">
@@ -1483,7 +1586,7 @@
     padding: 0 142px 0 4px;
     border-right: none;
     border-bottom: 1px solid var(--border);
-    background: linear-gradient(180deg, #181b26 0%, #151823 100%);
+    background: var(--sidebar-grad);
     overflow: hidden;
   }
 
@@ -1659,11 +1762,11 @@
   .sidebar-resizer:focus-visible::after,
   .sidebar-resizer.active::after {
     background: var(--accent);
-    box-shadow: 0 0 8px rgba(157, 184, 255, 0.55);
+    box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 55%, transparent);
   }
 
   .sidebar-resizer:focus-visible {
-    background: rgba(157, 184, 255, 0.08);
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
   }
 
   .shell.resizing {
@@ -1676,7 +1779,7 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
-    background: linear-gradient(180deg, #181b26 0%, var(--sidebar) 42%, #141620 100%);
+    background: var(--sidebar-grad);
     border-right: 1px solid var(--border);
   }
 
@@ -1745,7 +1848,7 @@
 
   .new-tab:hover {
     background: var(--surface);
-    border-color: rgba(157, 184, 255, 0.35);
+    border-color: color-mix(in srgb, var(--accent) 35%, transparent);
     color: var(--text);
   }
 
@@ -1791,14 +1894,14 @@
   }
 
   .tab:hover {
-    background: rgba(255, 255, 255, 0.04);
+    background: color-mix(in srgb, var(--text) 4%, transparent);
     color: var(--text);
   }
 
   .tab.active {
     background: var(--surface-active);
     color: var(--text);
-    box-shadow: inset 0 0 0 1px rgba(157, 184, 255, 0.16);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent);
   }
 
   .tab.active::before {
@@ -1819,7 +1922,7 @@
     width: 18px;
     height: 18px;
     border-radius: 6px;
-    background: rgba(255, 255, 255, 0.06);
+    background: color-mix(in srgb, var(--text) 6%, transparent);
     color: var(--muted);
     font-size: 10.5px;
     font-weight: 600;
@@ -1879,7 +1982,7 @@
   }
 
   .tab-close:hover {
-    background: rgba(255, 255, 255, 0.08);
+    background: color-mix(in srgb, var(--text) 8%, transparent);
     color: var(--text);
   }
 
@@ -1903,14 +2006,14 @@
     width: 100%;
     padding: 9px 10px;
     border-radius: 12px;
-    background: rgba(255, 255, 255, 0.03);
+    background: color-mix(in srgb, var(--text) 3%, transparent);
     border: 1px solid var(--border);
     text-align: left;
     transition: background 120ms ease, border-color 120ms ease;
   }
 
   .shield-card:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.055);
+    background: color-mix(in srgb, var(--text) 5.5%, transparent);
     border-color: var(--border-strong);
   }
 
@@ -1919,7 +2022,7 @@
   }
 
   .shield-card.off .shield-icon {
-    background: rgba(255, 255, 255, 0.06);
+    background: color-mix(in srgb, var(--text) 6%, transparent);
     color: var(--muted);
   }
 
@@ -1977,7 +2080,7 @@
   }
 
   .shield-card.off .switch {
-    background: rgba(255, 255, 255, 0.14);
+    background: color-mix(in srgb, var(--text) 14%, transparent);
   }
 
   .shield-card.off .switch-knob {
@@ -2039,7 +2142,7 @@
   }
 
   .nav-btn:disabled {
-    color: rgba(124, 131, 153, 0.42);
+    color: color-mix(in srgb, var(--muted) 42%, transparent);
   }
 
   .tool-btn.on {
@@ -2053,7 +2156,7 @@
   .tool-btn.active {
     background: var(--surface-active);
     color: var(--accent);
-    box-shadow: inset 0 0 0 1px rgba(157, 184, 255, 0.16);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent);
   }
 
   .tool-badge {
@@ -2095,7 +2198,7 @@
 
   .omnibox:focus-within {
     background: var(--surface-hover);
-    border-color: rgba(157, 184, 255, 0.45);
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
   }
 
   .omni-dot {
@@ -2125,7 +2228,7 @@
   }
 
   .omni-input::placeholder {
-    color: rgba(124, 131, 153, 0.8);
+    color: color-mix(in srgb, var(--muted) 80%, transparent);
   }
 
   .omni-input:focus {
@@ -2136,7 +2239,7 @@
     flex: none;
     padding: 2px 6px;
     border-radius: 5px;
-    background: rgba(255, 255, 255, 0.04);
+    background: color-mix(in srgb, var(--text) 4%, transparent);
     font-size: 10.5px;
     color: var(--muted);
   }
@@ -2163,7 +2266,7 @@
   }
 
   .win-btn:hover {
-    background: rgba(255, 255, 255, 0.08);
+    background: color-mix(in srgb, var(--text) 8%, transparent);
     color: var(--text);
   }
 
@@ -2186,9 +2289,7 @@
     inset: 0;
     display: grid;
     place-items: center;
-    background:
-      radial-gradient(900px 480px at 50% 30%, rgba(125, 156, 240, 0.12), transparent 70%),
-      linear-gradient(180deg, #10121a 0%, #12141d 100%);
+    background: var(--backdrop-grad);
   }
 
   .glow {
@@ -2196,7 +2297,7 @@
     width: 420px;
     height: 420px;
     border-radius: 50%;
-    background: radial-gradient(circle, rgba(157, 184, 255, 0.13), transparent 62%);
+    background: radial-gradient(circle, color-mix(in srgb, var(--accent) 13%, transparent), transparent 62%);
     filter: blur(8px);
     pointer-events: none;
   }
@@ -2214,7 +2315,7 @@
     height: 118px;
     margin-bottom: 4px;
     object-fit: contain;
-    filter: drop-shadow(0 12px 36px rgba(125, 156, 240, 0.3));
+    filter: drop-shadow(0 12px 36px color-mix(in srgb, var(--accent) 30%, transparent));
     pointer-events: none;
   }
 
@@ -2241,7 +2342,7 @@
     text-align: center;
     font-size: 11px;
     letter-spacing: 0.06em;
-    color: rgba(124, 131, 153, 0.7);
+    color: var(--muted);
   }
 
   /* ── Settings dialog (modal window over the whole browser) ─────────── */
@@ -2254,7 +2355,7 @@
     align-items: center;
     justify-content: center;
     padding: 30px;
-    background: rgba(6, 8, 14, 0.62);
+    background: color-mix(in srgb, #06080e 58%, transparent);
     animation: settings-fade 120ms ease;
   }
 
@@ -2273,13 +2374,9 @@
     height: min(700px, 100%);
     border-radius: 16px;
     overflow: hidden;
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    background:
-      radial-gradient(900px 420px at 50% 0%, rgba(125, 156, 240, 0.1), transparent 70%),
-      linear-gradient(180deg, #10121a 0%, #12141d 100%);
-    box-shadow:
-      0 30px 90px rgba(0, 0, 0, 0.62),
-      0 0 0 1px rgba(0, 0, 0, 0.45);
+    border: 1px solid var(--window-border);
+    background: var(--panel-grad);
+    box-shadow: var(--shadow-strong);
     animation: settings-pop 140ms ease;
   }
 
@@ -2344,7 +2441,7 @@
   }
 
   .shield-widget.off .widget-icon {
-    background: rgba(255, 255, 255, 0.06);
+    background: color-mix(in srgb, var(--text) 6%, transparent);
     color: var(--muted);
   }
 
@@ -2352,7 +2449,7 @@
     margin-left: auto;
     padding: 3px 9px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.07);
+    background: color-mix(in srgb, var(--text) 7%, transparent);
     color: var(--muted);
     font-size: 11px;
     font-weight: 600;
@@ -2411,14 +2508,14 @@
     padding: 10px 12px;
     border-radius: 10px;
     border: 1px solid var(--border);
-    background: rgba(255, 255, 255, 0.04);
+    background: color-mix(in srgb, var(--text) 4%, transparent);
     font-size: 12.5px;
     color: var(--text-soft);
   }
 
   .transfer-banner.ok {
-    border-color: rgba(157, 184, 255, 0.28);
-    background: rgba(157, 184, 255, 0.08);
+    border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
   }
 
   .transfer-banner.bad {
@@ -2454,7 +2551,7 @@
   }
 
   .transfer-banner-close:hover {
-    background: rgba(255, 255, 255, 0.08);
+    background: color-mix(in srgb, var(--text) 8%, transparent);
     color: var(--text);
   }
 
@@ -2481,7 +2578,7 @@
     gap: 10px;
     padding: 14px 16px 16px;
     border-top: 1px solid var(--border);
-    background: rgba(255, 255, 255, 0.018);
+    background: color-mix(in srgb, var(--text) 1.8%, transparent);
   }
 
   .transfer-preview-head {
@@ -2524,7 +2621,7 @@
     white-space: nowrap;
     padding: 2px 9px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.055);
+    background: color-mix(in srgb, var(--text) 5.5%, transparent);
     border: 1px solid var(--border);
     font-size: 11.5px;
     color: var(--text-soft);
@@ -2536,7 +2633,7 @@
     gap: 8px;
     padding: 10px 12px;
     border-radius: 10px;
-    background: rgba(255, 255, 255, 0.025);
+    background: color-mix(in srgb, var(--text) 2.5%, transparent);
     border: 1px solid var(--border);
   }
 
@@ -2589,11 +2686,11 @@
   }
 
   .transfer-input::placeholder {
-    color: rgba(124, 131, 153, 0.85);
+    color: color-mix(in srgb, var(--muted) 85%, transparent);
   }
 
   .transfer-input:focus {
-    border-color: rgba(157, 184, 255, 0.45);
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
     background: var(--surface-hover);
   }
 
@@ -2607,7 +2704,7 @@
   .transfer-note code {
     padding: 1px 5px;
     border-radius: 5px;
-    background: rgba(255, 255, 255, 0.06);
+    background: color-mix(in srgb, var(--text) 6%, transparent);
     font-family: inherit;
     font-size: 11.5px;
     color: var(--text-soft);
@@ -2666,12 +2763,12 @@
   }
 
   .layout-card:hover {
-    background: rgba(255, 255, 255, 0.035);
+    background: color-mix(in srgb, var(--text) 3.5%, transparent);
   }
 
   .layout-card.active {
-    background: rgba(157, 184, 255, 0.07);
-    border-color: rgba(157, 184, 255, 0.35);
+    background: color-mix(in srgb, var(--accent) 7%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 35%, transparent);
   }
 
   .layout-card-label {
@@ -2682,6 +2779,204 @@
 
   .layout-card.active .layout-card-label {
     color: var(--text);
+  }
+
+  /* ── Theme picker (accent color + surface finish) ──────────────────── */
+
+  .theme-picker {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 16px;
+  }
+
+  .theme-line {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .theme-caption {
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .swatches {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 9px;
+  }
+
+  .swatch {
+    position: relative;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: var(--swatch);
+    border: 2px solid var(--surface);
+    box-shadow: 0 0 0 1px var(--border-strong);
+    transition: transform 120ms ease, box-shadow 120ms ease;
+  }
+
+  .swatch:hover {
+    transform: scale(1.08);
+  }
+
+  .swatch.active {
+    box-shadow:
+      0 0 0 2px var(--bg),
+      0 0 0 4px var(--swatch);
+  }
+
+  .swatch-custom {
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    background: conic-gradient(#ff8a8a, #ffd27a, #9be59b, #7fd9e8, #9db8ff, #d59bff, #ff8a8a);
+  }
+
+  .swatch-custom input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    opacity: 0;
+    cursor: pointer;
+  }
+
+  .swatch-plus {
+    display: grid;
+    place-items: center;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: #12131a;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1;
+    pointer-events: none;
+  }
+
+  .theme-hex {
+    margin-left: 4px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--text) 6%, transparent);
+    font-family: inherit;
+    font-size: 11.5px;
+    color: var(--text-soft);
+  }
+
+  .finish-cards {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .finish-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 6px 7px;
+    border-radius: 11px;
+    border: 1px solid transparent;
+    transition: background 120ms ease, border-color 120ms ease;
+  }
+
+  .finish-card:hover {
+    background: color-mix(in srgb, var(--text) 4%, transparent);
+  }
+
+  .finish-card.active {
+    background: color-mix(in srgb, var(--accent) 9%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 38%, transparent);
+  }
+
+  .finish-thumb {
+    display: block;
+    width: 92px;
+    height: 56px;
+    border-radius: 8px;
+    border: 1px solid var(--border-strong);
+    overflow: hidden;
+    transition: border-color 120ms ease, box-shadow 120ms ease;
+  }
+
+  .finish-card.active .finish-thumb {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+  }
+
+  .finish-thumb.matte {
+    background:
+      linear-gradient(180deg, #1d2130 0, #1d2130 14px, transparent 14px),
+      #13151d;
+  }
+
+  .finish-thumb.glass {
+    background:
+      radial-gradient(38px 30px at 28% 36%, rgba(143, 182, 255, 0.6), transparent 72%),
+      radial-gradient(42px 34px at 76% 68%, rgba(190, 140, 255, 0.55), transparent 72%),
+      linear-gradient(140deg, rgba(120, 150, 220, 0.35), rgba(40, 48, 80, 0.45));
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  }
+
+  .finish-thumb.pastel {
+    background:
+      radial-gradient(40px 28px at 70% 30%, rgba(255, 255, 255, 0.7), transparent 72%),
+      linear-gradient(140deg, #f4d7ee 0%, #d9e3ff 55%, #e2f4e4 100%);
+    border-color: rgba(90, 70, 120, 0.22);
+  }
+
+  .finish-thumb.ribbed {
+    background:
+      repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.085) 0 1px, transparent 1px 4px),
+      linear-gradient(180deg, #1e2130 0%, #161822 100%);
+  }
+
+  .finish-label {
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .finish-card.active .finish-label {
+    color: var(--text);
+  }
+
+  .segmented {
+    display: inline-flex;
+    gap: 3px;
+    padding: 3px;
+    border-radius: 10px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+  }
+
+  .segmented button {
+    padding: 5px 18px;
+    border-radius: 7px;
+    font-size: 12.5px;
+    color: var(--text-soft);
+    transition: background 120ms ease, color 120ms ease;
+  }
+
+  .segmented button:hover {
+    color: var(--text);
+  }
+
+  .segmented button.active {
+    background: var(--surface-active);
+    color: var(--text);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent);
+  }
+
+  .theme-seg {
+    align-self: flex-start;
   }
 
   /* Miniature window previews. All inner geometry uses whole pixels on a
@@ -2697,14 +2992,14 @@
     overflow: hidden;
     border: 1px solid var(--border-strong);
     background:
-      radial-gradient(74px 44px at 70% 30%, rgba(157, 184, 255, 0.38), transparent 70%),
+      radial-gradient(74px 44px at 70% 30%, color-mix(in srgb, var(--accent) 38%, transparent), transparent 70%),
       linear-gradient(160deg, #2d3858 0%, #3a3f63 45%, #232842 100%);
     transition: border-color 120ms ease, box-shadow 120ms ease;
   }
 
   .layout-card.active .layout-thumb {
     border-color: var(--accent);
-    box-shadow: 0 0 0 2px rgba(157, 184, 255, 0.22);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
   }
 
   .lt-side,
@@ -2721,7 +3016,7 @@
 
   .lt-tool {
     background: #191d2b;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    border-bottom: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
   }
 
   .lt-pill {
@@ -2730,7 +3025,7 @@
     width: 12px;
     height: 4px;
     border-radius: 2px;
-    background: rgba(255, 255, 255, 0.16);
+    background: color-mix(in srgb, var(--text) 16%, transparent);
   }
 
   .lt-pill.on {
@@ -2754,7 +3049,7 @@
     align-items: center;
     gap: 4px;
     padding: 0 6px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    border-bottom: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
   }
 
   .layout-thumb.top .lt-pill {
@@ -2791,7 +3086,7 @@
     align-items: center;
     gap: 4px;
     padding-top: 9px;
-    border-right: 1px solid rgba(255, 255, 255, 0.08);
+    border-right: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
   }
 
   .layout-thumb.left .lt-tool {
@@ -2811,7 +3106,7 @@
     align-items: center;
     gap: 4px;
     padding-top: 9px;
-    border-left: 1px solid rgba(255, 255, 255, 0.08);
+    border-left: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
   }
 
   .layout-thumb.right .lt-tool {
@@ -2829,7 +3124,7 @@
     width: 218px;
     padding: 14px 10px;
     border-right: 1px solid var(--border);
-    background: rgba(10, 12, 18, 0.45);
+    background: color-mix(in srgb, var(--bg) 55%, transparent);
     overflow-y: auto;
   }
 
@@ -2848,7 +3143,7 @@
   }
 
   .set-search:focus-within {
-    border-color: rgba(157, 184, 255, 0.45);
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
     background: var(--surface-hover);
     color: var(--text-soft);
   }
@@ -2869,7 +3164,7 @@
   }
 
   .set-search-input::placeholder {
-    color: rgba(124, 131, 153, 0.85);
+    color: color-mix(in srgb, var(--muted) 85%, transparent);
   }
 
   .set-search-clear {
@@ -2885,7 +3180,7 @@
   }
 
   .set-search-clear:hover {
-    background: rgba(255, 255, 255, 0.08);
+    background: color-mix(in srgb, var(--text) 8%, transparent);
     color: var(--text);
   }
 
@@ -2926,7 +3221,7 @@
   .set-nav-item.active {
     background: var(--surface-active);
     color: var(--text);
-    box-shadow: inset 0 0 0 1px rgba(157, 184, 255, 0.14);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 14%, transparent);
   }
 
   .set-nav-item.active svg {
@@ -2983,7 +3278,7 @@
   .set-card {
     margin-bottom: 22px;
     border-radius: 12px;
-    background: rgba(255, 255, 255, 0.035);
+    background: color-mix(in srgb, var(--text) 3.5%, transparent);
     border: 1px solid var(--border);
     overflow: hidden;
   }
@@ -3043,7 +3338,7 @@
   .set-status {
     padding: 3px 9px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.06);
+    background: color-mix(in srgb, var(--text) 6%, transparent);
     color: var(--muted);
     font-size: 11.5px;
     font-weight: 600;
@@ -3070,7 +3365,7 @@
   .key {
     padding: 2px 7px;
     border-radius: 6px;
-    background: rgba(255, 255, 255, 0.055);
+    background: color-mix(in srgb, var(--text) 5.5%, transparent);
     border: 1px solid var(--border);
     font-family: inherit;
     font-size: 11px;
@@ -3085,13 +3380,13 @@
     width: 38px;
     height: 22px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.12);
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+    background: color-mix(in srgb, var(--text) 12%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 6%, transparent);
     transition: background 140ms ease;
   }
 
   .toggle:hover {
-    background: rgba(255, 255, 255, 0.17);
+    background: color-mix(in srgb, var(--text) 17%, transparent);
   }
 
   .toggle-knob {
@@ -3111,7 +3406,7 @@
   }
 
   .toggle.on:hover {
-    background: #afc6ff;
+    background: var(--accent-hover);
   }
 
   .toggle.on .toggle-knob {

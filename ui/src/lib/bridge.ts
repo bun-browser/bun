@@ -24,6 +24,11 @@ export type TabInfo = {
 /** Where the tabs live: classic strip on top (default), or a vertical sidebar. */
 export type Side = 'top' | 'left' | 'right'
 
+/** Surface finish of the browser chrome. */
+export type SurfaceStyle = 'matte' | 'glass' | 'pastel' | 'ribbed'
+/** Base palette for the pastel finish. */
+export type PastelMode = 'light' | 'dark'
+
 /** Layout preferences (camelCase mirrors `bam_core::settings::UiState`). */
 export type UiState = {
   sidebarSide: Side
@@ -33,6 +38,9 @@ export type UiState = {
   sidebarShieldWidget: boolean
   showNewTabButton: boolean
   alwaysShowTabClose: boolean
+  accentColor: string
+  surfaceStyle: SurfaceStyle
+  pastelMode: PastelMode
 }
 
 export const DEFAULT_UI: UiState = {
@@ -43,6 +51,9 @@ export const DEFAULT_UI: UiState = {
   sidebarShieldWidget: false,
   showNewTabButton: true,
   alwaysShowTabClose: false,
+  accentColor: '#9db8ff',
+  surfaceStyle: 'matte',
+  pastelMode: 'light',
 }
 
 export const UI_LIMITS = {

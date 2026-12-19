@@ -18,6 +18,60 @@ pub enum SidebarSide {
     Right,
 }
 
+/// Surface finish of the browser chrome (toolbar, sidebar, dialogs, menus).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum SurfaceStyle {
+    /// Flat, quiet surfaces without gradients or glossy effects (default).
+    #[default]
+    Matte,
+    /// Translucent frosted surfaces with blurred layers.
+    Glass,
+    /// Soft pastel palette; combined with [`PastelMode`] light/dark.
+    Pastel,
+    /// Matte base with fine ribbed texture and subtle grain.
+    Ribbed,
+}
+
+/// Base palette for the `Pastel` surface finish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum PastelMode {
+    #[default]
+    Light,
+    Dark,
+}
+
+/// Default accent color (soft periwinkle blue).
+pub const DEFAULT_ACCENT_COLOR: &str = "#9db8ff";
+
+/// Normalises a user supplied accent color: `#rgb` / `#rrggbb` (case
+/// insensitive) become lowercase `#rrggbb`; anything else falls back to the
+/// default accent.
+pub fn normalize_accent_color(input: &str) -> String {
+    let text = input.trim();
+    let Some(hex) = text.strip_prefix('#') else {
+        return DEFAULT_ACCENT_COLOR.to_string();
+    };
+    let hex = hex.trim();
+    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return DEFAULT_ACCENT_COLOR.to_string();
+    }
+    match hex.len() {
+        3 => {
+            let mut out = String::from("#");
+            for ch in hex.chars() {
+                let lower = ch.to_ascii_lowercase();
+                out.push(lower);
+                out.push(lower);
+            }
+            out
+        }
+        6 => format!("#{}", hex.to_ascii_lowercase()),
+        _ => DEFAULT_ACCENT_COLOR.to_string(),
+    }
+}
+
 /// Allowed range for [`UiState::sidebar_width`] in CSS pixels.
 pub const SIDEBAR_WIDTH_RANGE: (u16, u16) = (180, 480);
 /// Allowed range for [`UiState::toolbar_height`] in CSS pixels.
@@ -48,6 +102,12 @@ pub struct UiState {
     /// Keep tab close buttons visible all the time (otherwise they show on
     /// hover and on the active tab).
     pub always_show_tab_close: bool,
+    /// Accent color as lowercase `#rrggbb`.
+    pub accent_color: String,
+    /// Surface finish: matte (default), glass, pastel, ribbed.
+    pub surface_style: SurfaceStyle,
+    /// Light/dark base when `surface_style` is `Pastel`.
+    pub pastel_mode: PastelMode,
 }
 
 impl Default for UiState {
@@ -60,12 +120,16 @@ impl Default for UiState {
             sidebar_shield_widget: false,
             show_new_tab_button: true,
             always_show_tab_close: false,
+            accent_color: DEFAULT_ACCENT_COLOR.to_string(),
+            surface_style: SurfaceStyle::Matte,
+            pastel_mode: PastelMode::Light,
         }
     }
 }
 
 impl UiState {
-    /// Clamps every numeric field into its supported range.
+    /// Clamps every numeric field into its supported range and normalises the
+    /// accent color.
     pub fn sanitized(mut self) -> Self {
         self.sidebar_width = self
             .sidebar_width
@@ -74,6 +138,7 @@ impl UiState {
             .toolbar_height
             .clamp(TOOLBAR_HEIGHT_RANGE.0, TOOLBAR_HEIGHT_RANGE.1);
         self.tab_height = self.tab_height.clamp(TAB_HEIGHT_RANGE.0, TAB_HEIGHT_RANGE.1);
+        self.accent_color = normalize_accent_color(&self.accent_color);
         self
     }
 }
@@ -267,6 +332,36 @@ mod tests {
         // Missing sidebar position falls back to the classic top tab strip.
         assert_eq!(s.ui.sidebar_side, SidebarSide::Top);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn theme_defaults_and_accent_normalisation() {
+        let ui = UiState::default();
+        assert_eq!(ui.accent_color, "#9db8ff");
+        assert_eq!(ui.surface_style, SurfaceStyle::Matte);
+        assert_eq!(ui.pastel_mode, PastelMode::Light);
+        assert_eq!(normalize_accent_color("# ABC "), "#aabbcc");
+        assert_eq!(normalize_accent_color("#FF8800"), "#ff8800");
+        assert_eq!(normalize_accent_color("red"), DEFAULT_ACCENT_COLOR);
+        assert_eq!(normalize_accent_color("#12345"), DEFAULT_ACCENT_COLOR);
+        assert_eq!(normalize_accent_color("#gggggg"), DEFAULT_ACCENT_COLOR);
+        let bad = UiState {
+            accent_color: "nope".into(),
+            surface_style: SurfaceStyle::Pastel,
+            pastel_mode: PastelMode::Dark,
+            ..UiState::default()
+        };
+        let clean = bad.sanitized();
+        assert_eq!(clean.accent_color, DEFAULT_ACCENT_COLOR);
+        assert_eq!(clean.surface_style, SurfaceStyle::Pastel);
+        assert_eq!(clean.pastel_mode, PastelMode::Dark);
+
+        let json = serde_json::to_string(&UiState::default()).unwrap();
+        assert!(json.contains("\"accentColor\":\"#9db8ff\""), "{json}");
+        assert!(json.contains("\"surfaceStyle\":\"matte\""), "{json}");
+        assert!(json.contains("\"pastelMode\":\"light\""), "{json}");
+        assert_eq!(serde_json::to_string(&SurfaceStyle::Ribbed).unwrap(), "\"ribbed\"");
+        assert_eq!(serde_json::to_string(&SurfaceStyle::Glass).unwrap(), "\"glass\"");
     }
 
     #[test]

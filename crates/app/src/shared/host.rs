@@ -997,7 +997,21 @@ fn open_menu(anchor: bam_ipc::MenuAnchor) -> Result<(), String> {
             width,
         });
     }
-    let menu_url = server.base_url.replace("index.html", "menu.html");
+    let mut menu_url = server.base_url.replace("index.html", "menu.html");
+    // Popup pages are separate documents: pass the active theme in the URL.
+    let ui = tabs::ui_state();
+    let style = serde_json::to_value(ui.surface_style)
+        .ok()
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+        .unwrap_or_else(|| "matte".to_string());
+    let pastel = serde_json::to_value(ui.pastel_mode)
+        .ok()
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+        .unwrap_or_else(|| "light".to_string());
+    menu_url.push_str(&format!(
+        "?accent={}&style={style}&pastel={pastel}",
+        ui.accent_color.replace('#', "%23")
+    ));
     host_log(&format!("menu opened at {x},{y} ({width}x{height})"));
     let bounds = Rect {
         x: 0,
