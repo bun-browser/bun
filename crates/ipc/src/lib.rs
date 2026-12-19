@@ -75,6 +75,9 @@ pub struct TabInfo {
     pub title: String,
     pub url: String,
     pub loading: bool,
+    /// Restored from a previous session (or unloaded to save memory) and not
+    /// loaded yet: the browser is created on first activation.
+    pub suspended: bool,
 }
 
 #[cfg(test)]
@@ -153,6 +156,7 @@ mod tests {
                 title: "Example".into(),
                 url: "https://example.com/".into(),
                 loading: false,
+                suspended: false,
             }],
             active: Some(1),
         };

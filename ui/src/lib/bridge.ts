@@ -12,6 +12,8 @@ export type TabInfo = {
   title: string
   url: string
   loading: boolean
+  /** Restored from a session or unloaded while idle; loads on first activation. */
+  suspended: boolean
 }
 
 export type ShellEvent = {

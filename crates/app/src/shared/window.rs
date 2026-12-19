@@ -17,6 +17,7 @@ mod imp {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
 
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
@@ -26,15 +27,16 @@ mod imp {
     use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowRect, IsZoomed,
-        LoadCursorW, PostQuitMessage, RegisterClassExW, SendMessageW, SetWindowPos, SetWindowTextW,
-        ShowWindow, SystemParametersInfoW, CS_HREDRAW, CS_VREDRAW, HTCAPTION, HTBOTTOM,
-        HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-        IDC_ARROW, NCCALCSIZE_PARAMS, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNA,
-        WNDCLASSEXW, WM_CLOSE, WM_DESTROY, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SIZE,
-        WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
-        WS_THICKFRAME,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetSystemMetrics,
+        GetWindowRect, IsZoomed, LoadCursorW, PostQuitMessage, RegisterClassExW, SendMessageW,
+        SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, CS_HREDRAW, CS_VREDRAW,
+        HTCAPTION, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
+        HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, NCCALCSIZE_PARAMS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+        SW_SHOWMAXIMIZED, SW_SHOWNA, WNDCLASSEXW, WM_CLOSE, WM_DESTROY, WM_NCCALCSIZE, WM_NCHITTEST,
+        WM_NCLBUTTONDOWN, WM_SIZE, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+        WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
 
     use kaze_shell::Rect;
@@ -47,6 +49,32 @@ mod imp {
     const RESIZE_GRIP: i32 = 6;
 
     static REGISTERED: AtomicBool = AtomicBool::new(false);
+
+    /// Last known placement of the window in its normal (not maximised /
+    /// minimised) state. A maximised window's rectangle is inflated beyond the
+    /// monitor by the invisible resize frame, so it must not be persisted as
+    /// the restored geometry.
+    static LAST_NORMAL: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
+
+    fn remember_normal_placement(hwnd: HWND) {
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        unsafe {
+            GetWindowRect(hwnd, &mut rect);
+        }
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        // Skip the iconic (-32000, -32000) coordinates of a minimised window.
+        if w > 0 && h > 0 && rect.left > -10000 && rect.top > -10000 {
+            if let Ok(mut guard) = LAST_NORMAL.lock() {
+                *guard = Some((rect.left, rect.top, w, h));
+            }
+        }
+    }
 
     fn wide(s: &str) -> Vec<u16> {
         OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
@@ -130,6 +158,9 @@ mod imp {
             WM_SIZE => {
                 let width = (lparam & 0xFFFF) as u16 as i32;
                 let height = ((lparam >> 16) & 0xFFFF) as u16 as i32;
+                if IsZoomed(hwnd) == 0 && width > 0 && height > 0 {
+                    remember_normal_placement(hwnd);
+                }
                 host::on_main_window_resized(width, height);
                 0
             }
@@ -180,7 +211,44 @@ mod imp {
         }
     }
 
-    pub fn create_main_window(title: &str, width: i32, height: i32) -> Result<isize, String> {
+    /// Returns `(x, y, w, h)` if a saved placement is sane and still touches
+    /// the current virtual screen (a monitor may have been unplugged since),
+    /// otherwise `None` (the window is then centred on the primary work area).
+    pub fn sanitize_bounds(x: i32, y: i32, w: i32, h: i32) -> Option<(i32, i32, i32, i32)> {
+        if w < 480 || h < 320 || w > 16384 || h > 16384 {
+            return None;
+        }
+        unsafe {
+            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            // A normal window is never larger than the whole virtual screen
+            // (inflated maximised rectangles are rejected here).
+            if w > vw || h > vh {
+                return None;
+            }
+            // Require a meaningful overlap so the window cannot end up lost
+            // off-screen: at least 160x120 px of it visible on some monitor.
+            let overlap_w = (x + w).min(vx + vw) - x.max(vx);
+            let overlap_h = (y + h).min(vy + vh) - y.max(vy);
+            if overlap_w >= 160 && overlap_h >= 120 {
+                Some((x, y, w, h))
+            } else {
+                None
+            }
+        }
+    }
+
+    /// Creates the frameless main window. `placement` (from a saved session)
+    /// is honoured when valid; otherwise the window is centred on the work
+    /// area of the primary monitor.
+    pub fn create_main_window(
+        title: &str,
+        width: i32,
+        height: i32,
+        placement: Option<(i32, i32, i32, i32)>,
+    ) -> Result<isize, String> {
         unsafe {
             let instance = GetModuleHandleW(std::ptr::null());
 
@@ -217,10 +285,14 @@ mod imp {
             );
             let work_w = (work.right - work.left).max(1);
             let work_h = (work.bottom - work.top).max(1);
-            let w = width.min(work_w);
-            let h = height.min(work_h);
-            let x = work.left + (work_w - w) / 2;
-            let y = work.top + (work_h - h) / 2;
+            let (x, y, w, h) = match placement {
+                Some((x, y, w, h)) => (x, y, w, h),
+                None => {
+                    let w = width.min(work_w);
+                    let h = height.min(work_h);
+                    (work.left + (work_w - w) / 2, work.top + (work_h - h) / 2, w, h)
+                }
+            };
 
             let hwnd = CreateWindowExW(
                 0,
@@ -249,6 +321,48 @@ mod imp {
     pub fn show_main_window(hwnd: isize) {
         unsafe {
             ShowWindow(hwnd as HWND, SW_SHOW);
+        }
+    }
+
+    pub fn show_main_window_maximized(hwnd: isize) {
+        unsafe {
+            ShowWindow(hwnd as HWND, SW_SHOWMAXIMIZED);
+        }
+    }
+
+    /// Current outer window rectangle: `(x, y, w, h)`.
+    pub fn window_rect(hwnd: isize) -> (i32, i32, i32, i32) {
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        unsafe {
+            GetWindowRect(hwnd as HWND, &mut rect);
+        }
+        (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
+    }
+
+    pub fn is_maximized(hwnd: isize) -> bool {
+        unsafe { IsZoomed(hwnd as HWND) != 0 }
+    }
+
+    /// Placement to persist: the remembered normal rectangle plus the
+    /// maximised flag (a maximised window reports its normal, restored
+    /// geometry so un-maximising after a restart gives the expected size).
+    pub fn window_state(hwnd: isize) -> (i32, i32, i32, i32, bool) {
+        if unsafe { IsZoomed(hwnd as HWND) } != 0 {
+            let normal = LAST_NORMAL
+                .lock()
+                .ok()
+                .and_then(|guard| *guard)
+                .unwrap_or_else(|| window_rect(hwnd));
+            (normal.0, normal.1, normal.2, normal.3, true)
+        } else {
+            remember_normal_placement(hwnd as HWND);
+            let (x, y, w, h) = window_rect(hwnd);
+            (x, y, w, h, false)
         }
     }
 

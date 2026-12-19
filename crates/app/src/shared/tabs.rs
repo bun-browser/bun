@@ -1,21 +1,35 @@
-//! Tab model and tab-related commands.
+//! Tab model, tab commands and session persistence.
 //!
 //! Everything here runs on the CEF UI thread. The invariant that keeps this
 //! simple: the `STATE` mutex is never held while calling into CEF, the window
 //! backend or the bridge, because those may synchronously call back into this
-//! module (e.g. `close_browser` -> `on_before_close` -> `detach_browser`).
+//! module (e.g. DestroyWindow -> `on_before_close` -> `detach_browser`).
 //!
-//! A tab is either a "new tab page" (no content browser; the UI browser's
-//! backdrop is visible) or owns exactly one content browser.
+//! A tab is one of:
+//! * a **new-tab page** (`url == kaze://newtab`, no browser);
+//! * a **live tab** owning exactly one content browser;
+//! * a **sleeping tab** (restored from the previous session, or unloaded after
+//!   being idle): title/url are known, no browser exists, and the browser is
+//!   created on first activation.
 
 use std::sync::Mutex;
+use std::time::Instant;
 
 use cef::*;
+use kaze_core::session::{Session, SessionTab, WindowState};
 use kaze_ipc::{ShellEvent, TabId, TabInfo, UiCommand, WindowAction};
 
 use super::{bridge, host, window};
 
 pub const NEWTAB_TITLE: &str = "New tab";
+
+/// Inactive tabs are unloaded after this many seconds (overridable through
+/// `KAZE_TAB_IDLE_SECS`, handy for manual testing).
+const TAB_IDLE_SUSPEND_SECS: u64 = 300;
+
+/// Upper bound on simultaneously live content browsers; beyond this the
+/// least-recently-used inactive tabs are unloaded.
+const MAX_LIVE_CONTENT_BROWSERS: usize = 8;
 
 pub struct Tab {
     pub id: TabId,
@@ -24,10 +38,14 @@ pub struct Tab {
     pub loading: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
-    /// `None` while the tab shows the new-tab page (or its browser is still
-    /// starting up).
+    /// `None` while the tab shows the new-tab page, is sleeping, or its
+    /// browser is still starting up.
     pub browser: Option<Browser>,
     pub browser_id: Option<i32>,
+    /// Restored/unloaded: no browser yet, created when the tab is activated.
+    pub suspended: bool,
+    /// When the tab was last active (drives idle unloading).
+    pub last_active: Instant,
 }
 
 impl Tab {
@@ -41,6 +59,8 @@ impl Tab {
             can_go_forward: false,
             browser: None,
             browser_id: None,
+            suspended: false,
+            last_active: Instant::now(),
         }
     }
 
@@ -50,6 +70,7 @@ impl Tab {
             title: self.title.clone(),
             url: self.url.clone(),
             loading: self.loading,
+            suspended: self.suspended,
         }
     }
 }
@@ -63,24 +84,63 @@ pub struct TabsState {
 static STATE: Mutex<Option<TabsState>> = Mutex::new(None);
 static START_URL: Mutex<Option<String>> = Mutex::new(None);
 
-/// Creates the initial new-tab page. `start_url` (from `--url=`) is opened as
-/// soon as the UI browser exists.
-pub fn init(start_url: Option<String>) {
+/// Location of the persisted session (`session.json` in the profile dir).
+pub fn session_file() -> std::path::PathBuf {
+    kaze_core::ProfilePaths::default_profile().session_file()
+}
+
+fn session_path() -> std::path::PathBuf {
+    session_file()
+}
+
+/// Creates the initial tab list: from `session` (sleeping tabs, loaded
+/// lazily) when given, otherwise a single new-tab page. `start_url` (from
+/// `--url=`) is opened as soon as the UI browser exists.
+pub fn init(start_url: Option<String>, session: Option<Session>) {
     if let Ok(mut slot) = START_URL.lock() {
         *slot = start_url;
     }
+
+    let mut tabs: Vec<Tab> = Vec::new();
+    let mut active: TabId = 1;
+    if let Some(session) = session {
+        for (index, saved) in session.tabs.iter().enumerate() {
+            let id = (index + 1) as TabId;
+            let mut tab = Tab::new_tab(id);
+            if saved.url != kaze_core::url::NEWTAB_URL && !saved.url.is_empty() {
+                tab.title = if saved.title.is_empty() {
+                    saved.url.clone()
+                } else {
+                    saved.title.clone()
+                };
+                tab.url = saved.url.clone();
+                tab.suspended = true;
+            }
+            tabs.push(tab);
+        }
+        if !tabs.is_empty() {
+            active = tabs[session.clamped_active()].id;
+        }
+    }
+    if tabs.is_empty() {
+        tabs.push(Tab::new_tab(1));
+        active = 1;
+    }
+    let next_id = tabs.iter().map(|t| t.id).max().unwrap_or(0) + 1;
+
     let state = TabsState {
-        tabs: vec![Tab::new_tab(1)],
-        active: 1,
-        next_id: 2,
+        tabs,
+        active,
+        next_id,
     };
     if let Ok(mut guard) = STATE.lock() {
         *guard = Some(state);
     }
 }
 
-/// Opens the `--url=` target, if any. Runs as a posted UI-thread task after
-/// the UI browser has been created.
+/// Called as a posted UI-thread task right after the UI browser was created:
+/// opens `--url=` if present, otherwise restores the previous session's active
+/// tab (only that one is loaded; the rest stay asleep until clicked).
 pub fn open_start_url() {
     let start = START_URL.lock().ok().and_then(|mut slot| slot.take());
     if let Some(url) = start {
@@ -90,11 +150,13 @@ pub fn open_start_url() {
         }
     }
     emit_tabs();
+    resume_active_if_suspended();
 }
 
-// ── Snapshots & events ──────────────────────────────────────────────────
+// ── Snapshots, events, persistence ──────────────────────────────────────
 
-/// Pushes the full tab snapshot to the UI and updates the window title.
+/// Pushes the full tab snapshot to the UI, updates the window title and
+/// persists the session.
 pub fn emit_tabs() {
     let snapshot = {
         let Ok(guard) = STATE.lock() else {
@@ -117,6 +179,53 @@ pub fn emit_tabs() {
         tabs: snapshot.0,
         active: Some(snapshot.1),
     });
+    save_session();
+}
+
+/// Writes the current tabs + window placement to `session.json`. Called after
+/// every change (the file is tiny) and once more on shutdown.
+pub fn save_session() {
+    let hwnd = host::main_hwnd();
+    if hwnd == 0 {
+        return;
+    }
+    let (x, y, w, h, maximized) = window::window_state(hwnd);
+    let window_state = WindowState {
+        x,
+        y,
+        w,
+        h,
+        maximized,
+    };
+    let session = {
+        let Ok(guard) = STATE.lock() else {
+            return;
+        };
+        let Some(state) = guard.as_ref() else {
+            return;
+        };
+        let active = state
+            .tabs
+            .iter()
+            .position(|t| t.id == state.active)
+            .unwrap_or(0);
+        Session {
+            version: Session::VERSION,
+            window: Some(window_state),
+            active,
+            tabs: state
+                .tabs
+                .iter()
+                .map(|t| SessionTab {
+                    title: t.title.clone(),
+                    url: t.url.clone(),
+                })
+                .collect(),
+        }
+    };
+    if let Err(err) = session.save(&session_path()) {
+        host::host_log(&format!("session save failed: {err}"));
+    }
 }
 
 fn update_window_title(title: &str) {
@@ -186,6 +295,35 @@ fn history(action: impl FnOnce(&Browser)) -> Result<(), String> {
     Ok(())
 }
 
+/// Starts loading the active tab if it is sleeping. Returns `true` when a
+/// content browser was requested.
+fn resume_active_if_suspended() -> bool {
+    let pending = {
+        let Ok(mut guard) = STATE.lock() else {
+            return false;
+        };
+        let Some(state) = guard.as_mut() else {
+            return false;
+        };
+        let active = state.active;
+        match state.tabs.iter_mut().find(|t| t.id == active) {
+            Some(tab) if tab.suspended && tab.browser.is_none() => {
+                tab.suspended = false;
+                tab.loading = true;
+                tab.last_active = Instant::now();
+                Some((tab.id, tab.url.clone()))
+            }
+            _ => None,
+        }
+    };
+    let Some((tab_id, url)) = pending else {
+        return false;
+    };
+    emit_tabs();
+    host::create_content_browser(tab_id, &url);
+    true
+}
+
 /// Navigates the active tab to `input` (URL or search query).
 pub fn navigate_active(input: &str) -> Result<(), String> {
     let Some(url) = kaze_core::url::normalize_input(input) else {
@@ -205,6 +343,7 @@ pub fn navigate_active(input: &str) -> Result<(), String> {
                 .ok_or("no active tab")?;
             let old = tab.browser.take();
             tab.browser_id = None;
+            tab.suspended = false;
             tab.title = NEWTAB_TITLE.to_string();
             tab.url = kaze_core::url::NEWTAB_URL.to_string();
             tab.loading = false;
@@ -231,6 +370,7 @@ pub fn navigate_active(input: &str) -> Result<(), String> {
             .ok_or("no active tab")?;
         tab.url = url.clone();
         tab.loading = true;
+        tab.suspended = false;
         if tab.browser.is_none() {
             // Title will be replaced by the document title once it loads.
             tab.title = url.clone();
@@ -287,7 +427,7 @@ pub fn new_tab(url: Option<&str>) {
     }
 }
 
-/// Switches to `tab_id`.
+/// Switches to `tab_id`. A sleeping tab gets its browser created here.
 pub fn activate_tab(tab_id: TabId) {
     let (old_browser, new_browser) = {
         let Ok(mut guard) = STATE.lock() else {
@@ -299,20 +439,18 @@ pub fn activate_tab(tab_id: TabId) {
         if state.active == tab_id {
             return;
         }
-        let Some(new_browser) = state
-            .tabs
-            .iter()
-            .find(|t| t.id == tab_id)
-            .map(|t| t.browser.clone())
-        else {
-            return;
-        };
         let active = state.active;
         let old_browser = state
             .tabs
             .iter()
             .find(|t| t.id == active)
             .and_then(|t| t.browser.clone());
+        let now = Instant::now();
+        let Some(target) = state.tabs.iter_mut().find(|t| t.id == tab_id) else {
+            return;
+        };
+        target.last_active = now;
+        let new_browser = target.browser.clone();
         state.active = tab_id;
         (old_browser, new_browser)
     };
@@ -322,7 +460,12 @@ pub fn activate_tab(tab_id: TabId) {
     }
     match new_browser {
         Some(browser) => host::set_browser_visible(&browser, true),
-        None => host::focus_ui(),
+        None => {
+            host::focus_ui();
+            if resume_active_if_suspended() {
+                return;
+            }
+        }
     }
     emit_tabs();
 }
@@ -350,6 +493,7 @@ pub fn close_tab(tab_id: TabId) {
         } else if was_active {
             let index = pos.min(state.tabs.len() - 1);
             state.active = state.tabs[index].id;
+            state.tabs[index].last_active = Instant::now();
         }
 
         let new_active_browser = if was_active {
@@ -371,16 +515,99 @@ pub fn close_tab(tab_id: TabId) {
     if closed.1 {
         match closed.2 {
             Some(browser) => host::set_browser_visible(&browser, true),
-            None => host::focus_ui(),
+            None => {
+                host::focus_ui();
+                if resume_active_if_suspended() {
+                    return;
+                }
+            }
         }
     }
     emit_tabs();
 }
 
+// ── Sleeping tabs (memory optimization) ─────────────────────────────────
+
+fn idle_suspend_secs() -> u64 {
+    std::env::var("KAZE_TAB_IDLE_SECS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .unwrap_or(TAB_IDLE_SUSPEND_SECS)
+}
+
+/// Unloads content browsers of inactive tabs that have been idle for too
+/// long or when too many live browsers exist (least recently used first).
+/// The tab stays in the strip with its title and URL; activating it reloads
+/// the page.
+pub fn suspend_idle_tabs() {
+    let idle_limit = std::time::Duration::from_secs(idle_suspend_secs());
+    let now = Instant::now();
+
+    let (to_destroy, changed) = {
+        let Ok(mut guard) = STATE.lock() else {
+            return;
+        };
+        let Some(state) = guard.as_mut() else {
+            return;
+        };
+        let active = state.active;
+        let mut live = state
+            .tabs
+            .iter()
+            .filter(|t| t.browser.is_some())
+            .count();
+
+        let mut candidates: Vec<usize> = state
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.id != active && t.browser.is_some())
+            .map(|(index, _)| index)
+            .collect();
+        candidates.sort_by_key(|&index| state.tabs[index].last_active);
+
+        let mut chosen: Vec<usize> = Vec::new();
+        for &index in &candidates {
+            let idle = now.duration_since(state.tabs[index].last_active) >= idle_limit;
+            let over_limit = live > MAX_LIVE_CONTENT_BROWSERS;
+            if idle || over_limit {
+                chosen.push(index);
+                live -= 1;
+            }
+        }
+
+        let mut browsers = Vec::new();
+        for &index in &chosen {
+            let tab = &mut state.tabs[index];
+            if let Some(browser) = tab.browser.take() {
+                tab.browser_id = None;
+                tab.suspended = true;
+                tab.loading = false;
+                tab.can_go_back = false;
+                tab.can_go_forward = false;
+                browsers.push(browser);
+            }
+        }
+        (browsers, !chosen.is_empty())
+    };
+
+    for browser in to_destroy {
+        host::destroy_browser(&browser);
+    }
+    if changed {
+        host::host_log("idle tabs suspended");
+        emit_tabs();
+    }
+}
+
 // ── Keyboard-driven helpers ─────────────────────────────────────────────
 
 pub fn close_active() {
-    let id = STATE.lock().ok().and_then(|guard| guard.as_ref().map(|s| s.active));
+    let id = STATE
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|s| s.active));
     if let Some(id) = id {
         close_tab(id);
     }
@@ -474,6 +701,8 @@ pub fn attach_browser(tab_id: TabId, browser: Browser) {
             Some(tab) => {
                 tab.browser_id = Some(browser.identifier());
                 tab.browser = Some(browser.clone());
+                tab.suspended = false;
+                tab.last_active = Instant::now();
                 Some(active == tab_id)
             }
             None => None,

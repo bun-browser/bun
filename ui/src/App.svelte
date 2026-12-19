@@ -162,6 +162,7 @@
         <div
           class="tab"
           class:active={tab.id === activeId}
+          class:suspended={tab.suspended}
           role="tab"
           aria-selected={tab.id === activeId}
           tabindex="0"
@@ -465,6 +466,14 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+
+  .tab.suspended .tab-glyph {
+    opacity: 0.5;
+  }
+
+  .tab.suspended:not(.active) .tab-title {
+    color: var(--muted);
   }
 
   .tab-close {

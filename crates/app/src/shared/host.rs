@@ -76,6 +76,40 @@ wrap_app! {
         fn render_process_handler(&self) -> Option<RenderProcessHandler> {
             Some(KazeRenderProcessHandler::new())
         }
+
+        fn on_before_command_line_processing(
+            &self,
+            process_type: Option<&CefString>,
+            command_line: Option<&mut CommandLine>,
+        ) {
+            // Browser process only; subprocesses inherit the switches.
+            if process_type.is_some() {
+                return;
+            }
+            let Some(cmd) = command_line else {
+                return;
+            };
+            // Trim Chromium's own background chatter: no phone-home, no
+            // component downloads, no pings/crash reports, no sync, and none
+            // of the server-backed features a minimal browser does not use.
+            for name in [
+                "disable-background-networking",
+                "disable-component-update",
+                "disable-domain-reliability",
+                "no-pings",
+                "disable-breakpad",
+                "disable-sync",
+            ] {
+                cmd.append_switch(Some(&CefString::from(name)));
+            }
+            cmd.append_switch_with_value(
+                Some(&CefString::from("disable-features")),
+                Some(&CefString::from(
+                    "Translate,MediaRouter,OptimizationHints,\
+                     AutofillServerCommunication,InterestFeedContentSuggestions",
+                )),
+            );
+        }
     }
 }
 
@@ -94,7 +128,18 @@ fn on_context_initialized() {
 
     window::enable_dpi_awareness();
     bridge::init_router();
-    tabs::init(super::start_url(&cmd));
+
+    // Session restore: skipped when `--url=` asks for an explicit start page.
+    let start_url = super::start_url(&cmd);
+    let session = if start_url.is_none() {
+        kaze_core::session::Session::load(&tabs::session_file())
+    } else {
+        None
+    };
+    let saved_window = session.as_ref().and_then(|s| s.window);
+    let placement = saved_window.and_then(|w| window::sanitize_bounds(w.x, w.y, w.w, w.h));
+    let start_maximized = saved_window.map(|w| w.maximized).unwrap_or(false);
+    tabs::init(start_url, session);
 
     let ui_url = match ui_server::start(super::resolve_ui_dir(&cmd)) {
         Ok(server) => {
@@ -112,7 +157,7 @@ fn on_context_initialized() {
 
     let width = 1280;
     let height = 800;
-    let hwnd = match window::create_main_window(kaze_core::APP_NAME, width, height) {
+    let hwnd = match window::create_main_window(kaze_core::APP_NAME, width, height, placement) {
         Ok(hwnd) => hwnd,
         Err(err) => {
             eprintln!("[kaze] cannot create main window: {err}");
@@ -158,7 +203,24 @@ fn on_context_initialized() {
     );
 
     window::show_main_window(hwnd);
+    if start_maximized {
+        window::show_main_window_maximized(hwnd);
+    }
+
+    // Periodic memory housekeeping: unload idle / excess content browsers.
+    let mut ticker = SuspendTicker::new();
+    post_delayed_task(ThreadId::UI, Some(&mut ticker), ticker_interval_ms());
+
     host_log("context initialized");
+}
+
+fn ticker_interval_ms() -> i64 {
+    // Tests shorten the idle timeout with KAZE_TAB_IDLE_SECS; poll faster too.
+    if std::env::var_os("KAZE_TAB_IDLE_SECS").is_some() {
+        2_000
+    } else {
+        30_000
+    }
 }
 
 // ── Renderer-side message router ────────────────────────────────────────
@@ -489,6 +551,19 @@ wrap_task! {
     }
 }
 
+// Re-arms itself: unloads tabs that have been idle for too long.
+wrap_task! {
+    struct SuspendTicker;
+
+    impl Task {
+        fn execute(&self) {
+            tabs::suspend_idle_tabs();
+            let mut next = SuspendTicker::new();
+            post_delayed_task(ThreadId::UI, Some(&mut next), ticker_interval_ms());
+        }
+    }
+}
+
 fn on_browser_created(role: Role, browser: Browser) {
     let total = match BROWSERS.lock() {
         Ok(mut browsers) => {
@@ -741,6 +816,8 @@ pub fn on_close_requested() {
         return;
     }
     host_log("close requested");
+    // Final session snapshot while the window still has a valid placement.
+    tabs::save_session();
 
     // The browsers are child windows, so CEF does not own the top-level
     // window: destroying the main window destroys the CEF child windows,
