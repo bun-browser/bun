@@ -320,7 +320,7 @@ fn read_entries(archive_bytes: &[u8]) -> Res<Vec<(String, Vec<u8>)>> {
         if file.is_dir() {
             continue;
         }
-        let name = normalize_entry(file.name())?;
+        let name = normalize_entry(file.name().map_err(zip_err)?.as_ref())?;
         let remaining = MAX_TOTAL_BYTES.saturating_sub(total);
         if file.size() > remaining {
             return Err("archive is too large".into());
@@ -534,9 +534,9 @@ pub fn read_key(archive_bytes: &[u8]) -> Res<KeyBundle> {
 
 // ── Full snapshot ───────────────────────────────────────────────────────
 
-/// Builds a full snapshot archive. A non-empty `password` encrypts the whole
-/// payload (settings, session, cookies, storage) with Argon2id +
-/// XChaCha20-Poly1305; `manifest.json` stays readable.
+/// Builds a full snapshot archive. The payload (settings, session, cookies,
+/// storage) is always encrypted with Argon2id + XChaCha20-Poly1305; a
+/// non-empty `password` is required. `manifest.json` stays readable.
 #[allow(clippy::too_many_arguments)]
 pub fn export_snapshot(
     settings_json: &[u8],
@@ -597,48 +597,41 @@ pub fn export_snapshot(
         payload_entries.push((format!("storage/{safe}"), file.bytes.clone()));
     }
 
-    let password = password.filter(|p| !p.is_empty());
-    match password {
-        None => {
-            let mut entries = vec![("manifest.json".to_string(), manifest_bytes(&manifest)?)];
-            entries.extend(payload_entries);
-            build_zip(&entries, true)
-        }
-        Some(password) => {
-            let inner = build_zip(&payload_entries, true)?;
-            let salt = random_bytes(SALT_LEN)?;
-            let nonce = random_bytes(NONCE_LEN)?;
-            let key = derive_key(password, &salt, KDF_M_COST_KIB, KDF_T_COST, KDF_P_COST)?;
-            let cipher = XChaCha20Poly1305::new(Key::from_slice(&key));
-            let ciphertext = cipher
-                .encrypt(
-                    XNonce::from_slice(&nonce),
-                    Payload {
-                        msg: &inner,
-                        aad: AEAD_AAD,
-                    },
-                )
-                .map_err(|_| "encryption failed".to_string())?;
-            let mut blob = Vec::with_capacity(NONCE_LEN + ciphertext.len());
-            blob.extend_from_slice(&nonce);
-            blob.extend_from_slice(&ciphertext);
+    let Some(password) = password.filter(|p| !p.is_empty()) else {
+        return Err("a password is required to export a full snapshot".into());
+    };
+    let inner = build_zip(&payload_entries, true)?;
+    let salt = random_bytes(SALT_LEN)?;
+    let nonce = random_bytes(NONCE_LEN)?;
+    let key = derive_key(password, &salt, KDF_M_COST_KIB, KDF_T_COST, KDF_P_COST)?;
+    let cipher = XChaCha20Poly1305::new(Key::from_slice(&key));
+    let ciphertext = cipher
+        .encrypt(
+            XNonce::from_slice(&nonce),
+            Payload {
+                msg: &inner,
+                aad: AEAD_AAD,
+            },
+        )
+        .map_err(|_| "encryption failed".to_string())?;
+    let mut blob = Vec::with_capacity(NONCE_LEN + ciphertext.len());
+    blob.extend_from_slice(&nonce);
+    blob.extend_from_slice(&ciphertext);
 
-            manifest.encrypted = true;
-            manifest.cipher = Some(CipherInfo {
-                kdf: "argon2id".to_string(),
-                m_cost: KDF_M_COST_KIB,
-                t_cost: KDF_T_COST,
-                p_cost: KDF_P_COST,
-                salt: to_hex(&salt),
-            });
-            let entries = vec![
-                ("manifest.json".to_string(), manifest_bytes(&manifest)?),
-                ("payload.bin".to_string(), blob),
-            ];
-            // The encrypted blob does not compress; store it as is.
-            build_zip(&entries, false)
-        }
-    }
+    manifest.encrypted = true;
+    manifest.cipher = Some(CipherInfo {
+        kdf: "argon2id".to_string(),
+        m_cost: KDF_M_COST_KIB,
+        t_cost: KDF_T_COST,
+        p_cost: KDF_P_COST,
+        salt: to_hex(&salt),
+    });
+    let entries = vec![
+        ("manifest.json".to_string(), manifest_bytes(&manifest)?),
+        ("payload.bin".to_string(), blob),
+    ];
+    // The encrypted blob does not compress; store it as is.
+    build_zip(&entries, false)
 }
 
 /// Reads (and, when encrypted, decrypts) a full snapshot archive.
@@ -1120,7 +1113,7 @@ mod tests {
             &serde_json::to_vec(&sample_session()).unwrap(),
             &[],
             &[],
-            None,
+            Some("pw"),
             "0.1.0",
             1,
         )
@@ -1129,32 +1122,22 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_round_trip_unencrypted() {
+    fn snapshot_requires_password() {
         let settings_json = serde_json::to_vec(&sample_settings()).unwrap();
         let session_json = serde_json::to_vec(&sample_session()).unwrap();
-        let bytes = export_snapshot(
-            &settings_json,
-            &session_json,
-            &sample_cookies(),
-            &sample_storage(),
-            None,
-            "0.1.0",
-            42,
-        )
-        .unwrap();
-        let manifest = read_manifest(&bytes).unwrap();
-        assert_eq!(manifest.kind, TransferKind::Snapshot);
-        assert!(!manifest.encrypted);
-        assert_eq!(manifest.counts.cookies, 2);
-        assert_eq!(manifest.counts.storage_files, 3);
-        assert!(manifest.counts.history);
-        assert!(manifest.contents.contains(&"history".to_string()));
-
-        let payload = read_snapshot(&bytes, None).unwrap();
-        assert_eq!(payload.settings, sample_settings());
-        assert_eq!(payload.session, sample_session());
-        assert_eq!(payload.cookies, sample_cookies());
-        assert_eq!(payload.storage, sample_storage());
+        for password in [None, Some("")] {
+            let err = export_snapshot(
+                &settings_json,
+                &session_json,
+                &sample_cookies(),
+                &sample_storage(),
+                password,
+                "0.1.0",
+                42,
+            )
+            .unwrap_err();
+            assert!(err.contains("password"), "{err}");
+        }
     }
 
     #[test]
@@ -1171,6 +1154,11 @@ mod tests {
         .unwrap();
         let manifest = read_manifest(&bytes).unwrap();
         assert!(manifest.encrypted);
+        assert_eq!(manifest.kind, TransferKind::Snapshot);
+        assert_eq!(manifest.counts.cookies, 2);
+        assert_eq!(manifest.counts.storage_files, 3);
+        assert!(manifest.counts.history);
+        assert!(manifest.contents.contains(&"history".to_string()));
         let cipher = manifest.cipher.unwrap();
         assert_eq!(cipher.kdf, "argon2id");
         assert_eq!(cipher.salt.len(), SALT_LEN * 2);
@@ -1374,14 +1362,14 @@ mod tests {
             &serde_json::to_vec(&sample_session()).unwrap(),
             &[],
             &storage,
-            None,
+            Some("pw"),
             "0.1.0",
             42,
         )
         .unwrap();
         let manifest = read_manifest(&bytes).unwrap();
         assert!(manifest.contents.contains(&"library".to_string()));
-        let payload = read_snapshot(&bytes, None).unwrap();
+        let payload = read_snapshot(&bytes, Some("pw")).unwrap();
         let library: Vec<StorageFile> = payload
             .storage
             .iter()

@@ -660,6 +660,10 @@ pub fn pick_export_snapshot(password: Option<String>) {
         emit_status(false, "Full snapshots are disabled in ephemeral mode", None, false);
         return;
     }
+    let Some(password) = password.filter(|value| !value.is_empty()) else {
+        emit_status(false, "A password is required to export a full snapshot", None, false);
+        return;
+    };
     let default_name = format!(
         "Bam-Snapshot-{}.bam",
         bam_transfer::date_stamp(bam_transfer::unix_now())
@@ -678,7 +682,6 @@ pub fn pick_export_snapshot(password: Option<String>) {
         emit_status(false, "Could not serialise settings", None, false);
         return;
     };
-    let password = password.filter(|value| !value.is_empty());
     host::host_log("transfer: collecting cookies for snapshot export");
     collect_cookies(move |cookies| {
         host::host_log(&format!(
@@ -688,7 +691,7 @@ pub fn pick_export_snapshot(password: Option<String>) {
         if let Ok(mut guard) = PENDING_EXPORT.lock() {
             *guard = Some(PendingExport {
                 path,
-                password,
+                password: Some(password),
                 settings_json,
                 cookies,
             });

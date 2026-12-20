@@ -738,7 +738,6 @@
   let keyApplyBookmarks = $state(true)
   let keyOpenTabs = $state(true)
   let keyTabsMode = $state<'add' | 'replace'>('add')
-  let snapshotProtect = $state(true)
   let snapshotPassword = $state('')
   let snapshotUnlock = $state('')
   let transferConfirmImport = $state(false)
@@ -1218,12 +1217,12 @@
   }
 
   function pickExportSnapshot() {
-    if (snapshotProtect && !snapshotPassword) {
-      transferError = t('Enter a password or turn off password protection.')
+    if (!snapshotPassword) {
+      transferError = t('Enter the snapshot password.')
       return
     }
     transferError = ''
-    void send({ type: 'pickExportSnapshot', password: snapshotProtect ? snapshotPassword : null })
+    void send({ type: 'pickExportSnapshot', password: snapshotPassword })
   }
 
   function pickImportSnapshot() {
@@ -2296,24 +2295,18 @@
                       <div class="set-row-text">
                         <span class="set-row-label">{t('Everything: settings, tabs, cookies, site storage, history, bookmarks and downloads')}</span>
                         <span class="set-row-hint">
-                          {t('The browser closes and reopens to write a consistent snapshot. Cookies contain site logins — keep the file private or protect it with a password.')}
+                          {t('The browser closes and reopens to write a consistent snapshot. Cookies contain site logins — the file is always encrypted with the password you enter.')}
                         </span>
                       </div>
                       <div class="transfer-password-row">
-                        <label class="transfer-check">
-                          <input type="checkbox" bind:checked={snapshotProtect} />
-                          {t('Protect with a password')}
-                        </label>
-                        {#if snapshotProtect}
-                          <input
-                            class="transfer-input"
-                            type="password"
-                            placeholder={t('Password')}
-                            aria-label={t('Snapshot password')}
-                            autocomplete="off"
-                            bind:value={snapshotPassword}
-                          />
-                        {/if}
+                        <input
+                          class="transfer-input"
+                          type="password"
+                          placeholder={t('Password')}
+                          aria-label={t('Snapshot password')}
+                          autocomplete="off"
+                          bind:value={snapshotPassword}
+                        />
                       </div>
                       <div class="widget-actions">
                         <button class="btn" onclick={pickExportSnapshot}>{t('Export snapshot…')}</button>
