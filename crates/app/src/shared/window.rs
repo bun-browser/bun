@@ -32,8 +32,9 @@ mod imp {
     use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Shell::{
-        SHBrowseForFolderW, SHGetPathFromIDListW, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS,
-        BROWSEINFOW,
+        SHAppBarMessage, SHBrowseForFolderW, SHGetPathFromIDListW, ABE_BOTTOM, ABE_LEFT,
+        ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAREX, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA,
+        BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW,
     };
     use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
@@ -46,10 +47,12 @@ mod imp {
         HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOP, ICON_BIG, ICON_SMALL, IDC_ARROW,
         IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE, MINMAXINFO, NCCALCSIZE_PARAMS,
         SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-        SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
-        SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNA, WNDCLASSEXW,
-        WM_ACTIVATE, WM_CLOSE, WM_GETMINMAXINFO, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN,
-        WM_SETICON, WM_SIZE, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_MAXIMIZE,
+        SPI_GETWORKAREA, SPI_SETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+        SW_SHOWMAXIMIZED, SW_SHOWNA, WNDCLASSEXW, WM_ACTIVATE, WM_CLOSE, WM_DISPLAYCHANGE,
+        WM_GETMINMAXINFO, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SETICON,
+        WM_SETTINGCHANGE, WM_SIZE, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW,
+        WS_MAXIMIZE,
         WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
 
@@ -119,6 +122,124 @@ mod imp {
             return RESIZE_GRIP;
         }
         ((RESIZE_GRIP * dpi as i32 + 48) / 96).max(4)
+    }
+
+    /// Thickness (physical px) a maximized window leaves free along an
+    /// auto-hide taskbar edge. An auto-hide taskbar reserves no work area
+    /// (`rcWork == rcMonitor`), so a frameless window clamped to the work area
+    /// covers the whole monitor; the shell then treats it as a fullscreen app
+    /// and suppresses auto-hide reveal-on-hover, making the taskbar
+    /// unreachable by mouse. Leaving a thin sliver keeps the reveal alive —
+    /// the same workaround Chromium uses (`kAutoHideTaskbarThicknessPx`).
+    const AUTO_HIDE_TASKBAR_INSET: i32 = 2;
+
+    const EDGE_LEFT: u32 = 1;
+    const EDGE_TOP: u32 = 2;
+    const EDGE_RIGHT: u32 = 4;
+    const EDGE_BOTTOM: u32 = 8;
+
+    /// Insets `rect` by `thickness` on every edge marked in `edges`.
+    fn inset_autohide_edges(rect: &mut RECT, edges: u32, thickness: i32) {
+        if edges & EDGE_LEFT != 0 {
+            rect.left += thickness;
+        }
+        if edges & EDGE_TOP != 0 {
+            rect.top += thickness;
+        }
+        if edges & EDGE_RIGHT != 0 {
+            rect.right -= thickness;
+        }
+        if edges & EDGE_BOTTOM != 0 {
+            rect.bottom -= thickness;
+        }
+    }
+
+    /// Cached `(monitor rect, edges)` result of the shell query: `WM_GETMINMAXINFO`
+    /// fires continuously while dragging/resizing, and each `SHAppBarMessage`
+    /// round-trips to the taskbar. Invalidated on work-area/display changes.
+    static AUTOHIDE_CACHE: Mutex<Option<((i32, i32, i32, i32), u32)>> = Mutex::new(None);
+
+    /// Bitmask of monitor edges that currently host an auto-hide appbar (the
+    /// Windows taskbar). Returns 0 when auto-hide is off anywhere, so the
+    /// common case stays a no-op.
+    fn autohide_edges(monitor_rect: &RECT) -> u32 {
+        let key = (
+            monitor_rect.left,
+            monitor_rect.top,
+            monitor_rect.right,
+            monitor_rect.bottom,
+        );
+        if let Ok(guard) = AUTOHIDE_CACHE.lock() {
+            if let Some((cached_key, edges)) = *guard {
+                if cached_key == key {
+                    return edges;
+                }
+            }
+        }
+        let edges = unsafe { query_autohide_edges(monitor_rect) };
+        if let Ok(mut guard) = AUTOHIDE_CACHE.lock() {
+            *guard = Some((key, edges));
+        }
+        edges
+    }
+
+    unsafe fn query_autohide_edges(monitor_rect: &RECT) -> u32 {
+        let mut abd: APPBARDATA = std::mem::zeroed();
+        abd.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
+        if (SHAppBarMessage(ABM_GETSTATE, &mut abd) as u32) & ABS_AUTOHIDE == 0 {
+            return 0;
+        }
+        let mut edges = 0;
+        for (edge, bit) in [
+            (ABE_LEFT, EDGE_LEFT),
+            (ABE_TOP, EDGE_TOP),
+            (ABE_RIGHT, EDGE_RIGHT),
+            (ABE_BOTTOM, EDGE_BOTTOM),
+        ] {
+            let mut query: APPBARDATA = std::mem::zeroed();
+            query.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
+            query.uEdge = edge;
+            query.rc = *monitor_rect;
+            if SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut query) != 0 {
+                edges |= bit;
+            }
+        }
+        edges
+    }
+
+    /// The rectangle a maximized (non-fullscreen) window should occupy on the
+    /// given monitor: the work area, minus a sliver on auto-hide taskbar edges.
+    fn maximized_work_area(info: &MONITORINFO) -> RECT {
+        let mut work = info.rcWork;
+        let edges = autohide_edges(&info.rcMonitor);
+        inset_autohide_edges(&mut work, edges, AUTO_HIDE_TASKBAR_INSET);
+        work
+    }
+
+    /// Re-applies the maximized rectangle after the work area, taskbar state
+    /// or monitor layout changed (e.g. auto-hide toggled while maximized).
+    fn refresh_maximized_bounds(hwnd: HWND) {
+        unsafe {
+            if IsZoomed(hwnd) == 0 || FULLSCREEN_HWND.load(Ordering::SeqCst) == hwnd as isize {
+                return;
+            }
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(monitor, &mut info) == 0 {
+                return;
+            }
+            let r = maximized_work_area(&info);
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
     }
 
     /// `WM_NCHITTEST` for the frameless window: the client area covers the
@@ -193,7 +314,11 @@ mod imp {
                     info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
                     if GetMonitorInfoW(monitor, &mut info) != 0 {
                         let params = &mut *(lparam as *mut NCCALCSIZE_PARAMS);
-                        params.rgrc[0] = if fullscreen { info.rcMonitor } else { info.rcWork };
+                        params.rgrc[0] = if fullscreen {
+                            info.rcMonitor
+                        } else {
+                            maximized_work_area(&info)
+                        };
                     }
                 }
                 0
@@ -207,11 +332,12 @@ mod imp {
                     let mut info: MONITORINFO = std::mem::zeroed();
                     info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
                     if GetMonitorInfoW(monitor, &mut info) != 0 {
+                        let work = maximized_work_area(&info);
                         let mmi = &mut *(lparam as *mut MINMAXINFO);
-                        mmi.ptMaxPosition.x = info.rcWork.left - info.rcMonitor.left;
-                        mmi.ptMaxPosition.y = info.rcWork.top - info.rcMonitor.top;
-                        mmi.ptMaxSize.x = info.rcWork.right - info.rcWork.left;
-                        mmi.ptMaxSize.y = info.rcWork.bottom - info.rcWork.top;
+                        mmi.ptMaxPosition.x = work.left - info.rcMonitor.left;
+                        mmi.ptMaxPosition.y = work.top - info.rcMonitor.top;
+                        mmi.ptMaxSize.x = work.right - work.left;
+                        mmi.ptMaxSize.y = work.bottom - work.top;
                     }
                     let mmi = &mut *(lparam as *mut MINMAXINFO);
                     mmi.ptMinTrackSize.x = 420;
@@ -229,6 +355,16 @@ mod imp {
                 }
                 host::on_window_resized(hwnd as isize, width, height);
                 0
+            }
+            WM_SETTINGCHANGE | WM_DISPLAYCHANGE => {
+                let result = DefWindowProcW(hwnd, msg, wparam, lparam);
+                if let Ok(mut guard) = AUTOHIDE_CACHE.lock() {
+                    *guard = None;
+                }
+                if msg == WM_DISPLAYCHANGE || wparam == SPI_SETWORKAREA as WPARAM {
+                    refresh_maximized_bounds(hwnd);
+                }
+                result
             }
             WM_CLOSE => {
                 host::on_close_requested(hwnd as isize);
@@ -1356,6 +1492,51 @@ mod imp {
             } else {
                 dpi as f32 / 96.0
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn reframe(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+            RECT {
+                left,
+                top,
+                right,
+                bottom,
+            }
+        }
+
+        #[test]
+        fn no_autohide_edges_leaves_rect_untouched() {
+            let mut r = reframe(0, 0, 1920, 1080);
+            inset_autohide_edges(&mut r, 0, AUTO_HIDE_TASKBAR_INSET);
+            assert_eq!((r.left, r.top, r.right, r.bottom), (0, 0, 1920, 1080));
+        }
+
+        #[test]
+        fn autohide_edge_insets_only_matching_side() {
+            let mut bottom = reframe(0, 0, 1920, 1080);
+            inset_autohide_edges(&mut bottom, EDGE_BOTTOM, AUTO_HIDE_TASKBAR_INSET);
+            assert_eq!(
+                (bottom.left, bottom.top, bottom.right, bottom.bottom),
+                (0, 0, 1920, 1080 - AUTO_HIDE_TASKBAR_INSET)
+            );
+
+            let mut top_left = reframe(0, 0, 1920, 1080);
+            inset_autohide_edges(&mut top_left, EDGE_TOP | EDGE_LEFT, AUTO_HIDE_TASKBAR_INSET);
+            assert_eq!(
+                (top_left.left, top_left.top, top_left.right, top_left.bottom),
+                (AUTO_HIDE_TASKBAR_INSET, AUTO_HIDE_TASKBAR_INSET, 1920, 1080)
+            );
+
+            let mut right = reframe(0, 0, 1920, 1080);
+            inset_autohide_edges(&mut right, EDGE_RIGHT, AUTO_HIDE_TASKBAR_INSET);
+            assert_eq!(
+                (right.left, right.top, right.right, right.bottom),
+                (0, 0, 1920 - AUTO_HIDE_TASKBAR_INSET, 1080)
+            );
         }
     }
 }
