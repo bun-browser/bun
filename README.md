@@ -195,13 +195,16 @@
     навигацией; открывается из меню «⋮» или по Ctrl+,; активный
     контент-браузер скрывается (`SetOverlay`), закрытие — X, Esc, клик по
     фону; при смене вкладки/навигации диалог закрывается;
-    - General: **выбор раскладки карточками-превью** (Top tabs / Sidebar
+    - General: язык интерфейса и документации (**Language**) и выбор
+      поисковика (**Search engine**);
+    - Appearance: вся визуальная кастомизация в одном разделе — тема/акцент/
+      поверхность, **выбор раскладки карточками-превью** (Top tabs / Sidebar
       left / Sidebar right — миниатюры окна, как в Zen), ширина сайдбара,
-      «Reset to defaults»;
-    - Appearance: высота тулбара 36–64 px, высота вкладок 28–48 px,
-      переключатели «Show the new tab button», «New tab button at the bottom»
-      (переносит «+ New tab» вниз сайдбара в Left/Right-раскладках; в Top
-      остаётся в полосе вкладок) и «Always show tab close buttons»;
+      высота тулбара 36–64 px, высота вкладок 28–48 px, переключатели «Show
+      the new tab button», «New tab button at the bottom» (переносит
+      «+ New tab» вниз сайдбара в Left/Right-раскладках; в Top остаётся в
+      полосе вкладок), «Always show tab close buttons», «Show support button»
+      и «Restore default layout»;
     - Widgets: карточка Shield (счётчик, пауза на сайте / везде, статус),
       «Pin Shield to the sidebar»;
     - Privacy & Security: мастер-переключатель Shield, сводка защит, «Filter
@@ -406,7 +409,7 @@
   <code>.json`): `en`, `zh-CN`, `hi`, `es`, `ar`, `fr`, `bn`, `ru`, `pt-BR`,
   `ur`, `id`, `de`, `ja`, `sw`, `mr`, `te`, `tr`, `ta`, `ko`, `vi`, `fa`,
   `it`, `th`, `pl`, `uk`, `nl`, `ms`, `fil`, `gu`, `kn`; английский — источник
-  и fallback по каждому ключу. Settings → **Language** предлагает «System
+  и fallback по каждому ключу. Settings → **General** → **Language** предлагает «System
   default» (определяется по языку Chromium/ОС с маппингом `zh-*` → `zh-CN`,
   `pt-*` → `pt-BR`, `tl` → `fil`) и 30 языков с названиями на родном языке;
   выбор хранится в `settings.json` (`language`, по умолчанию `system`;
@@ -449,7 +452,7 @@
   подмножестве API со ссылкой на Help; пустые состояния History/Downloads/
   Bookmarks/Extensions объясняют, что здесь появится. В Shortcuts перечислены
   все реальные сочетания (включая Ctrl+Shift+E, F3/Shift+F3, F11, Alt+F4).
-- **Поисковики — готово:** Settings → **Search** (отдельный раздел): карточки
+- **Поисковики — готово:** Settings → **General** → **Search engine**: карточки
   Google (по умолчанию), DuckDuckGo, Startpage, Swisscows, Perplexity,
   Yahoo! JAPAN. Выбор сохраняется в `settings.json` (`search_engine`), shell
   использует его для не-URL запросов из омнибокса (`bam_core::url::

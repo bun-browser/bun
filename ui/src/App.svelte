@@ -209,9 +209,7 @@
     | 'appearance'
     | 'widgets'
     | 'transfer'
-    | 'search'
     | 'privacy'
-    | 'language'
     | 'shortcuts'
     | 'help'
     | 'about'
@@ -260,9 +258,7 @@
     { id: 'appearance', label: 'Appearance', icon: 'appearance' },
     { id: 'widgets', label: 'Widgets', icon: 'widgets' },
     { id: 'transfer', label: 'Transfer & Backup', icon: 'transfer' },
-    { id: 'search', label: 'Search', icon: 'search', bottom: true },
     { id: 'privacy', label: 'Privacy & Security', icon: 'privacy', bottom: true },
-    { id: 'language', label: 'Language', icon: 'language', bottom: true },
     { id: 'shortcuts', label: 'Shortcuts', icon: 'shortcuts', bottom: true },
     { id: 'help', label: 'Help & Guide', icon: 'help', bottom: true },
     { id: 'about', label: 'About', icon: 'about', bottom: true },
@@ -271,8 +267,35 @@
   const secondaryNav = SETTINGS_NAV.filter((n) => n.bottom)
 
   const SETTINGS_ITEMS: SettingItem[] = [
+    // General: language, search and other non-visual browser preferences.
     {
       cat: 'general',
+      group: 'Language',
+      kind: 'language',
+      label: 'Language',
+      hint: 'Interface and guide language. Arabic, Urdu and Persian use a right-to-left layout.',
+      keywords: 'language locale english chinese hindi spanish arabic french bengali russian portuguese urdu indonesian german japanese swahili marathi telugu turkish tamil korean vietnamese persian italian thai polish ukrainian dutch malay filipino gujarati kannada',
+    },
+    {
+      cat: 'general',
+      group: 'Search',
+      kind: 'search',
+      label: 'Search engine',
+      hint: 'Used by the address bar when the input is not a URL',
+      keywords: 'search engine google duckduckgo startpage swisscows perplexity yahoo japan web search',
+    },
+    // Appearance: all visual customization (theme, layout, sidebar, bars,
+    // tabs and interface switches) in one dedicated section.
+    {
+      cat: 'appearance',
+      group: 'Color & finish',
+      kind: 'theme',
+      label: 'Theme',
+      hint: 'Accent color and surface finish of the browser chrome',
+      keywords: 'accent color theme style matte glass pastel ribbed texture finish palette',
+    },
+    {
+      cat: 'appearance',
       group: 'Layout',
       kind: 'layout',
       id: 'sidebarSide',
@@ -281,7 +304,7 @@
       keywords: 'top classic tabs horizontal left right side placement layout',
     },
     {
-      cat: 'general',
+      cat: 'appearance',
       group: 'Sidebar',
       kind: 'range',
       id: 'sidebarWidth',
@@ -291,22 +314,6 @@
       min: UI_LIMITS.sidebarWidth.min,
       max: UI_LIMITS.sidebarWidth.max,
       step: 2,
-    },
-    {
-      cat: 'general',
-      group: 'Reset',
-      kind: 'action',
-      label: 'Restore default layout',
-      hint: 'Tabs on top (classic) · toolbar 44 px · tabs 36 px',
-      keywords: 'reset defaults restore',
-    },
-    {
-      cat: 'appearance',
-      group: 'Color & finish',
-      kind: 'theme',
-      label: 'Theme',
-      hint: 'Accent color and surface finish of the browser chrome',
-      keywords: 'accent color theme style matte glass pastel ribbed texture finish palette',
     },
     {
       cat: 'appearance',
@@ -369,12 +376,12 @@
       keywords: 'support donate donation bitcoin ethereum crypto heart tip',
     },
     {
-      cat: 'language',
-      group: 'Language',
-      kind: 'language',
-      label: 'Language',
-      hint: 'Interface and guide language. Arabic, Urdu and Persian use a right-to-left layout.',
-      keywords: 'language locale english chinese hindi spanish arabic french bengali russian portuguese urdu indonesian german japanese swahili marathi telugu turkish tamil korean vietnamese persian italian thai polish ukrainian dutch malay filipino gujarati kannada',
+      cat: 'appearance',
+      group: 'Reset',
+      kind: 'action',
+      label: 'Restore default layout',
+      hint: 'Tabs on top (classic) · toolbar 44 px · tabs 36 px',
+      keywords: 'reset defaults restore',
     },
     {
       cat: 'widgets',
@@ -391,14 +398,6 @@
       label: 'Pin Shield to the sidebar',
       hint: 'Keep the compact shield widget at the bottom of the sidebar',
       keywords: 'widget shield pinned sidebar',
-    },
-    {
-      cat: 'search',
-      group: 'Search',
-      kind: 'search',
-      label: 'Search engine',
-      hint: 'Used by the address bar when the input is not a URL',
-      keywords: 'search engine google duckduckgo startpage swisscows perplexity yahoo japan web search',
     },
     {
       cat: 'privacy',
@@ -932,9 +931,7 @@
       'appearance',
       'widgets',
       'transfer',
-      'search',
       'privacy',
-      'language',
       'shortcuts',
       'help',
       'about',
@@ -2325,7 +2322,7 @@
                   <div class="widget-actions about-actions">
                     <button class="btn" onclick={copyDiagnostics}>{diagnosticsCopied ? t('Diagnostics copied') : t('Copy diagnostics')}</button>
                     <button class="btn" onclick={() => pickSettingsTab('help')}>{t('Help & Guide')}</button>
-                    <button class="btn" onclick={() => pickSettingsTab('language')}>{t('Language')}</button>
+                    <button class="btn" onclick={() => pickSettingsTab('general')}>{t('Language')}</button>
                   </div>
                   <h3 class="set-group">{t('Credits & licenses')}</h3>
                   <div class="set-card about-credits-card">
