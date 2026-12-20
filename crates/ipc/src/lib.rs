@@ -472,8 +472,6 @@ pub enum ShellEvent {
         language: String,
         /// True in `--ephemeral` / `--private` sessions.
         ephemeral: bool,
-        /// True in a developer build (engine/framework labels are shown).
-        dev: bool,
     },
     /// The bookmark list changed (toggle / rename / delete / sync).
     BookmarksChanged { bookmarks: Vec<BookmarkInfo> },
@@ -586,7 +584,6 @@ mod tests {
             send_dnt: false,
             language: "ru".into(),
             ephemeral: false,
-            dev: false,
         };
         let json = serde_json::to_string(&ev).unwrap();
         assert!(json.starts_with(r#"{"type":"uiChanged""#), "{json}");
@@ -597,7 +594,6 @@ mod tests {
         assert!(json.contains("\"sendDnt\":false"), "{json}");
         assert!(json.contains("\"language\":\"ru\""), "{json}");
         assert!(json.contains("\"ephemeral\":false"), "{json}");
-        assert!(json.contains("\"dev\":false"), "{json}");
         assert_eq!(serde_json::from_str::<ShellEvent>(&json).unwrap(), ev);
 
         let bookmarks = ShellEvent::BookmarksChanged {

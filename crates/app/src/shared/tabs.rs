@@ -404,7 +404,6 @@ pub fn emit_ui_state() {
         send_dnt: snapshot.5,
         language: snapshot.6,
         ephemeral: host::is_ephemeral(),
-        dev: super::dev_build(),
     });
 }
 

@@ -28,9 +28,6 @@ path = "src/bin/bam_helper.rs"
 [features]
 default = ["sandbox"]
 sandbox = ["cef/sandbox"]
-# Developer edition: shows implementation/tech details in the UI (engine,
-# frameworks, pre-release label) that are hidden in the normal release build.
-dev = []
 
 [package.metadata.cef.bundle]
 helper_name = "bam_helper"

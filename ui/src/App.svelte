@@ -63,7 +63,6 @@
   let supportCopiedTimer: ReturnType<typeof setTimeout> | undefined
   let historySearch = $state('')
   let ephemeral = $state(false)
-  let dev = $state(false)
   let network = $state<NetworkSettings>({ ...DEFAULT_NETWORK })
   let networkStatus = $state<NetworkStatus | null>(null)
   let networkError = $state('')
@@ -1073,8 +1072,8 @@
 
   function copyDiagnostics() {
     const lines = [
-      `Bam 0.1${dev ? ' (pre-release)' : ''}`,
-      ...(dev
+      `Bam 0.1${__BAM_DEV__ ? ' (pre-release)' : ''}`,
+      ...(__BAM_DEV__
         ? [
             `Engine: Chromium 156 via CEF 156.7.0`,
             `Interface: Svelte 5 · Rust shell · adblock-rust`,
@@ -1300,7 +1299,6 @@
       downloadsAsk = event.downloadsAsk
       if (event.language) applyLanguage(event.language)
       ephemeral = !!event.ephemeral
-      dev = !!event.dev
       return
     }
     if (event.type === 'bookmarksChanged') {
@@ -2401,16 +2399,16 @@
                     </div>
                     <div class="about-hero-text">
                       <h3>Bam</h3>
-                      <span class="about-version">0.1{#if dev} · {t('Pre-release')}{/if}</span>
+                      <span class="about-version">0.1{#if __BAM_DEV__} · Pre-release{/if}</span>
                       <p>{t('Bam is free software built with care. No account, no telemetry, no cloud.')}</p>
                     </div>
                   </div>
                   <div class="set-card about-facts">
-                    {#if dev}
+                    {#if __BAM_DEV__}
                       <div class="set-row">
                         <div class="set-row-text">
-                          <span class="set-row-label">{t('Web engine')}</span>
-                          <span class="set-row-hint">{t('Chromium 156 via CEF 156.7.0')}</span>
+                          <span class="set-row-label">Web engine</span>
+                          <span class="set-row-hint">Chromium 156 via CEF 156.7.0</span>
                         </div>
                         <span class="set-status">CEF 156</span>
                       </div>
@@ -3145,7 +3143,7 @@
             <h1 class="backdrop-title">Bam</h1>
             <p class="backdrop-tagline">{t('a quiet browser')}</p>
           </div>
-          {#if dev}
+          {#if __BAM_DEV__}
             <div class="backdrop-foot">CEF 156 · Svelte 5 · Rust shell</div>
           {/if}
         </div>
@@ -3310,7 +3308,9 @@
           <span>{t('Zen-style sidebar, split view, soft themes and 30 languages.')}</span>
         </div>
       </div>
-      <p class="welcome-note">{t('This is a pre-release build. Some browser features are intentionally limited.')}</p>
+      {#if __BAM_DEV__}
+        <p class="welcome-note">This is a pre-release build. Some browser features are intentionally limited.</p>
+      {/if}
       <div class="welcome-actions">
         <button class="btn" type="button" onclick={openHelp}>{t('Open Help & Guide')}</button>
         <button class="btn primary" type="button" bind:this={welcomeBtnEl} onclick={closeWelcome}>{t('Get started')}</button>

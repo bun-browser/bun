@@ -204,7 +204,6 @@ export type ShellEvent =
       sendDnt: boolean
       language: string
       ephemeral: boolean
-      dev: boolean
     }
   | { type: 'bookmarksChanged'; bookmarks: BookmarkInfo[] }
   | { type: 'historyChanged'; entries: HistoryEntryInfo[] }
