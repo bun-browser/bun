@@ -2,47 +2,61 @@
 ;
 ; Build the release bundle first (scripts\build-release.ps1), then compile:
 ;   ISCC.exe bam.iss
+; (or run scripts\build-installer.ps1 which does both).
 ; The output is a single `BamSetup-<version>.exe` in `scripts\installer\Output`.
 ;
-; Per-user install by default (no admin prompt), with an optional admin
-; override for machine-wide installs.
+; Per-user install (no admin prompt), with a dark wizard styled after Bam.
 
 #define AppName "Bam"
 #define AppVersion "0.1"
 #define AppPublisher "Bam"
 #define AppExeName "bam.exe"
+#define BamDark "#14161f"
 
 [Setup]
 AppId={{7F9E6B4A-3D2C-4A1E-9B8D-2E5F4C6A1B0D}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}
+AppCopyright=© {#AppPublisher}
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
-; Per-user install by default; let the user opt into an admin install if they
-; explicitly want it machine-wide.
+; Per-user install by default (no UAC); users can still change the folder.
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=Output
 OutputBaseFilename=BamSetup-{#AppVersion}
-Compression=lzma2/max
+Compression=lzma2/ultra64
 SolidCompression=yes
-WizardStyle=modern
-; The window/taskbar icon ships inside the bundle under ui\.
+; Dark modern wizard matching Bam's matte theme, with dark title bar and no
+; bevel lines; page background = Bam's #14161f.
+WizardStyle=modern dark hidebevels includetitlebar
+WizardBackColor={#BamDark}
+WizardImageBackColor={#BamDark}
+WizardImageFile=bam-wizard.png
+WizardSmallImageFile=bam-wizard-small.png
+WizardImageStretch=yes
 SetupIconFile=..\..\target\bundle\ui\bam.ico
 UninstallDisplayIcon={app}\ui\bam.ico
 UninstallDisplayName={#AppName}
-; Inno generates a complete uninstaller from these entries automatically.
 DisableProgramGroupPage=yes
+; Third-party license attribution (Agree to continue).
+LicenseFile=..\..\LICENSES.txt
+VersionInfoVersion=0.1.0.0
+VersionInfoProductVersion=0.1.0.0
+VersionInfoProductName={#AppName}
+VersionInfoCompany={#AppPublisher}
+VersionInfoDescription={#AppName} Setup
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
+Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional shortcuts:"
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-; The entire portable bundle (CEF runtime, UI, filter lists, LICENSES.txt).
+; The release bundle (CEF runtime, UI, filter lists, LICENSES.txt).
 Source: "..\..\target\bundle\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
@@ -50,4 +64,4 @@ Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\ui\bam.ico"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#AppExeName}"; Description: "Run {#AppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent

@@ -60,6 +60,25 @@ fn bundle(release: bool) {
         }
     }
 
+    // Trim the CEF runtime: drop the hundreds of Chromium locale paks the
+    // custom UI does not need (keep the main fallback locales), and drop the
+    // D3D12/DXIL shader compiler (ANGLE's D3D11 path uses d3dcompiler_47.dll;
+    // dxcompiler.dll is only for D3D12/WebGPU shader compilation).
+    const KEEP_LOCALES: &[&str] = &["en-US.pak", "en-GB.pak", "ru.pak", "ja.pak"];
+    if let Ok(entries) = std::fs::read_dir(out.join("locales")) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let keep = name
+                .to_str()
+                .map(|s| KEEP_LOCALES.contains(&s))
+                .unwrap_or(false);
+            if !keep && entry.path().is_file() {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    let _ = std::fs::remove_file(out.join("dxcompiler.dll"));
+
     // The UI bundle (`ui/dist`) is served by the loopback UI server from
     // `<bundle>/ui`; `bam.ico` from the same directory becomes the window
     // (taskbar) icon.
