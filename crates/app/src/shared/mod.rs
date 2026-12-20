@@ -184,6 +184,11 @@ pub fn run_main(main_args: &MainArgs, cmd_line: &CommandLine, sandbox_info: *mut
         return;
     }
 
+    // Set Bam's own taskbar/notification identity before any window exists
+    // (the launcher is CEF's bootstrap.exe, which has no AUMID of its own).
+    #[cfg(target_os = "windows")]
+    window::set_app_user_model_id("Bam.Browser");
+
     // `--ephemeral` (alias `--private`): a throw-away profile in the temp
     // directory, wiped after shutdown. Nothing is read from or written to the
     // persistent profile (no session restore, no saved settings).

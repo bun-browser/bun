@@ -32,9 +32,10 @@ mod imp {
     use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Shell::{
-        SHAppBarMessage, SHBrowseForFolderW, SHGetPathFromIDListW, ABE_BOTTOM, ABE_LEFT,
-        ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAREX, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA,
-        BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW,
+        SetCurrentProcessExplicitAppUserModelID, SHAppBarMessage, SHBrowseForFolderW,
+        SHGetPathFromIDListW, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAREX,
+        ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS,
+        BROWSEINFOW,
     };
     use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
@@ -406,6 +407,16 @@ mod imp {
     pub fn enable_dpi_awareness() {
         unsafe {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+    }
+
+    /// Explicit AppUserModelID: groups the taskbar button, jump list and
+    /// notifications under Bam's own identity instead of the CEF bootstrap
+    /// launcher's. Must be called before the first window is created.
+    pub fn set_app_user_model_id(id: &str) {
+        unsafe {
+            let wide_id = wide(id);
+            let _ = SetCurrentProcessExplicitAppUserModelID(wide_id.as_ptr());
         }
     }
 

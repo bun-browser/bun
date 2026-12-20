@@ -10,6 +10,9 @@
 //! including the icons) is copied to `target/bundle/ui`, where the loopback
 //! UI server and the window icon loader pick it up.
 
+#[cfg(target_os = "windows")]
+mod brand;
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let cmd = args.next().unwrap_or_default();
@@ -116,6 +119,19 @@ fn bundle(release: bool) {
         }
     } else {
         eprintln!("warning: {} not found, bundling without filter lists", lists_src.display());
+    }
+
+    // The launcher is CEF's generic bootstrap.exe renamed to bam.exe; replace
+    // its CEF icon and version info with Bam's so Task Manager and Explorer
+    // show "Bam" and the bunny icon.
+    let ico = ui_src.join("bam.ico");
+    if ico.is_file() {
+        if let Err(err) = brand::brand_executable(std::path::Path::new(&exe), &ico) {
+            eprintln!("failed to brand bam.exe: {err}");
+            std::process::exit(1);
+        }
+    } else {
+        eprintln!("warning: {} not found, bam.exe keeps the CEF icon/version", ico.display());
     }
 
     // Third-party license attribution (LICENSES.txt) next to the executable.
