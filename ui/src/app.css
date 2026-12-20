@@ -59,6 +59,8 @@
   --accent-ink: #10121a;
   --danger: #ff8a8a;
   --success: #7fe0a5;
+  --support-heart: #ff8c9c;
+  --support-heart-strong: #ff6f84;
 
   /* Finish tokens, overridden per data-surface below. Gradients use several
      gentle stops and wide, low-opacity transitions instead of hard stops. */
@@ -69,7 +71,11 @@
     linear-gradient(180deg, #131622 0%, #11131c 55%, #10121a 100%);
   --sidebar-grad: linear-gradient(180deg, #1a1d2b 0%, #181b28 42%, var(--sidebar) 70%, #141621 100%);
   --backdrop-grad:
-    radial-gradient(1100px 600px at 50% 20%, color-mix(in srgb, var(--accent) 11%, transparent) 0%, transparent 76%),
+    radial-gradient(460px 320px at 0% 0%, color-mix(in srgb, var(--accent) 12.6%, transparent) 0%, color-mix(in srgb, var(--accent) 5.6%, transparent) 38%, transparent 72%),
+    radial-gradient(460px 320px at 100% 0%, color-mix(in srgb, var(--accent) 11.2%, transparent) 0%, color-mix(in srgb, var(--accent) 4.9%, transparent) 38%, transparent 72%),
+    radial-gradient(460px 320px at 0% 100%, color-mix(in srgb, var(--accent) 9.8%, transparent) 0%, color-mix(in srgb, var(--accent) 4.2%, transparent) 38%, transparent 72%),
+    radial-gradient(460px 320px at 100% 100%, color-mix(in srgb, var(--accent) 11.2%, transparent) 0%, color-mix(in srgb, var(--accent) 4.9%, transparent) 38%, transparent 72%),
+    radial-gradient(1100px 600px at 50% 20%, color-mix(in srgb, var(--accent) 11%, transparent) 0%, color-mix(in srgb, var(--accent) 5%, transparent) 44%, transparent 78%),
     linear-gradient(180deg, #121521 0%, #10121a 60%, #0e1017 100%);
   --chrome-blur: none;
   --ribs: none;
@@ -97,7 +103,11 @@
   --panel-grad: #10121a;
   --sidebar-grad: var(--sidebar);
   --backdrop-grad:
-    radial-gradient(760px 400px at 50% 26%, color-mix(in srgb, var(--accent) 9%, transparent) 0%, transparent 76%),
+    radial-gradient(460px 320px at 0% 0%, color-mix(in srgb, var(--accent) 9.8%, transparent) 0%, color-mix(in srgb, var(--accent) 4.2%, transparent) 38%, transparent 72%),
+    radial-gradient(460px 320px at 100% 0%, color-mix(in srgb, var(--accent) 8.4%, transparent) 0%, color-mix(in srgb, var(--accent) 3.5%, transparent) 38%, transparent 72%),
+    radial-gradient(460px 320px at 0% 100%, color-mix(in srgb, var(--accent) 8.4%, transparent) 0%, color-mix(in srgb, var(--accent) 3.5%, transparent) 38%, transparent 72%),
+    radial-gradient(460px 320px at 100% 100%, color-mix(in srgb, var(--accent) 9.8%, transparent) 0%, color-mix(in srgb, var(--accent) 4.2%, transparent) 38%, transparent 72%),
+    radial-gradient(760px 400px at 50% 26%, color-mix(in srgb, var(--accent) 9%, transparent) 0%, color-mix(in srgb, var(--accent) 4%, transparent) 44%, transparent 78%),
     #10121a;
   --shadow-strong: 0 18px 54px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(0, 0, 0, 0.40);
   --chrome-panel:
@@ -124,8 +134,11 @@
     linear-gradient(180deg, rgba(25, 30, 47, 0.70) 0%, rgba(19, 23, 37, 0.68) 52%, rgba(14, 17, 28, 0.66) 100%);
   --sidebar-grad: linear-gradient(180deg, rgba(35, 41, 62, 0.60) 0%, rgba(25, 30, 46, 0.58) 48%, rgba(18, 22, 35, 0.56) 100%);
   --backdrop-grad:
-    radial-gradient(1100px 620px at 50% 22%, color-mix(in srgb, var(--accent) 22%, transparent) 0%, transparent 76%),
-    radial-gradient(820px 520px at 82% 90%, color-mix(in srgb, #b99cff 12%, transparent) 0%, transparent 74%),
+    radial-gradient(460px 320px at 0% 0%, color-mix(in srgb, var(--accent) 19.6%, transparent) 0%, color-mix(in srgb, var(--accent) 8.4%, transparent) 38%, transparent 72%),
+    radial-gradient(460px 320px at 100% 0%, color-mix(in srgb, #b99cff 16.8%, transparent) 0%, color-mix(in srgb, #b99cff 7%, transparent) 38%, transparent 72%),
+    radial-gradient(460px 320px at 0% 100%, color-mix(in srgb, #b99cff 15.4%, transparent) 0%, color-mix(in srgb, #b99cff 6.3%, transparent) 38%, transparent 72%),
+    radial-gradient(460px 320px at 100% 100%, color-mix(in srgb, var(--accent) 18.2%, transparent) 0%, color-mix(in srgb, var(--accent) 7.7%, transparent) 38%, transparent 72%),
+    radial-gradient(1100px 620px at 50% 22%, color-mix(in srgb, var(--accent) 22%, transparent) 0%, color-mix(in srgb, var(--accent) 10%, transparent) 44%, transparent 78%),
     linear-gradient(180deg, rgba(17, 20, 33, 0.88) 0%, rgba(13, 16, 25, 0.84) 56%, rgba(10, 12, 20, 0.82) 100%);
   --shadow-strong: 0 30px 90px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.12);
   --chrome-blur: blur(18px) saturate(1.25);
@@ -160,8 +173,11 @@
     color-mix(in srgb, #ffb7d5 5%, #2a2337) 48%,
     #241e2f 100%);
   --backdrop-grad:
-    radial-gradient(1000px 560px at 50% 24%, color-mix(in srgb, var(--accent) 17%, transparent) 0%, transparent 76%),
-    radial-gradient(820px 500px at 84% 90%, color-mix(in srgb, #ffb7d5 12%, transparent) 0%, transparent 74%),
+    radial-gradient(460px 320px at 0% 0%, color-mix(in srgb, var(--accent) 16.8%, transparent) 0%, color-mix(in srgb, var(--accent) 7%, transparent) 38%, transparent 72%),
+    radial-gradient(460px 320px at 100% 0%, color-mix(in srgb, #ffb7d5 14%, transparent) 0%, color-mix(in srgb, #ffb7d5 5.6%, transparent) 38%, transparent 72%),
+    radial-gradient(460px 320px at 0% 100%, color-mix(in srgb, #ffb7d5 12.6%, transparent) 0%, color-mix(in srgb, #ffb7d5 4.9%, transparent) 38%, transparent 72%),
+    radial-gradient(460px 320px at 100% 100%, color-mix(in srgb, var(--accent) 15.4%, transparent) 0%, color-mix(in srgb, var(--accent) 6.3%, transparent) 38%, transparent 72%),
+    radial-gradient(1000px 560px at 50% 24%, color-mix(in srgb, var(--accent) 17%, transparent) 0%, color-mix(in srgb, var(--accent) 8%, transparent) 44%, transparent 78%),
     linear-gradient(180deg, #2a2337 0%, #231d2e 58%, #1f1a28 100%);
   --shadow-strong: 0 30px 90px rgba(20, 12, 30, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.04);
   --sidebar: color-mix(in srgb, var(--accent) 11%, #2b2439);
@@ -187,6 +203,8 @@
   --muted: #6f6078;
   --danger: #b32636;
   --success: #1c7246;
+  --support-heart: #e25f79;
+  --support-heart-strong: #cf4a66;
   --window-border: rgba(90, 62, 86, 0.16);
   --panel-grad:
     radial-gradient(1200px 640px at 50% -8%, color-mix(in srgb, var(--accent) 18%, transparent) 0%, transparent 76%),
@@ -197,8 +215,11 @@
     color-mix(in srgb, #ffd3c2 10%, #f6eae7) 48%,
     #f3e5e6 100%);
   --backdrop-grad:
-    radial-gradient(1000px 560px at 50% 22%, color-mix(in srgb, var(--accent) 26%, transparent) 0%, transparent 78%),
-    radial-gradient(820px 500px at 84% 88%, color-mix(in srgb, #ffd3c2 30%, transparent) 0%, transparent 76%),
+    radial-gradient(460px 320px at 0% 0%, color-mix(in srgb, var(--accent) 22.4%, transparent) 0%, color-mix(in srgb, var(--accent) 9.8%, transparent) 38%, transparent 72%),
+    radial-gradient(460px 320px at 100% 0%, color-mix(in srgb, #ffd3c2 28%, transparent) 0%, color-mix(in srgb, #ffd3c2 11.2%, transparent) 38%, transparent 72%),
+    radial-gradient(460px 320px at 0% 100%, color-mix(in srgb, #ffd3c2 25.2%, transparent) 0%, color-mix(in srgb, #ffd3c2 9.8%, transparent) 38%, transparent 72%),
+    radial-gradient(460px 320px at 100% 100%, color-mix(in srgb, var(--accent) 21%, transparent) 0%, color-mix(in srgb, var(--accent) 9.1%, transparent) 38%, transparent 72%),
+    radial-gradient(1000px 560px at 50% 22%, color-mix(in srgb, var(--accent) 26%, transparent) 0%, color-mix(in srgb, var(--accent) 12%, transparent) 44%, transparent 78%),
     linear-gradient(180deg, #fdf7f4 0%, #f8efeb 55%, #f3e7e6 100%);
   --shadow-strong: 0 30px 90px rgba(90, 60, 86, 0.20), 0 0 0 1px rgba(90, 60, 86, 0.07);
   --sidebar: color-mix(in srgb, var(--accent) 10%, #f6ebe7);
@@ -215,7 +236,13 @@
   --sidebar: color-mix(in srgb, var(--accent) 9%, #1c1e2a);
   --panel-grad: #14151d;
   --sidebar-grad: linear-gradient(180deg, #1d202c 0%, #1a1c27 52%, #161821 100%);
-  --backdrop-grad: #101119;
+  --backdrop-grad:
+    radial-gradient(460px 320px at 0% 0%, color-mix(in srgb, var(--accent) 11.2%, transparent) 0%, color-mix(in srgb, var(--accent) 4.9%, transparent) 38%, transparent 72%),
+    radial-gradient(460px 320px at 100% 0%, color-mix(in srgb, var(--accent) 9.8%, transparent) 0%, color-mix(in srgb, var(--accent) 4.2%, transparent) 38%, transparent 72%),
+    radial-gradient(460px 320px at 0% 100%, color-mix(in srgb, var(--accent) 9.8%, transparent) 0%, color-mix(in srgb, var(--accent) 4.2%, transparent) 38%, transparent 72%),
+    radial-gradient(460px 320px at 100% 100%, color-mix(in srgb, var(--accent) 11.2%, transparent) 0%, color-mix(in srgb, var(--accent) 4.9%, transparent) 38%, transparent 72%),
+    radial-gradient(760px 400px at 50% 26%, color-mix(in srgb, var(--accent) 9%, transparent) 0%, color-mix(in srgb, var(--accent) 4%, transparent) 44%, transparent 78%),
+    #101119;
   --chrome-panel:
     var(--grain), var(--ribs),
     linear-gradient(180deg,

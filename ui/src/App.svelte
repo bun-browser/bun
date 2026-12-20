@@ -27,7 +27,7 @@
 
   // In-UI overlay pages: the Settings dialog and the internal library pages
   // (History / Downloads / Extensions). Only one is open at a time.
-  type Panel = 'none' | 'settings' | 'history' | 'downloads' | 'extensions'
+  type Panel = 'none' | 'settings' | 'history' | 'downloads' | 'extensions' | 'support'
 
   let tabs = $state<TabInfo[]>([])
   let activeId = $state<number | null>(null)
@@ -45,7 +45,14 @@
   let historyEntries = $state<HistoryEntryInfo[]>([])
   let downloads = $state<DownloadInfo[]>([])
   let downloadsAsk = $state(true)
+  let supportCopied = $state<'' | 'btc' | 'eth'>('')
+  let supportCopiedTimer: ReturnType<typeof setTimeout> | undefined
   let historySearch = $state('')
+
+  const SUPPORT_ADDRESSES = {
+    btc: 'bc1qa3m59rqdjmp9h9tqs0x9xvllm496qlmmkdqf6q',
+    eth: '0x1c3845135961be92b7586c32751B729B5d558fa3',
+  } as const
   // Split view (Zen-style): `split` mirrors the shell's split state of this
   // window; `splitRatio` is tracked locally while dragging the separator.
   let split = $state<SplitInfo | null>(null)
@@ -203,6 +210,7 @@
     | 'showNewTabButton'
     | 'newTabButtonBottom'
     | 'alwaysShowTabClose'
+    | 'showSupportButton'
   type SettingItem = {
     cat: SettingsTab
     group: string
@@ -330,6 +338,15 @@
       label: 'Always show tab close buttons',
       hint: 'Otherwise they appear on hover and on the active tab',
       keywords: 'close x button hover tabs',
+    },
+    {
+      cat: 'appearance',
+      group: 'Interface',
+      kind: 'toggle',
+      id: 'showSupportButton',
+      label: 'Show support button',
+      hint: 'Show the soft red heart button that opens Bitcoin and Ethereum support addresses',
+      keywords: 'support donate donation bitcoin ethereum crypto heart tip',
     },
     {
       cat: 'widgets',
@@ -1268,6 +1285,49 @@
     updateUi({ ...DEFAULT_UI })
   }
 
+  function openSupport() {
+    supportCopied = ''
+    panel = 'support'
+    void send({ type: 'setOverlay', visible: true })
+  }
+
+  function hideSupportButton() {
+    closePanel()
+    updateUi({ showSupportButton: false })
+  }
+
+  function copySupportAddress(kind: 'btc' | 'eth') {
+    const text = SUPPORT_ADDRESSES[kind]
+    const done = () => {
+      supportCopied = kind
+      if (supportCopiedTimer) clearTimeout(supportCopiedTimer)
+      supportCopiedTimer = setTimeout(() => {
+        if (supportCopied === kind) supportCopied = ''
+      }, 1600)
+    }
+    const fallbackCopy = () => {
+      try {
+        const area = document.createElement('textarea')
+        area.value = text
+        area.setAttribute('readonly', '')
+        area.style.position = 'fixed'
+        area.style.opacity = '0'
+        document.body.appendChild(area)
+        area.select()
+        const ok = document.execCommand('copy')
+        document.body.removeChild(area)
+        if (ok) done()
+      } catch {
+        /* ignore: the address remains selectable */
+      }
+    }
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(fallbackCopy)
+    } else {
+      fallbackCopy()
+    }
+  }
+
   // The "⋮" button opens the menu popup (a separate small window anchored to
   // the button); Settings / Widgets / About in that menu open the Settings
   // dialog. Clicking "⋮" while the menu is open closes it (the popup loses
@@ -1322,6 +1382,7 @@
     if (id === 'showNewTabButton') return ui.showNewTabButton
     if (id === 'newTabButtonBottom') return ui.newTabButtonBottom
     if (id === 'alwaysShowTabClose') return ui.alwaysShowTabClose
+    if (id === 'showSupportButton') return ui.showSupportButton
     return false
   }
 
@@ -1333,6 +1394,7 @@
     else if (id === 'showNewTabButton') updateUi({ showNewTabButton: !ui.showNewTabButton })
     else if (id === 'newTabButtonBottom') updateUi({ newTabButtonBottom: !ui.newTabButtonBottom })
     else if (id === 'alwaysShowTabClose') updateUi({ alwaysShowTabClose: !ui.alwaysShowTabClose })
+    else if (id === 'showSupportButton') updateUi({ showSupportButton: !ui.showSupportButton })
   }
 
   function closePanel() {
@@ -1445,6 +1507,13 @@
     return tab.url.replace(/^https?:\/\//, '').replace(/\/$/, '')
   }
 </script>
+
+{#snippet supportHeartIcon()}
+  <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+    <path d="M12 20.8c-.3 0-.6-.1-.8-.3C6.7 16.6 3.4 13.3 3.4 9.4 3.4 6.9 5.3 5 7.7 5c1.5 0 2.9.8 3.6 2 .7-1.2 2.1-2 3.6-2 2.4 0 4.3 1.9 4.3 4.4 0 3.9-3.3 7.2-7.8 11.1-.2.2-.5.3-.8.3z" fill="currentColor" />
+    <path d="M7.6 6.8c-1.1.2-1.9 1.1-1.9 2.3 0 .3.2.5.5.5s.5-.2.5-.5c0-.7.5-1.2 1.1-1.3.3 0 .5-.3.4-.6-.1-.2-.3-.4-.6-.4z" fill="#ffffff" opacity="0.34" />
+  </svg>
+{/snippet}
 
 {#snippet navIcon(name: string)}
   {#if name === 'general'}
@@ -1596,18 +1665,32 @@
           </button>
         {/if}
         {#if !tabsOnTop}
-          <button
-            bind:this={bookmarksBtnEl}
-            class="bookmarks-corner-btn"
-            class:active={bookmarksOpen}
-            aria-label="Bookmarks"
-            aria-haspopup="dialog"
-            aria-expanded={bookmarksOpen}
-            title="Bookmarks (Ctrl+B)"
-            onclick={toggleBookmarksPanel}
-          >
-            <svg viewBox="0 0 16 16" width="16" height="16"><path d="M4 2.2h8a1 1 0 0 1 1 1v10.6l-5-3.1-5 3.1V3.2a1 1 0 0 1 1-1z" fill={bookmarksOpen ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" /></svg>
-          </button>
+          <div class="sidebar-actions">
+            <button
+              bind:this={bookmarksBtnEl}
+              class="bookmarks-corner-btn"
+              class:active={bookmarksOpen}
+              aria-label="Bookmarks"
+              aria-haspopup="dialog"
+              aria-expanded={bookmarksOpen}
+              title="Bookmarks (Ctrl+B)"
+              onclick={toggleBookmarksPanel}
+            >
+              <svg viewBox="0 0 16 16" width="16" height="16"><path d="M4 2.2h8a1 1 0 0 1 1 1v10.6l-5-3.1-5 3.1V3.2a1 1 0 0 1 1-1z" fill={bookmarksOpen ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" /></svg>
+            </button>
+            {#if ui.showSupportButton}
+              <button
+                class="support-corner-btn"
+                aria-label="Support Bam"
+                aria-haspopup="dialog"
+                aria-expanded={panel === 'support'}
+                title="Support Bam"
+                onclick={openSupport}
+              >
+                {@render supportHeartIcon()}
+              </button>
+            {/if}
+          </div>
         {/if}
       </div>
     {/if}
@@ -1655,6 +1738,18 @@
           >
             <svg viewBox="0 0 16 16" width="15" height="15"><path d="M4 2.2h8a1 1 0 0 1 1 1v10.6l-5-3.1-5 3.1V3.2a1 1 0 0 1 1-1z" fill={bookmarksOpen ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" /></svg>
           </button>
+          {#if ui.showSupportButton}
+            <button
+              class="nav-btn support-top-btn"
+              aria-label="Support Bam"
+              aria-haspopup="dialog"
+              aria-expanded={panel === 'support'}
+              title="Support Bam"
+              onclick={openSupport}
+            >
+              {@render supportHeartIcon()}
+            </button>
+          {/if}
         {/if}
         <button class="nav-btn" aria-label="Back" disabled={isNewTab} onclick={() => send({ type: 'back' })}>
           <svg viewBox="0 0 16 16" width="15" height="15"><path d="M9.8 3.4L5.2 8l4.6 4.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
@@ -2313,6 +2408,76 @@
             </div>
           </div>
         </div>
+      {:else if panel === 'support'}
+        <div class="settings-overlay" role="presentation" onpointerdown={onOverlayDown}>
+          <div class="settings-window support-window" role="dialog" aria-modal="true" aria-label="Support Bam">
+            <div class="support-head">
+              <span class="support-head-icon" aria-hidden="true">{@render supportHeartIcon()}</span>
+              <h2 class="support-title">Support Bam</h2>
+              <button class="panel-close" aria-label="Close" title="Close (Esc)" onclick={closePanel}>
+                <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+              </button>
+            </div>
+            <div class="support-body">
+              <p class="support-lead">
+                Bam is free and built with care. If you would like to support its development,
+                you can send Bitcoin or Ethereum to one of the addresses below.
+              </p>
+              <div class="support-grid">
+                <div class="support-card">
+                  <div class="support-card-head">
+                    <span class="support-coin btc" aria-hidden="true">₿</span>
+                    <span class="support-coin-name">Bitcoin</span>
+                    <span class="support-ticker">BTC</span>
+                  </div>
+                  <img
+                    class="support-qr"
+                    src="./support/bitcoin-qr.png"
+                    alt="Bitcoin address QR code"
+                    width="160"
+                    height="160"
+                    draggable="false"
+                  />
+                  <code class="support-address">{SUPPORT_ADDRESSES.btc}</code>
+                  <button
+                    class="btn support-copy"
+                    class:copied={supportCopied === 'btc'}
+                    onclick={() => copySupportAddress('btc')}
+                  >
+                    {supportCopied === 'btc' ? 'Copied' : 'Copy address'}
+                  </button>
+                </div>
+                <div class="support-card">
+                  <div class="support-card-head">
+                    <span class="support-coin eth" aria-hidden="true">Ξ</span>
+                    <span class="support-coin-name">Ethereum</span>
+                    <span class="support-ticker">ETH</span>
+                  </div>
+                  <img
+                    class="support-qr"
+                    src="./support/ethereum-qr.png"
+                    alt="Ethereum address QR code"
+                    width="160"
+                    height="160"
+                    draggable="false"
+                  />
+                  <code class="support-address">{SUPPORT_ADDRESSES.eth}</code>
+                  <button
+                    class="btn support-copy"
+                    class:copied={supportCopied === 'eth'}
+                    onclick={() => copySupportAddress('eth')}
+                  >
+                    {supportCopied === 'eth' ? 'Copied' : 'Copy address'}
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div class="support-actions">
+              <button class="btn support-hide" onclick={hideSupportButton}>Hide support button</button>
+              <button class="btn primary" onclick={closePanel}>Close</button>
+            </div>
+          </div>
+        </div>
       {:else if panel === 'history' || panel === 'downloads'}
         <div class="settings-overlay" role="presentation" onpointerdown={onOverlayDown}>
           <div class="settings-window library-window" role="dialog" aria-modal="true" aria-label={panel}>
@@ -2481,7 +2646,6 @@
         </div>
       {:else if isNewTab}
         <div class="backdrop">
-          <div class="glow"></div>
           <div class="backdrop-inner">
             <img class="backdrop-icon" src="./bam-icon.png" alt="" draggable="false" />
             <h1 class="backdrop-title">Bam</h1>
@@ -3410,16 +3574,6 @@
     background: var(--backdrop-grad);
   }
 
-  .glow {
-    position: absolute;
-    width: 420px;
-    height: 420px;
-    border-radius: 50%;
-    background: radial-gradient(circle, color-mix(in srgb, var(--accent) 12%, transparent) 0%, color-mix(in srgb, var(--accent) 4%, transparent) 38%, transparent 72%);
-    filter: blur(12px);
-    pointer-events: none;
-  }
-
   .backdrop-inner {
     position: relative;
     display: flex;
@@ -3433,7 +3587,6 @@
     height: 118px;
     margin-bottom: 4px;
     object-fit: contain;
-    filter: drop-shadow(0 12px 36px color-mix(in srgb, var(--accent) 30%, transparent));
     pointer-events: none;
   }
 
@@ -5525,6 +5678,19 @@
 
   /* ── Bookmarks popup button (bottom-left corner / Top toolbar) ─────── */
 
+  .sidebar-actions {
+    display: flex;
+    align-items: center;
+    align-self: flex-start;
+    gap: 8px;
+  }
+
+  /* In right-sidebar layouts mirror the pair so the heart stays on the
+     content/window side, right next to the bookmarks button. */
+  .shell.side-right .sidebar-actions {
+    flex-direction: row-reverse;
+  }
+
   .bookmarks-corner-btn {
     align-self: flex-start;
     display: grid;
@@ -5536,6 +5702,213 @@
     background: color-mix(in srgb, var(--text) 4%, transparent);
     color: var(--text-soft);
     transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+
+  .support-corner-btn {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 13px;
+    border: 1px solid color-mix(in srgb, var(--support-heart) 36%, var(--border));
+    background: color-mix(in srgb, var(--support-heart) 10%, transparent);
+    color: var(--support-heart);
+    transition: background 120ms ease, border-color 120ms ease, color 120ms ease, transform 120ms ease;
+  }
+
+  .support-corner-btn:hover {
+    background: color-mix(in srgb, var(--support-heart) 18%, transparent);
+    border-color: color-mix(in srgb, var(--support-heart) 56%, transparent);
+    color: var(--support-heart-strong);
+    transform: translateY(-1px);
+  }
+
+  .support-top-btn {
+    color: var(--support-heart);
+  }
+
+  .support-top-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--support-heart) 14%, transparent);
+    color: var(--support-heart-strong);
+  }
+
+  .support-corner-btn:focus-visible,
+  .support-top-btn:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--support-heart) 55%, transparent);
+    outline-offset: 2px;
+  }
+
+  /* Support modal */
+  .support-window {
+    width: min(720px, 100%);
+    height: auto;
+    max-height: min(760px, 100%);
+    flex-direction: column;
+    color: var(--text);
+  }
+
+  .support-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 18px 20px 10px;
+  }
+
+  .support-head-icon {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--support-heart) 14%, transparent);
+    color: var(--support-heart);
+    flex: none;
+  }
+
+  .support-head-icon svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .support-title {
+    margin: 0;
+    flex: 1;
+    font-size: 18px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+  }
+
+  .support-body {
+    padding: 4px 20px 12px;
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+  }
+
+  .support-lead {
+    margin: 0 0 14px;
+    color: var(--text-soft);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
+  .support-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .support-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    padding: 14px;
+    border-radius: 16px;
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--text) 4%, transparent);
+  }
+
+  .support-card-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    width: 100%;
+  }
+
+  .support-coin {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 8px;
+    color: #ffffff;
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1;
+  }
+
+  .support-coin.btc {
+    background: #f7931a;
+  }
+
+  .support-coin.eth {
+    background: #627eea;
+  }
+
+  .support-coin-name {
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+
+  .support-ticker {
+    margin-left: auto;
+    color: var(--muted);
+    font-size: 10.5px;
+    letter-spacing: 0.08em;
+  }
+
+  .support-qr {
+    display: block;
+    width: 160px;
+    height: 160px;
+    padding: 8px;
+    border-radius: 16px;
+    background: #ffffff;
+    object-fit: contain;
+    box-shadow: 0 0 0 1px var(--border);
+    user-select: none;
+  }
+
+  .support-address {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--text) 5%, transparent);
+    color: var(--text-soft);
+    font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+    font-size: 10.5px;
+    line-height: 1.45;
+    text-align: center;
+    overflow-wrap: anywhere;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  .support-copy {
+    width: 100%;
+  }
+
+  .support-copy.copied {
+    border-color: color-mix(in srgb, var(--success) 45%, transparent);
+    color: var(--success);
+  }
+
+  .support-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 20px 18px;
+    border-top: 1px solid var(--border);
+  }
+
+  .support-hide {
+    color: var(--support-heart-strong);
+    border-color: color-mix(in srgb, var(--support-heart) 36%, transparent);
+  }
+
+  .support-hide:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--support-heart) 12%, transparent);
+    border-color: color-mix(in srgb, var(--support-heart) 52%, transparent);
+  }
+
+  @media (max-width: 680px) {
+    .support-grid {
+      grid-template-columns: 1fr;
+    }
   }
 
   .bookmarks-corner-btn:hover {

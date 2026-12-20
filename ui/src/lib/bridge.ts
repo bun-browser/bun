@@ -39,6 +39,7 @@ export type UiState = {
   showNewTabButton: boolean
   newTabButtonBottom: boolean
   alwaysShowTabClose: boolean
+  showSupportButton: boolean
   accentColor: string
   surfaceStyle: SurfaceStyle
   pastelMode: PastelMode
@@ -53,6 +54,7 @@ export const DEFAULT_UI: UiState = {
   showNewTabButton: true,
   newTabButtonBottom: false,
   alwaysShowTabClose: false,
+  showSupportButton: true,
   accentColor: '#9db8ff',
   surfaceStyle: 'matte',
   pastelMode: 'light',

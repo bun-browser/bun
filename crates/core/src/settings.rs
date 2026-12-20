@@ -144,6 +144,9 @@ pub struct UiState {
     /// Keep tab close buttons visible all the time (otherwise they show on
     /// hover and on the active tab).
     pub always_show_tab_close: bool,
+    /// Show the soft red heart button that opens the support dialog
+    /// (Bitcoin / Ethereum addresses). Can be hidden by the user.
+    pub show_support_button: bool,
     /// Accent color as lowercase `#rrggbb`.
     pub accent_color: String,
     /// Surface finish: matte (default), glass, pastel, ribbed.
@@ -163,6 +166,7 @@ impl Default for UiState {
             show_new_tab_button: true,
             new_tab_button_bottom: false,
             always_show_tab_close: false,
+            show_support_button: true,
             accent_color: DEFAULT_ACCENT_COLOR.to_string(),
             surface_style: SurfaceStyle::Matte,
             pastel_mode: PastelMode::Light,
@@ -419,14 +423,23 @@ mod tests {
         assert!(ui.show_new_tab_button);
         assert!(!ui.new_tab_button_bottom);
         assert!(!ui.always_show_tab_close);
+        assert!(ui.show_support_button);
         assert!(serde_json::to_string(&UiState::default())
             .unwrap()
             .contains("\"newTabButtonBottom\":false"));
+        assert!(serde_json::to_string(&UiState::default())
+            .unwrap()
+            .contains("\"showSupportButton\":true"));
         let mut with_bottom = UiState::default();
         with_bottom.new_tab_button_bottom = true;
-        assert!(serde_json::to_string(&with_bottom)
-            .unwrap()
-            .contains("\"newTabButtonBottom\":true"));
+        with_bottom.show_support_button = false;
+        let bottom_json = serde_json::to_string(&with_bottom).unwrap();
+        assert!(bottom_json.contains("\"newTabButtonBottom\":true"), "{bottom_json}");
+        assert!(bottom_json.contains("\"showSupportButton\":false"), "{bottom_json}");
+        // Hiding the support button survives sanitization/serialization.
+        let hidden = with_bottom.clone().sanitized();
+        assert!(!hidden.show_support_button);
+        assert_eq!(serde_json::from_str::<UiState>(&bottom_json).unwrap(), with_bottom);
         let clamped = ui.clone().sanitized();
         assert_eq!(clamped.sidebar_width, SIDEBAR_WIDTH_RANGE.1);
         assert_eq!(clamped.toolbar_height, TOOLBAR_HEIGHT_RANGE.0);

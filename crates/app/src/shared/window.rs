@@ -39,18 +39,18 @@ mod imp {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetSystemMetrics,
-        GetWindowRect, IsZoomed, LoadCursorW, LoadImageW, PostMessageW, PostQuitMessage,
-        RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowPos, SetWindowTextW,
-        ShowWindow, SystemParametersInfoW, CS_HREDRAW, CS_VREDRAW, HTCAPTION, HTBOTTOM,
-        HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-        HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, IMAGE_ICON, LR_DEFAULTSIZE,
-        LR_LOADFROMFILE, MINMAXINFO, NCCALCSIZE_PARAMS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-        SW_SHOWMAXIMIZED, SW_SHOWNA, WNDCLASSEXW, WM_ACTIVATE, WM_CLOSE,
-        WM_GETMINMAXINFO, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SETICON, WM_SIZE,
-        WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
-        WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+        GetWindowLongW, GetWindowRect, IsZoomed, LoadCursorW, LoadImageW, PostMessageW,
+        PostQuitMessage, RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowPos,
+        SetWindowTextW, ShowWindow, SystemParametersInfoW, CS_HREDRAW, CS_VREDRAW, GWL_STYLE,
+        HTCAPTION, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
+        HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOP, ICON_BIG, ICON_SMALL, IDC_ARROW,
+        IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE, MINMAXINFO, NCCALCSIZE_PARAMS,
+        SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+        SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+        SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNA, WNDCLASSEXW,
+        WM_ACTIVATE, WM_CLOSE, WM_GETMINMAXINFO, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN,
+        WM_SETICON, WM_SIZE, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_MAXIMIZE,
+        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
 
     use bam_shell::Rect;
@@ -181,7 +181,13 @@ mod imp {
                 // the (invisible) resize frame; make the client area exactly
                 // the monitor's work area so nothing is cut off or covered.
                 let fullscreen = FULLSCREEN_HWND.load(Ordering::SeqCst) == hwnd as isize;
-                if wparam != 0 && (fullscreen || IsZoomed(hwnd) != 0) {
+                // During the maximize transition Windows may send WM_NCCALCSIZE
+                // before IsZoomed() flips to true; also check WS_MAXIMIZE so a
+                // maximized window always gets the work area (taskbar stays
+                // visible) instead of spilling over the monitor/taskbar.
+                let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+                let maximized = IsZoomed(hwnd) != 0 || (style & WS_MAXIMIZE) != 0;
+                if wparam != 0 && (fullscreen || maximized) {
                     let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
                     let mut info: MONITORINFO = std::mem::zeroed();
                     info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
@@ -564,7 +570,12 @@ mod imp {
         }
     }
 
+    /// Maximize/restore inside the monitor work area. Never enters F11
+    /// fullscreen (that is exclusively `toggle_fullscreen`).
     pub fn toggle_maximize(hwnd: isize) {
+        if hwnd == 0 || is_fullscreen(hwnd) {
+            return;
+        }
         unsafe {
             if IsZoomed(hwnd as HWND) != 0 {
                 ShowWindow(hwnd as HWND, SW_RESTORE);
@@ -622,15 +633,19 @@ mod imp {
                 }
                 let m = info.rcMonitor;
                 FULLSCREEN_HWND.store(hwnd, Ordering::SeqCst);
+                // Cover the whole monitor but stay out of the topmost band:
+                // the Windows taskbar can then rise/appear above fullscreen
+                // instead of being permanently hidden behind it.
                 SetWindowPos(
                     raw,
-                    HWND_TOPMOST,
+                    HWND_TOP,
                     m.left,
                     m.top,
                     m.right - m.left,
                     m.bottom - m.top,
                     0,
                 );
+                SetForegroundWindow(raw);
                 true
             }
         }
@@ -804,7 +819,8 @@ mod imp {
         } else {
             1.0
         };
-        let radius = ((14.0 * scale).round() as i32).max(6);
+        // Matches the 18px CSS radius of .menu / .findbar / .bm-panel.
+        let radius = ((18.0 * scale).round() as i32).max(6);
         let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, radius * 2, radius * 2);
         if !rgn.is_null() {
             // On success the system owns the region.

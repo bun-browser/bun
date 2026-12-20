@@ -520,6 +520,7 @@ mod tests {
         assert!(json.contains("\"showNewTabButton\":true"), "{json}");
         assert!(json.contains("\"newTabButtonBottom\":false"), "{json}");
         assert!(json.contains("\"alwaysShowTabClose\":false"), "{json}");
+        assert!(json.contains("\"showSupportButton\":true"), "{json}");
         assert!(json.contains("\"accentColor\":\"#9db8ff\""), "{json}");
         assert!(json.contains("\"surfaceStyle\":\"matte\""), "{json}");
         assert!(json.contains("\"pastelMode\":\"light\""), "{json}");
@@ -799,6 +800,7 @@ mod tests {
                     show_new_tab_button: false,
                     new_tab_button_bottom: true,
                     always_show_tab_close: true,
+                    show_support_button: false,
                     accent_color: "#ff8800".into(),
                     surface_style: bam_core::settings::SurfaceStyle::Glass,
                     pastel_mode: bam_core::settings::PastelMode::Dark,

@@ -330,8 +330,18 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+    border-radius: 18px;
+    overflow: hidden;
     background: var(--sidebar);
     color: var(--text);
+    outline: none;
+  }
+
+  /* The panel receives programmatic focus for keyboard navigation; never
+     paint the browser's default focus ring around the whole window. */
+  .bm-panel:focus,
+  .bm-panel:focus-visible {
+    outline: none;
   }
 
   .bm-head {
@@ -371,19 +381,40 @@
 
   .bm-grid {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 8px 4px;
-    max-height: 372px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-auto-rows: 102px;
+    gap: 8px 6px;
+    /* Three visible rows: 3*102 + 2*8 + 4px vertical padding. More rows
+       scroll vertically instead of growing the popup indefinitely. */
+    max-height: 326px;
     padding: 2px;
     overflow-y: auto;
     overflow-x: hidden;
-    scrollbar-width: thin;
-    scrollbar-color: color-mix(in srgb, var(--text) 18%, transparent) transparent;
+    scrollbar-gutter: stable;
+    overscroll-behavior: contain;
+  }
+
+  .bm-grid::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  .bm-grid::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .bm-grid::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--text) 22%, transparent);
+    border-radius: 999px;
+  }
+
+  .bm-grid::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--text) 34%, transparent);
   }
 
   .bm-cell {
     display: flex;
     min-width: 0;
+    height: 102px;
   }
 
   .bm-tile {
@@ -392,11 +423,13 @@
     align-items: center;
     gap: 5px;
     width: 100%;
+    height: 100%;
     min-width: 0;
     padding: 6px 2px 5px;
     border-radius: 15px;
     cursor: pointer;
     outline: none;
+    scroll-margin: 4px;
     transition: background 110ms ease;
   }
 
