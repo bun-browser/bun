@@ -5681,14 +5681,9 @@
   .sidebar-actions {
     display: flex;
     align-items: center;
-    align-self: flex-start;
+    justify-content: space-between;
+    width: 100%;
     gap: 8px;
-  }
-
-  /* In right-sidebar layouts mirror the pair so the heart stays on the
-     content/window side, right next to the bookmarks button. */
-  .shell.side-right .sidebar-actions {
-    flex-direction: row-reverse;
   }
 
   .bookmarks-corner-btn {
