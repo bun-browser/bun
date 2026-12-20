@@ -301,6 +301,17 @@ impl BrowserSideHandler for CosmeticHandler {
             post_task(ThreadId::UI, Some(&mut task));
             return true;
         }
+        if kind == "audible" {
+            // Content-side probe reports whether the page is playing media.
+            if !super::host::is_content_browser(browser.identifier()) {
+                return false;
+            }
+            let audible = value.get("audible").and_then(|v| v.as_bool()).unwrap_or(false);
+            super::tabs::set_audible(browser.identifier(), audible);
+            let mut task = SendQueryResponse::new(callback, "{}".to_string());
+            post_task(ThreadId::UI, Some(&mut task));
+            return true;
+        }
         if kind != "cosmetic" {
             return false;
         }

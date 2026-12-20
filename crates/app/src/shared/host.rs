@@ -621,6 +621,49 @@ wrap_load_handler! {
             let icon_probe = "(function(){try{var ls=document.querySelectorAll('link[rel~=\"icon\"],link[rel=\"apple-touch-icon\"]');var href='';for(var i=0;i<ls.length;i++){if(ls[i].href){href=ls[i].href;break;}}if(href&&window.cefQuery){window.cefQuery({request:JSON.stringify({type:'pageIcon',icon:href}),onSuccess:function(){},onFailure:function(){}});}}catch(e){}})();";
             let icon_code = CefString::from(icon_probe);
             frame.execute_java_script(Some(&icon_code), None, 0);
+            // Track whether this page is playing audio/video so idle tabs that
+            // are producing sound are never unloaded. Same-origin iframes are
+            // inspected too; cross-origin iframes cannot be reached from here.
+            let audible_probe = r#"(function(){
+  if (window.__bamAudibleProbe) return;
+  window.__bamAudibleProbe = true;
+  function playing(doc) {
+    try {
+      var els = doc.querySelectorAll('audio,video');
+      for (var i = 0; i < els.length; i++) {
+        var e = els[i];
+        if (!e.paused && !e.ended && e.readyState >= 2) return true;
+      }
+      var frames = doc.querySelectorAll('iframe,frame');
+      for (var j = 0; j < frames.length; j++) {
+        var d = null;
+        try { d = frames[j].contentDocument; } catch (e) {}
+        if (d && playing(d)) return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+  var last = null;
+  function report() {
+    var now = playing(document);
+    if (now === last) return;
+    last = now;
+    try {
+      if (typeof window.cefQuery === 'function') {
+        window.cefQuery({request: JSON.stringify({type:'audible', audible: now}), onSuccess: function(){}, onFailure: function(){}});
+      }
+    } catch (e) {}
+  }
+  try {
+    document.addEventListener('play', report, true);
+    document.addEventListener('pause', report, true);
+    document.addEventListener('ended', report, true);
+  } catch (e) {}
+  report();
+  setInterval(report, 1000);
+})();"#;
+            let audible_code = CefString::from(audible_probe);
+            frame.execute_java_script(Some(&audible_code), None, 0);
             // Extensions: matching content scripts and the Chrome Web Store
             // "Install in Bam" helper.
             extensions::inject_for_page(browser.identifier(), frame, &page_url);

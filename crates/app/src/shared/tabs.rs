@@ -17,7 +17,7 @@
 //!   created on first activation.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
@@ -35,8 +35,9 @@ pub const NEWTAB_TITLE: &str = "New tab";
 pub const DONATE_TITLE: &str = "Support Bam";
 
 /// Inactive tabs are unloaded after this many seconds (overridable through
-/// `BAM_TAB_IDLE_SECS`, handy for manual testing).
-const TAB_IDLE_SUSPEND_SECS: u64 = 300;
+/// `BAM_TAB_IDLE_SECS`, handy for manual testing). Tabs that are playing
+/// audio/video are never unloaded while they remain audible.
+const TAB_IDLE_SUSPEND_SECS: u64 = 120;
 
 /// Upper bound on simultaneously live content browsers; beyond this the
 /// least-recently-used inactive tabs are unloaded.
@@ -68,6 +69,9 @@ pub struct Tab {
     /// Requests blocked by the shield on this tab's current page. Atomic so
     /// CEF's IO thread can increment it without taking the registry mutex.
     pub blocked: Arc<AtomicU32>,
+    /// Whether this tab is currently playing audio/video (set from CEF's
+    /// audio handler on the audio thread). Audible tabs are never unloaded.
+    pub audible: Arc<AtomicBool>,
     /// When the tab was last active (drives idle unloading).
     pub last_active: Instant,
 }
@@ -85,6 +89,7 @@ impl Tab {
             browser_id: None,
             suspended: false,
             blocked: Arc::new(AtomicU32::new(0)),
+            audible: Arc::new(AtomicBool::new(false)),
             last_active: Instant::now(),
         }
     }
@@ -245,6 +250,37 @@ fn unregister_blocked_counter(browser_id: i32) {
     if let Ok(mut guard) = BLOCKED_COUNTERS.write() {
         if let Some(map) = guard.as_mut() {
             map.remove(&browser_id);
+        }
+    }
+}
+
+/// `browser_id -> audible flag` map for CEF's audio handler thread. Mirrors
+/// `BLOCKED_COUNTERS`: rebuilt only when content browsers attach/detach, so
+/// the audio thread can read it without touching the tab registry mutex.
+static AUDIBLE_TABS: RwLock<Option<HashMap<i32, Arc<AtomicBool>>>> = RwLock::new(None);
+
+fn register_audible(browser_id: i32, flag: Arc<AtomicBool>) {
+    if let Ok(mut guard) = AUDIBLE_TABS.write() {
+        guard
+            .get_or_insert_with(HashMap::new)
+            .insert(browser_id, flag);
+    }
+}
+
+fn unregister_audible(browser_id: i32) {
+    if let Ok(mut guard) = AUDIBLE_TABS.write() {
+        if let Some(map) = guard.as_mut() {
+            map.remove(&browser_id);
+        }
+    }
+}
+
+/// Marks browser `browser_id` as currently playing (or no longer playing)
+/// audio. Called from CEF's audio handler; lock-free w.r.t. the registry.
+pub fn set_audible(browser_id: i32, audible: bool) {
+    if let Ok(guard) = AUDIBLE_TABS.read() {
+        if let Some(flag) = guard.as_ref().and_then(|map| map.get(&browser_id)) {
+            flag.store(audible, Ordering::Relaxed);
         }
     }
 }
@@ -2085,6 +2121,7 @@ fn turn_active_into_page(window: WindowId, url: &str, title: &str) -> Result<(),
     };
     if let Some(id) = old_browser_id {
         unregister_blocked_counter(id);
+        unregister_audible(id);
     }
     for (tab_id, browser) in hide {
         host::show_content_browser(window, tab_id, &browser, false);
@@ -2492,7 +2529,12 @@ pub fn suspend_idle_tabs() {
                 .tabs
                 .iter()
                 .enumerate()
-                .filter(|(_, t)| t.id != active && Some(t.id) != second && t.browser.is_some())
+                .filter(|(_, t)| {
+                    t.id != active
+                        && Some(t.id) != second
+                        && t.browser.is_some()
+                        && !t.audible.load(Ordering::Relaxed)
+                })
                 .map(|(index, _)| index)
                 .collect();
             candidates.sort_by_key(|&index| state.tabs[index].last_active);
@@ -2529,6 +2571,7 @@ pub fn suspend_idle_tabs() {
 
     for id in to_unregister {
         unregister_blocked_counter(id);
+        unregister_audible(id);
     }
     for browser in to_destroy {
         host::destroy_browser(&browser);
@@ -2896,10 +2939,12 @@ pub fn attach_browser(tab_id: TabId, browser: Browser) {
                         tab.browser = Some(browser.clone());
                         tab.suspended = false;
                         tab.blocked.store(0, Ordering::Relaxed);
+                        tab.audible.store(false, Ordering::Relaxed);
                         tab.last_active = Instant::now();
                         let counter = tab.blocked.clone();
+                        let audible = tab.audible.clone();
                         visible = !state.overlay_visible && state.is_visible(tab_id);
-                        Some((window, visible, counter))
+                        Some((window, visible, counter, audible))
                     }
                     None => return,
                 }
@@ -2909,8 +2954,9 @@ pub fn attach_browser(tab_id: TabId, browser: Browser) {
     };
 
     match outcome {
-        Some((window, visible, counter)) => {
+        Some((window, visible, counter, audible)) => {
             register_blocked_counter(browser.identifier(), window, counter);
+            register_audible(browser.identifier(), audible);
             host::show_content_browser(window, tab_id, &browser, visible);
             emit_tabs(window);
         }
@@ -2925,6 +2971,7 @@ pub fn attach_browser(tab_id: TabId, browser: Browser) {
 pub fn detach_browser(tab_id: TabId, browser: &mut Browser) {
     let id = browser.identifier();
     unregister_blocked_counter(id);
+    unregister_audible(id);
     let outcome = {
         let Ok(mut guard) = REGISTRY.lock() else {
             return;
