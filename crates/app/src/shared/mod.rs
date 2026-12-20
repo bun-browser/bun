@@ -45,6 +45,13 @@ pub fn dev_hooks_enabled() -> bool {
     })
 }
 
+/// Whether this is a developer build (debug build or built with the `dev`
+/// feature). Drives UI-only decisions such as showing the engine/framework
+/// labels; the normal release build keeps these hidden from end users.
+pub fn dev_build() -> bool {
+    cfg!(debug_assertions) || cfg!(feature = "dev")
+}
+
 /// Directory with the built Svelte UI (contains `index.html`).
 ///
 /// Priority: `--ui=<dir|index.html>` / `BAM_UI_DIR` (dev only), `<exe dir>/ui`

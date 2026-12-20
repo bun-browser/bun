@@ -404,6 +404,7 @@ pub fn emit_ui_state() {
         send_dnt: snapshot.5,
         language: snapshot.6,
         ephemeral: host::is_ephemeral(),
+        dev: super::dev_build(),
     });
 }
 
@@ -492,8 +493,33 @@ pub fn open_folder(path: std::path::PathBuf) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether downloads should show the Save dialog (true) or auto-save into the
-/// user's Downloads folder (false).
+/// Opens a file with the system's default handler (used for LICENSES.txt).
+pub fn open_file(path: std::path::PathBuf) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = std::process::Command::new("explorer");
+        cmd.arg(&path);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        cmd.spawn().map_err(|err| format!("cannot open file: {err}"))?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}
+
+/// Opens the bundled third-party licenses file (LICENSES.txt, next to the
+/// executable) with the system's default handler.
+fn open_licenses() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|err| format!("cannot locate executable: {err}"))?;
+    let dir = exe.parent().ok_or_else(|| "no executable directory".to_string())?;
+    open_file(dir.join("LICENSES.txt"))
+}
 pub fn downloads_ask() -> bool {
     REGISTRY
         .lock()
@@ -1156,6 +1182,7 @@ pub fn handle_command(window: WindowId, cmd: UiCommand) -> Result<(), String> {
             let profile = bam_core::ProfilePaths::active();
             open_folder(profile.logs.clone())
         }
+        UiCommand::OpenLicenses => open_licenses(),
         UiCommand::SetOverlay { visible } => set_overlay(window, visible),
         UiCommand::WindowControl { action } => {
             window_control(window, action);

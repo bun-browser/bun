@@ -98,6 +98,22 @@ fn bundle(release: bool) {
     } else {
         eprintln!("warning: {} not found, bundling without filter lists", lists_src.display());
     }
+
+    // Third-party license attribution (LICENSES.txt) next to the executable.
+    let licenses_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("LICENSES.txt");
+    let licenses_dst = out.join("LICENSES.txt");
+    if licenses_src.is_file() {
+        if let Err(err) = std::fs::copy(&licenses_src, &licenses_dst) {
+            eprintln!("failed to copy LICENSES.txt: {err}");
+            std::process::exit(1);
+        }
+    } else {
+        eprintln!("warning: {} not found, bundling without license file", licenses_src.display());
+    }
+
     println!(
         "bundle ready: {} (UI copied to {}, filter lists to {})",
         exe.display(),

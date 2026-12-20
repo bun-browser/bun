@@ -204,6 +204,7 @@ export type ShellEvent =
       sendDnt: boolean
       language: string
       ephemeral: boolean
+      dev: boolean
     }
   | { type: 'bookmarksChanged'; bookmarks: BookmarkInfo[] }
   | { type: 'historyChanged'; entries: HistoryEntryInfo[] }
@@ -252,6 +253,7 @@ export type UiCommand =
   | { type: 'setNetwork'; network: NetworkSettings }
   | { type: 'openProfileFolder' }
   | { type: 'openLogsFolder' }
+  | { type: 'openLicenses' }
   | { type: 'setOverlay'; visible: boolean }
   | { type: 'windowControl'; action: WindowAction }
   | { type: 'toggleMenu'; anchor: MenuAnchor }

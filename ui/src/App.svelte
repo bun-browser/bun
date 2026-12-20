@@ -63,6 +63,7 @@
   let supportCopiedTimer: ReturnType<typeof setTimeout> | undefined
   let historySearch = $state('')
   let ephemeral = $state(false)
+  let dev = $state(false)
   let network = $state<NetworkSettings>({ ...DEFAULT_NETWORK })
   let networkStatus = $state<NetworkStatus | null>(null)
   let networkError = $state('')
@@ -666,20 +667,10 @@
       group: 'About',
       kind: 'status',
       label: 'Version',
-      hint: '0.1 · pre-release',
+      hint: '0.1',
       status: 'Bam 0.1',
       tone: 'ok',
       keywords: 'version about',
-    },
-    {
-      cat: 'about',
-      group: 'About',
-      kind: 'status',
-      label: 'Web engine',
-      hint: 'Chromium 156 via CEF 156.7.0',
-      status: 'CEF 156',
-      tone: 'muted',
-      keywords: 'chromium',
     },
   ]
 
@@ -1052,6 +1043,10 @@
     void send({ type: 'openLogsFolder' })
   }
 
+  function openLicenses() {
+    void send({ type: 'openLicenses' })
+  }
+
   function copyText(text: string, done?: () => void) {
     const fallback = () => {
       try {
@@ -1078,9 +1073,13 @@
 
   function copyDiagnostics() {
     const lines = [
-      `Bam 0.1 (pre-release)`,
-      `Engine: Chromium 156 via CEF 156.7.0`,
-      `Interface: Svelte 5 · Rust shell · adblock-rust`,
+      `Bam 0.1${dev ? ' (pre-release)' : ''}`,
+      ...(dev
+        ? [
+            `Engine: Chromium 156 via CEF 156.7.0`,
+            `Interface: Svelte 5 · Rust shell · adblock-rust`,
+          ]
+        : []),
       `Language: ${i18n.preference} (${i18n.code})`,
       `Ephemeral: ${ephemeral ? 'yes' : 'no'}`,
       `Shield: ${adblockEnabled ? 'on' : 'off'} · ${shieldConfig.lists.filter((l) => l.enabled).length}/${shieldConfig.lists.length} lists · ${shieldConfig.customLists.length} custom lists`,
@@ -1301,6 +1300,7 @@
       downloadsAsk = event.downloadsAsk
       if (event.language) applyLanguage(event.language)
       ephemeral = !!event.ephemeral
+      dev = !!event.dev
       return
     }
     if (event.type === 'bookmarksChanged') {
@@ -2401,18 +2401,20 @@
                     </div>
                     <div class="about-hero-text">
                       <h3>Bam</h3>
-                      <span class="about-version">0.1 · {t('Pre-release')}</span>
+                      <span class="about-version">0.1{#if dev} · {t('Pre-release')}{/if}</span>
                       <p>{t('Bam is free software built with care. No account, no telemetry, no cloud.')}</p>
                     </div>
                   </div>
                   <div class="set-card about-facts">
-                    <div class="set-row">
-                      <div class="set-row-text">
-                        <span class="set-row-label">{t('Web engine')}</span>
-                        <span class="set-row-hint">{t('Chromium 156 via CEF 156.7.0')}</span>
+                    {#if dev}
+                      <div class="set-row">
+                        <div class="set-row-text">
+                          <span class="set-row-label">{t('Web engine')}</span>
+                          <span class="set-row-hint">{t('Chromium 156 via CEF 156.7.0')}</span>
+                        </div>
+                        <span class="set-status">CEF 156</span>
                       </div>
-                      <span class="set-status">CEF 156</span>
-                    </div>
+                    {/if}
                     <div class="set-row">
                       <div class="set-row-text">
                         <span class="set-row-label">{t('Profile')}</span>
@@ -2428,9 +2430,8 @@
                     <button class="btn" onclick={() => pickSettingsTab('help')}>{t('Help & Guide')}</button>
                     <button class="btn" onclick={() => pickSettingsTab('general')}>{t('Language')}</button>
                   </div>
-                  <h3 class="set-group">{t('Credits & licenses')}</h3>
                   <div class="set-card about-credits-card">
-                    <p>{t('Chromium and CEF — BSD-style license. Svelte — MIT. Rust libraries — MIT/Apache-2.0 (adblock-rust: MPL-2.0). Rubik font — SIL Open Font License 1.1. Filter lists — EasyList, EasyPrivacy and uBlock Origin lists under their respective licenses.')}</p>
+                    <button class="btn" onclick={openLicenses}>{t('Open-source licenses')}</button>
                   </div>
                 {:else if !searching && settingsTab === 'help'}
                   <p class="help-intro">{t('docs.intro')}</p>
@@ -3144,7 +3145,9 @@
             <h1 class="backdrop-title">Bam</h1>
             <p class="backdrop-tagline">{t('a quiet browser')}</p>
           </div>
-          <div class="backdrop-foot">CEF 156 · Svelte 5 · Rust shell</div>
+          {#if dev}
+            <div class="backdrop-foot">CEF 156 · Svelte 5 · Rust shell</div>
+          {/if}
         </div>
       {/if}
       {#if split && panel === 'none'}
@@ -6566,12 +6569,6 @@
     margin: 12px 0 18px;
   }
 
-  .about-credits-card p {
-    margin: 0;
-    color: var(--text-soft);
-    font-size: 12.5px;
-    line-height: 1.55;
-  }
 
   .help-intro {
     margin: 0 0 12px;
