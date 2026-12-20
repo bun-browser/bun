@@ -8,6 +8,10 @@ use crate::settings::SearchEngine;
 /// browser is attached to such a tab).
 pub const NEWTAB_URL: &str = "bam://newtab";
 
+/// Internal URL of the support/donate page (rendered by the UI browser, no
+/// content browser is attached to such a tab).
+pub const DONATE_URL: &str = "bam://donate";
+
 /// Search URL prefix of the default engine (Google; see [`SearchEngine`]).
 pub const SEARCH_URL: &str = SearchEngine::Google.search_prefix();
 
@@ -38,6 +42,9 @@ pub fn normalize_input_with(input: &str, engine: SearchEngine) -> Option<String>
     let lower = s.to_ascii_lowercase();
     if matches!(lower.as_str(), "bam://newtab" | "bam://new-tab" | "bam://newtab/" | "bam://") {
         return Some(NEWTAB_URL.to_string());
+    }
+    if matches!(lower.as_str(), "bam://donate" | "bam://donate/") {
+        return Some(DONATE_URL.to_string());
     }
 
     if let Some(pos) = s.find("://") {
@@ -195,6 +202,13 @@ mod tests {
     fn newtab_spellings() {
         for input in ["bam://newtab", "  BAM://NewTab ", "bam://new-tab", "bam://"] {
             assert_eq!(normalize_input(input).as_deref(), Some(NEWTAB_URL), "{input}");
+        }
+    }
+
+    #[test]
+    fn donate_spellings() {
+        for input in ["bam://donate", "  BAM://Donate ", "bam://donate/"] {
+            assert_eq!(normalize_input(input).as_deref(), Some(DONATE_URL), "{input}");
         }
     }
 

@@ -349,6 +349,7 @@ declare global {
 }
 
 export const NEWTAB_URL = 'bam://newtab'
+export const DONATE_URL = 'bam://donate'
 
 /** Sends a command to the shell. Resolves even on failure: the UI is a view
  * and must never hang because of a rejected command. */

@@ -32,6 +32,7 @@ use bam_ipc::{
 use super::{adblock, bridge, extensions, host, window};
 
 pub const NEWTAB_TITLE: &str = "New tab";
+pub const DONATE_TITLE: &str = "Support Bam";
 
 /// Inactive tabs are unloaded after this many seconds (overridable through
 /// `BAM_TAB_IDLE_SECS`, handy for manual testing).
@@ -2033,6 +2034,43 @@ fn resume_active_if_suspended(window: WindowId) -> bool {
     true
 }
 
+/// Turns the active tab of `window` into an internal UI page (`bam://newtab` or
+/// `bam://donate`) that has no content browser: any live browser is destroyed,
+/// a split view closes, and the UI is focused so it can render the page.
+fn turn_active_into_page(window: WindowId, url: &str, title: &str) -> Result<(), String> {
+    let (old_browser, old_browser_id, hide) = {
+        let mut guard = REGISTRY.lock().map_err(|_| "tabs state poisoned")?;
+        let reg = guard.as_mut().ok_or("tabs not initialized")?;
+        let state = reg.window_mut(window).ok_or("window not found")?;
+        state.overlay_visible = false;
+        let active = state.active;
+        let hide = state.visible_browsers();
+        state.split = None;
+        let tab = state.tab_mut(active).ok_or("no active tab")?;
+        let old = tab.browser.take();
+        let old_id = tab.browser_id.take();
+        tab.suspended = false;
+        tab.title = title.to_string();
+        tab.url = url.to_string();
+        tab.loading = false;
+        tab.can_go_back = false;
+        tab.can_go_forward = false;
+        (old, old_id, hide)
+    };
+    if let Some(id) = old_browser_id {
+        unregister_blocked_counter(id);
+    }
+    for (tab_id, browser) in hide {
+        host::show_content_browser(window, tab_id, &browser, false);
+    }
+    if let Some(browser) = old_browser {
+        host::destroy_browser(&browser);
+    }
+    host::focus_ui(window);
+    emit_tabs(window);
+    Ok(())
+}
+
 /// Navigates the active tab of `window` to `input` (URL or search query).
 pub fn navigate_active(window: WindowId, input: &str) -> Result<(), String> {
     touch_window(window);
@@ -2050,38 +2088,10 @@ pub fn navigate_active(window: WindowId, input: &str) -> Result<(), String> {
     };
 
     if url == bam_core::url::NEWTAB_URL {
-        // Turn the active tab back into a new-tab page; a split view closes.
-        let (old_browser, old_browser_id, hide) = {
-            let mut guard = REGISTRY.lock().map_err(|_| "tabs state poisoned")?;
-            let reg = guard.as_mut().ok_or("tabs not initialized")?;
-            let state = reg.window_mut(window).ok_or("window not found")?;
-            state.overlay_visible = false;
-            let active = state.active;
-            let hide = state.visible_browsers();
-            state.split = None;
-            let tab = state.tab_mut(active).ok_or("no active tab")?;
-            let old = tab.browser.take();
-            let old_id = tab.browser_id.take();
-            tab.suspended = false;
-            tab.title = NEWTAB_TITLE.to_string();
-            tab.url = bam_core::url::NEWTAB_URL.to_string();
-            tab.loading = false;
-            tab.can_go_back = false;
-            tab.can_go_forward = false;
-            (old, old_id, hide)
-        };
-        if let Some(id) = old_browser_id {
-            unregister_blocked_counter(id);
-        }
-        for (tab_id, browser) in hide {
-            host::show_content_browser(window, tab_id, &browser, false);
-        }
-        if let Some(browser) = old_browser {
-            host::destroy_browser(&browser);
-        }
-        host::focus_ui(window);
-        emit_tabs(window);
-        return Ok(());
+        return turn_active_into_page(window, bam_core::url::NEWTAB_URL, NEWTAB_TITLE);
+    }
+    if url == bam_core::url::DONATE_URL {
+        return turn_active_into_page(window, bam_core::url::DONATE_URL, DONATE_TITLE);
     }
 
     let (existing, tab_id) = {

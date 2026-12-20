@@ -4,6 +4,7 @@
     DEFAULT_NETWORK,
     DEFAULT_SEARCH_ENGINE,
     DEFAULT_UI,
+    DONATE_URL,
     NEWTAB_URL,
     UI_LIMITS,
     send,
@@ -40,7 +41,7 @@
 
   // In-UI overlay pages: the Settings dialog and the internal library pages
   // (History / Downloads / Extensions). Only one is open at a time.
-  type Panel = 'none' | 'settings' | 'history' | 'downloads' | 'extensions' | 'support'
+  type Panel = 'none' | 'settings' | 'history' | 'downloads' | 'extensions'
 
   let tabs = $state<TabInfo[]>([])
   let activeId = $state<number | null>(null)
@@ -381,7 +382,7 @@
       kind: 'toggle',
       id: 'showSupportButton',
       label: 'Show support button',
-      hint: 'Show the soft red heart button that opens Bitcoin and Ethereum support addresses',
+      hint: 'Show the soft red heart button that opens the support page with Bitcoin and Ethereum addresses',
       keywords: 'support donate donation bitcoin ethereum crypto heart tip',
     },
     {
@@ -853,11 +854,18 @@
 
   const activeTab = $derived(tabs.find((t) => t.id === activeId) ?? null)
   const isNewTab = $derived(!activeTab || activeTab.url === NEWTAB_URL)
-  const inputValue = $derived(editing ? omniboxValue : (activeTab?.url ?? ''))
+  const isDonate = $derived(activeTab?.url === DONATE_URL)
+  const inputValue = $derived(
+    editing
+      ? omniboxValue
+      : activeTab && activeTab.url !== NEWTAB_URL && activeTab.url !== DONATE_URL
+        ? activeTab.url
+        : '',
+  )
   const loading = $derived(activeTab?.loading ?? false)
   const blocked = $derived(activeTab?.blocked ?? 0)
   const shieldOn = $derived(activeTab?.shieldEnabled ?? true)
-  const canToggleShield = $derived(!!activeTab && activeTab.url !== NEWTAB_URL)
+  const canToggleShield = $derived(!!activeTab && activeTab.url !== NEWTAB_URL && activeTab.url !== DONATE_URL)
   const sideRight = $derived(ui.sidebarSide === 'right')
   const sideLeft = $derived(ui.sidebarSide === 'left')
   const tabsOnTop = $derived(ui.sidebarSide === 'top')
@@ -1582,13 +1590,8 @@
 
   function openSupport() {
     supportCopied = ''
-    panel = 'support'
-    void send({ type: 'setOverlay', visible: true })
-  }
-
-  function hideSupportButton() {
-    closePanel()
-    updateUi({ showSupportButton: false })
+    dismissPanel()
+    void send({ type: 'newTab', url: DONATE_URL })
   }
 
   function copySupportAddress(kind: 'btc' | 'eth') {
@@ -1714,7 +1717,7 @@
 
   function onOmniboxFocus(e: FocusEvent) {
     editing = true
-    omniboxValue = activeTab && activeTab.url !== NEWTAB_URL ? activeTab.url : ''
+    omniboxValue = activeTab && activeTab.url !== NEWTAB_URL && activeTab.url !== DONATE_URL ? activeTab.url : ''
     const input = e.currentTarget as HTMLInputElement
     queueMicrotask(() => input.select())
   }
@@ -1770,15 +1773,17 @@
 
   function glyphFor(tab: TabInfo): string {
     if (tab.url === NEWTAB_URL) return '✦'
+    if (tab.url === DONATE_URL) return '♥'
     const source = tab.title && tab.title !== tab.url ? tab.title : tab.url
     const ch = source.replace(/^https?:\/\/(www\.)?/, '').trim().charAt(0)
     return ch ? ch.toUpperCase() : '·'
   }
 
   function labelFor(tab: TabInfo): string {
-    // The shell stores the built-in new-tab title in English; always show the
-    // localized label for the internal new-tab URL.
+    // The shell stores the built-in new-tab and support titles in English;
+    // always show the localized label for the internal URLs.
     if (tab.url === NEWTAB_URL) return t('New tab')
+    if (tab.url === DONATE_URL) return t('Support Bam')
     if (tab.title && tab.title !== tab.url && tab.title !== NEWTAB_URL) return tab.title
     return tab.url.replace(/^https?:\/\//, '').replace(/\/$/, '')
   }
@@ -1969,8 +1974,6 @@
               <button
                 class="support-corner-btn"
                 aria-label={t('Support Bam')}
-                aria-haspopup="dialog"
-                aria-expanded={panel === 'support'}
                 title={t('Support Bam')}
                 onclick={openSupport}
               >
@@ -2029,8 +2032,6 @@
             <button
               class="nav-btn support-top-btn"
               aria-label={t('Support Bam')}
-              aria-haspopup="dialog"
-              aria-expanded={panel === 'support'}
               title={t('Support Bam')}
               onclick={openSupport}
             >
@@ -2887,75 +2888,6 @@
             </div>
           </div>
         </div>
-      {:else if panel === 'support'}
-        <div class="settings-overlay" role="presentation" onpointerdown={onOverlayDown}>
-          <div class="settings-window support-window" role="dialog" aria-modal="true" aria-label={t('Support Bam')}>
-            <div class="support-head">
-              <span class="support-head-icon" aria-hidden="true">{@render supportHeartIcon()}</span>
-              <h2 class="support-title">{t('Support Bam')}</h2>
-              <button class="panel-close" aria-label={t('Close')} title={t('Close (Esc)')} onclick={closePanel}>
-                <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
-              </button>
-            </div>
-            <div class="support-body">
-              <p class="support-lead">
-                {t('Bam is free and built with care. If you would like to support its development, you can send Bitcoin or Ethereum to one of the addresses below.')}
-              </p>
-              <div class="support-grid">
-                <div class="support-card">
-                  <div class="support-card-head">
-                    <span class="support-coin btc" aria-hidden="true">₿</span>
-                    <span class="support-coin-name">Bitcoin</span>
-                    <span class="support-ticker">BTC</span>
-                  </div>
-                  <img
-                    class="support-qr"
-                    src="./support/bitcoin-qr.png"
-                    alt={t('Bitcoin address QR code')}
-                    width="160"
-                    height="160"
-                    draggable="false"
-                  />
-                  <code class="support-address">{SUPPORT_ADDRESSES.btc}</code>
-                  <button
-                    class="btn support-copy"
-                    class:copied={supportCopied === 'btc'}
-                    onclick={() => copySupportAddress('btc')}
-                  >
-                    {supportCopied === 'btc' ? t('Copied') : t('Copy address')}
-                  </button>
-                </div>
-                <div class="support-card">
-                  <div class="support-card-head">
-                    <span class="support-coin eth" aria-hidden="true">Ξ</span>
-                    <span class="support-coin-name">Ethereum</span>
-                    <span class="support-ticker">ETH</span>
-                  </div>
-                  <img
-                    class="support-qr"
-                    src="./support/ethereum-qr.png"
-                    alt={t('Ethereum address QR code')}
-                    width="160"
-                    height="160"
-                    draggable="false"
-                  />
-                  <code class="support-address">{SUPPORT_ADDRESSES.eth}</code>
-                  <button
-                    class="btn support-copy"
-                    class:copied={supportCopied === 'eth'}
-                    onclick={() => copySupportAddress('eth')}
-                  >
-                    {supportCopied === 'eth' ? t('Copied') : t('Copy address')}
-                  </button>
-                </div>
-              </div>
-            </div>
-            <div class="support-actions">
-              <button class="btn support-hide" onclick={hideSupportButton}>{t('Hide support button')}</button>
-              <button class="btn primary" onclick={closePanel}>{t('Close')}</button>
-            </div>
-          </div>
-        </div>
       {:else if panel === 'history' || panel === 'downloads'}
         <div class="settings-overlay" role="presentation" onpointerdown={onOverlayDown}>
           <div class="settings-window library-window" role="dialog" aria-modal="true" aria-label={t(panel === 'history' ? 'History' : 'Downloads')}>
@@ -3122,6 +3054,66 @@
                   </div>
                 {/each}
               {/if}
+            </div>
+          </div>
+        </div>
+      {:else if isDonate}
+        <div class="donate-page">
+          <div class="donate-inner">
+            <div class="support-head">
+              <span class="support-head-icon" aria-hidden="true">{@render supportHeartIcon()}</span>
+              <h2 class="support-title">{t('Support Bam')}</h2>
+            </div>
+            <p class="support-lead">
+              {t('Bam is free and built with care. If you would like to support its development, you can send Bitcoin or Ethereum to one of the addresses below.')}
+            </p>
+            <div class="support-grid">
+              <div class="support-card">
+                <div class="support-card-head">
+                  <span class="support-coin btc" aria-hidden="true">₿</span>
+                  <span class="support-coin-name">Bitcoin</span>
+                  <span class="support-ticker">BTC</span>
+                </div>
+                <img
+                  class="support-qr"
+                  src="./support/bitcoin-qr.png"
+                  alt={t('Bitcoin address QR code')}
+                  width="160"
+                  height="160"
+                  draggable="false"
+                />
+                <code class="support-address">{SUPPORT_ADDRESSES.btc}</code>
+                <button
+                  class="btn support-copy"
+                  class:copied={supportCopied === 'btc'}
+                  onclick={() => copySupportAddress('btc')}
+                >
+                  {supportCopied === 'btc' ? t('Copied') : t('Copy address')}
+                </button>
+              </div>
+              <div class="support-card">
+                <div class="support-card-head">
+                  <span class="support-coin eth" aria-hidden="true">Ξ</span>
+                  <span class="support-coin-name">Ethereum</span>
+                  <span class="support-ticker">ETH</span>
+                </div>
+                <img
+                  class="support-qr"
+                  src="./support/ethereum-qr.png"
+                  alt={t('Ethereum address QR code')}
+                  width="160"
+                  height="160"
+                  draggable="false"
+                />
+                <code class="support-address">{SUPPORT_ADDRESSES.eth}</code>
+                <button
+                  class="btn support-copy"
+                  class:copied={supportCopied === 'eth'}
+                  onclick={() => copySupportAddress('eth')}
+                >
+                  {supportCopied === 'eth' ? t('Copied') : t('Copy address')}
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -4136,6 +4128,41 @@
     font-size: 11px;
     letter-spacing: 0.06em;
     color: var(--muted);
+  }
+
+  /* ── Support / donate page (opened as a tab) ───────────────────────── */
+  .donate-page {
+    position: absolute;
+    inset: 0;
+    overflow-y: auto;
+    background: var(--backdrop-grad);
+    scrollbar-gutter: stable;
+  }
+
+  .donate-inner {
+    box-sizing: border-box;
+    width: min(760px, 100%);
+    margin: 0 auto;
+    padding: 44px 28px 48px;
+    display: flex;
+    flex-direction: column;
+    color: var(--text);
+  }
+
+  .donate-page .support-head {
+    padding: 0;
+    margin-bottom: 8px;
+    justify-content: center;
+  }
+
+  .donate-page .support-title {
+    flex: none;
+  }
+
+  .donate-page .support-lead {
+    max-width: 560px;
+    margin: 0 auto 22px;
+    text-align: center;
   }
 
   /* ── Settings dialog (modal window over the whole browser) ─────────── */
@@ -6246,15 +6273,7 @@
     outline-offset: 2px;
   }
 
-  /* Support modal */
-  .support-window {
-    width: min(720px, 100%);
-    height: auto;
-    max-height: min(760px, 100%);
-    flex-direction: column;
-    color: var(--text);
-  }
-
+  /* Support / donate page */
   .support-head {
     display: flex;
     align-items: center;
@@ -6284,12 +6303,6 @@
     font-size: 18px;
     font-weight: 650;
     letter-spacing: -0.01em;
-  }
-
-  .support-body {
-    padding: 4px 20px 12px;
-    overflow-y: auto;
-    scrollbar-gutter: stable;
   }
 
   .support-lead {
@@ -6392,25 +6405,6 @@
   .support-copy.copied {
     border-color: color-mix(in srgb, var(--success) 45%, transparent);
     color: var(--success);
-  }
-
-  .support-actions {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 12px 20px 18px;
-    border-top: 1px solid var(--border);
-  }
-
-  .support-hide {
-    color: var(--support-heart-strong);
-    border-color: color-mix(in srgb, var(--support-heart) 36%, transparent);
-  }
-
-  .support-hide:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--support-heart) 12%, transparent);
-    border-color: color-mix(in srgb, var(--support-heart) 52%, transparent);
   }
 
   @media (max-width: 680px) {
