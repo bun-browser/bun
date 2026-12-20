@@ -45,6 +45,73 @@ pub enum PastelMode {
 /// Default accent color (soft periwinkle blue).
 pub const DEFAULT_ACCENT_COLOR: &str = "#9db8ff";
 
+/// Default UI language: follow the operating system / Chromium locale.
+pub const DEFAULT_LANGUAGE: &str = "system";
+
+/// The 30 supported UI/documentation locales (the 30 most widely used
+/// languages of the world, matching `ui/src/lib/i18n.svelte.ts`).
+pub const SUPPORTED_LANGUAGES: [&str; 30] = [
+    "en",
+    "zh-CN",
+    "hi",
+    "es",
+    "ar",
+    "fr",
+    "bn",
+    "ru",
+    "pt-BR",
+    "ur",
+    "id",
+    "de",
+    "ja",
+    "sw",
+    "mr",
+    "te",
+    "tr",
+    "ta",
+    "ko",
+    "vi",
+    "fa",
+    "it",
+    "th",
+    "pl",
+    "uk",
+    "nl",
+    "ms",
+    "fil",
+    "gu",
+    "kn",
+];
+
+/// Normalises a language preference: `system`, a supported locale code
+/// (case-insensitive), or a common alias (`zh-TW` -> `zh-CN`, `pt-PT` ->
+/// `pt-BR`, `tl` -> `fil`). Unknown values fall back to `system`.
+pub fn normalize_language(input: &str) -> String {
+    let text = input.trim().replace('_', "-");
+    if text.is_empty() || text.eq_ignore_ascii_case(DEFAULT_LANGUAGE) {
+        return DEFAULT_LANGUAGE.to_string();
+    }
+    for code in SUPPORTED_LANGUAGES {
+        if code.eq_ignore_ascii_case(&text) {
+            return code.to_string();
+        }
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower == "zh" || lower.starts_with("zh-") {
+        return "zh-CN".to_string();
+    }
+    if lower == "pt" || lower.starts_with("pt-") {
+        return "pt-BR".to_string();
+    }
+    if lower == "tl" || lower.starts_with("tl-") || lower == "filipino" {
+        return "fil".to_string();
+    }
+    if lower == "in" || lower == "id-id" {
+        return "id".to_string();
+    }
+    DEFAULT_LANGUAGE.to_string()
+}
+
 /// Search engine used by the address bar for non-URL queries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -234,6 +301,9 @@ pub struct Settings {
     /// Ask where to save each download (native Save dialog). When off, files
     /// are saved automatically to the user's Downloads folder.
     pub downloads_ask: bool,
+    /// UI and documentation language: `system` or one of
+    /// [`SUPPORTED_LANGUAGES`].
+    pub language: String,
 }
 
 impl Default for Settings {
@@ -249,6 +319,7 @@ impl Default for Settings {
             ui: UiState::default(),
             search_engine: SearchEngine::Google,
             downloads_ask: true,
+            language: DEFAULT_LANGUAGE.to_string(),
         }
     }
 }
@@ -261,6 +332,7 @@ impl Settings {
             .and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).ok())
             .map(|settings: Settings| Settings {
                 ui: settings.ui.sanitized(),
+                language: normalize_language(&settings.language),
                 ..settings
             })
             .unwrap_or_default()
@@ -329,6 +401,14 @@ mod tests {
         assert!(s.shield_enabled_for_site("example.com"));
         assert_eq!(s.search_engine, SearchEngine::Google);
         assert!(s.downloads_ask);
+        assert_eq!(s.language, "system");
+        assert_eq!(SUPPORTED_LANGUAGES.len(), 30);
+        assert_eq!(normalize_language("RU"), "ru");
+        assert_eq!(normalize_language("zh-TW"), "zh-CN");
+        assert_eq!(normalize_language("pt_PT"), "pt-BR");
+        assert_eq!(normalize_language("tl"), "fil");
+        assert_eq!(normalize_language("klingon"), "system");
+        assert_eq!(normalize_language(""), "system");
         assert!(s.disabled_lists.is_empty());
         assert!(s.custom_filters.is_empty());
         assert!(s.custom_lists.is_empty());
@@ -368,6 +448,7 @@ mod tests {
         s.ui.sidebar_side = SidebarSide::Right;
         s.ui.sidebar_width = 300;
         s.ui.sidebar_shield_widget = true;
+        s.language = "ja".into();
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
         assert!(!path.with_extension("json.tmp").exists());
@@ -492,6 +573,87 @@ mod tests {
         assert!(!json.contains("showBookmarksBar"), "{json}");
         assert_eq!(serde_json::to_string(&SurfaceStyle::Ribbed).unwrap(), "\"ribbed\"");
         assert_eq!(serde_json::to_string(&SurfaceStyle::Glass).unwrap(), "\"glass\"");
+    }
+
+    #[test]
+    fn locale_catalogs_cover_all_supported_languages() {
+        use std::collections::BTreeSet;
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/src/i18n/locales");
+        let en: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(dir.join("en.json")).unwrap()).unwrap();
+        assert_eq!(SUPPORTED_LANGUAGES.len(), 30);
+        let mut files: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
+                    Some(path.file_stem()?.to_string_lossy().to_string())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        files.sort();
+        let mut expected: Vec<String> = SUPPORTED_LANGUAGES
+            .iter()
+            .map(|code| code.to_string())
+            .collect();
+        expected.sort();
+        assert_eq!(files, expected, "locale files must match SUPPORTED_LANGUAGES");
+
+        fn placeholders(text: &str) -> BTreeSet<String> {
+            let mut out = BTreeSet::new();
+            let mut rest = text;
+            while let Some(start) = rest.find('{') {
+                let after = &rest[start + 1..];
+                let Some(end) = after.find('}') else {
+                    break;
+                };
+                let name = &after[..end];
+                if !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    out.insert(name.to_string());
+                }
+                rest = &after[end + 1..];
+            }
+            out
+        }
+
+        for code in SUPPORTED_LANGUAGES {
+            let raw = std::fs::read_to_string(dir.join(format!("{code}.json"))).unwrap();
+            let map: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(&raw).unwrap_or_else(|err| panic!("{code}: {err}"));
+            assert_eq!(map.len(), en.len(), "{code}: key count");
+            for (key, en_value) in &en {
+                let text = map
+                    .get(key)
+                    .and_then(|value| value.as_str())
+                    .unwrap_or_else(|| panic!("{code}: missing string key {key:?}"));
+                let source = en_value.as_str().unwrap();
+                assert!(!text.trim().is_empty(), "{code}: empty translation for {key:?}");
+                assert!(!text.contains("QZX"), "{code}: leaked mask token in {key:?}");
+                assert_eq!(
+                    placeholders(text),
+                    placeholders(source),
+                    "{code}: placeholders differ for {key:?}"
+                );
+                if key == "Shield" {
+                    assert_eq!(text, "Shield", "{code}: Shield must stay the feature name");
+                }
+                if source.contains("Bam") {
+                    assert!(
+                        text.contains("Bam"),
+                        "{code}: Bam brand missing in {key:?}: {text}"
+                    );
+                }
+                if key == "New tab" && code != "en" {
+                    assert_ne!(text, source, "{code}: New tab is untranslated");
+                }
+            }
+        }
     }
 
     #[test]

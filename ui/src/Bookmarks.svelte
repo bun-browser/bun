@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte'
   import { send, type BookmarkInfo, type ShellEvent } from './lib/bridge'
   import { applyThemeFromParams } from './lib/theme'
+  import { t } from './lib/i18n.svelte'
 
   let bookmarks = $state<BookmarkInfo[]>([])
   let renamingId = $state<number | null>(null)
@@ -213,17 +214,17 @@
   class="bm-panel"
   bind:this={panelEl}
   role="dialog"
-  aria-label="Bookmarks"
+  aria-label={t('Bookmarks')}
   tabindex="-1"
 >
   <div class="bm-head">
-    <span class="bm-title">Bookmarks</span>
+    <span class="bm-title">{t('Bookmarks')}</span>
     <span class="bm-count">{bookmarks.length}</span>
     <button
       type="button"
       class="bm-add"
-      title="Add or remove the current page"
-      aria-label="Add or remove the current page"
+      title={t('Add or remove the current page')}
+      aria-label={t('Add or remove the current page')}
       onclick={(e) => {
         e.stopPropagation()
         toggleCurrent()
@@ -236,8 +237,8 @@
   {#if sorted.length === 0}
     <div class="bm-empty">
       <svg viewBox="0 0 16 16" width="26" height="26" aria-hidden="true"><path d="M4 2.2h8a1 1 0 0 1 1 1v10.6l-5-3.1-5 3.1V3.2a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" /></svg>
-      <p>No bookmarks yet</p>
-      <span>Press ★ in the toolbar or + above to save the current page.</span>
+      <p>{t('No bookmarks yet')}</p>
+      <span>{t('Press ★ in the toolbar or + above to save the current page.')}</span>
     </div>
   {:else}
     <div class="bm-grid" role="list">
@@ -258,7 +259,7 @@
               </span>
               <input
                 class="bm-rename"
-                aria-label="Bookmark name"
+                aria-label={t('Bookmark name')}
                 spellcheck="false"
                 autocomplete="off"
                 bind:value={renameValue}
@@ -282,7 +283,7 @@
               class="bm-tile"
               data-bm-id={bookmark.id}
               title={`${bookmark.title}\n${bookmark.url}`}
-              aria-label={`Open ${bookmark.title} — ${bookmark.url}`}
+              aria-label={t('Open {title} — {url}', { title: bookmark.title, url: bookmark.url })}
               onclick={() => openBookmark(bookmark)}
               oncontextmenu={(e) => openMenu(e, bookmark)}
             >
@@ -309,14 +310,14 @@
     <div
       class="bm-context"
       role="menu"
-      aria-label="Bookmark actions"
+      aria-label={t('Bookmark actions')}
       tabindex="-1"
       style={`left:${menu.x}px; top:${menu.y}px`}
       use:focusMenu
       onkeydown={onMenuKeydown}
     >
-      <button type="button" class="bm-context-item" role="menuitem" onclick={renameFromMenu}>Rename</button>
-      <button type="button" class="bm-context-item danger" role="menuitem" onclick={deleteFromMenu}>Delete</button>
+      <button type="button" class="bm-context-item" role="menuitem" onclick={renameFromMenu}>{t('Rename')}</button>
+      <button type="button" class="bm-context-item danger" role="menuitem" onclick={deleteFromMenu}>{t('Delete')}</button>
     </div>
   {/if}
 </div>
@@ -551,7 +552,7 @@
     border-radius: 10px;
     color: var(--text);
     font-size: 12.5px;
-    text-align: left;
+    text-align: start;
     transition: background 100ms ease, color 100ms ease;
   }
 

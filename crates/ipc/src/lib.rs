@@ -38,6 +38,7 @@ pub enum MenuAction {
     Downloads,
     Extensions,
     Settings,
+    Help,
     Widgets,
     About,
     Exit,
@@ -209,6 +210,13 @@ pub enum UiCommand {
     UpdateUi { ui: UiState },
     /// Choose the omnibox search engine (persisted in `settings.json`).
     SetSearchEngine { engine: SearchEngine },
+    /// Choose the UI/documentation language (`system` or a locale code;
+    /// persisted in `settings.json`).
+    SetLanguage { language: String },
+    /// Open the active profile folder in the system file manager.
+    OpenProfileFolder,
+    /// Open the profile logs folder in the system file manager.
+    OpenLogsFolder,
     /// Hide (`true`) the active content browser while an in-UI panel (Widgets /
     /// Customize) covers the viewport, or bring it back (`false`).
     SetOverlay { visible: bool },
@@ -436,6 +444,10 @@ pub enum ShellEvent {
         third_party_cookies: bool,
         #[serde(rename = "sendDnt")]
         send_dnt: bool,
+        /// Language preference: `system` or a supported locale code.
+        language: String,
+        /// True in `--ephemeral` / `--private` sessions.
+        ephemeral: bool,
     },
     /// The bookmark list changed (toggle / rename / delete / sync).
     BookmarksChanged { bookmarks: Vec<BookmarkInfo> },
@@ -541,6 +553,8 @@ mod tests {
             downloads_ask: true,
             third_party_cookies: true,
             send_dnt: false,
+            language: "ru".into(),
+            ephemeral: false,
         };
         let json = serde_json::to_string(&ev).unwrap();
         assert!(json.starts_with(r#"{"type":"uiChanged""#), "{json}");
@@ -549,6 +563,8 @@ mod tests {
         assert!(json.contains("\"downloadsAsk\":true"), "{json}");
         assert!(json.contains("\"thirdPartyCookies\":true"), "{json}");
         assert!(json.contains("\"sendDnt\":false"), "{json}");
+        assert!(json.contains("\"language\":\"ru\""), "{json}");
+        assert!(json.contains("\"ephemeral\":false"), "{json}");
         assert_eq!(serde_json::from_str::<ShellEvent>(&json).unwrap(), ev);
 
         let bookmarks = ShellEvent::BookmarksChanged {
@@ -787,6 +803,11 @@ mod tests {
             UiCommand::SetSearchEngine {
                 engine: SearchEngine::Perplexity,
             },
+            UiCommand::SetLanguage {
+                language: "de".into(),
+            },
+            UiCommand::OpenProfileFolder,
+            UiCommand::OpenLogsFolder,
             UiCommand::SetSearchEngine {
                 engine: SearchEngine::Google,
             },
@@ -832,6 +853,9 @@ mod tests {
             },
             UiCommand::MenuAction {
                 action: MenuAction::Settings,
+            },
+            UiCommand::MenuAction {
+                action: MenuAction::Help,
             },
             UiCommand::MenuAction {
                 action: MenuAction::Widgets,

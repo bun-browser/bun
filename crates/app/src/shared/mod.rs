@@ -15,6 +15,7 @@ pub mod library;
 pub mod tabs;
 pub mod transfer;
 pub mod ui_server;
+pub mod welcome;
 pub mod window;
 
 /// Initialises the CEF API hash. Must be called before any other CEF call.

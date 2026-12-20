@@ -385,7 +385,8 @@
   выбранной поверхности) и `--accent-ink` (цвет текста на заливке акцентом),
   поэтому светлые/тёмные акценты остаются читаемыми в любой теме.
   Popup-страницы (`menu.html`, `findbar.html`, `bookmarks.html`) — отдельные
-  документы и получают тему через query-параметры URL. Новая вкладка:
+  документы и получают тему и язык (`lang`) через query-параметры URL. Новая
+  вкладка:
   один мягкий полукруглый ореол вокруг кролика + четыре плавных угловых
   свечения (без пересекающихся кругов и `drop-shadow` у иконки). Кнопка
   «Reset to defaults» возвращает тему и раскладку.
@@ -400,6 +401,54 @@
   `UiState.showSupportButton` (по умолчанию `true`, старые `settings.json`
   без поля совместимы) и возвращается тумблером **Show support button** в
   Settings → Appearance → Interface.
+- **Языки и локализация — готово:** интерфейс и вся встроенная документация
+  переведены на **30 самых распространённых языков** (`ui/src/i18n/locales/
+  <code>.json`): `en`, `zh-CN`, `hi`, `es`, `ar`, `fr`, `bn`, `ru`, `pt-BR`,
+  `ur`, `id`, `de`, `ja`, `sw`, `mr`, `te`, `tr`, `ta`, `ko`, `vi`, `fa`,
+  `it`, `th`, `pl`, `uk`, `nl`, `ms`, `fil`, `gu`, `kn`; английский — источник
+  и fallback по каждому ключу. Settings → **Language** предлагает «System
+  default» (определяется по языку Chromium/ОС с маппингом `zh-*` → `zh-CN`,
+  `pt-*` → `pt-BR`, `tl` → `fil`) и 30 языков с названиями на родном языке;
+  выбор хранится в `settings.json` (`language`, по умолчанию `system`;
+  нормализация и алиасы в `bam_core::settings::normalize_language`), применяется
+  сразу через `UiCommand::SetLanguage` + `uiChanged.language` и передаётся в
+  popup-окна (`menu.html`, `findbar.html`, `bookmarks.html`) query-параметром
+  `lang`. Для `ar`/`ur`/`fa` включается `dir="rtl"` (зеркалится сетка и
+  сайдбар, поправлены отступы под кнопки окна, шорткаты остаются LTR). Шрифт —
+  Rubik для латиницы/кириллицы + системные fallback-стеки для CJK, индийских,
+  тайского и арабского письма. Даты/время форматируются через `Intl` с выбранной
+  локалью. Строки оболочки (Transfer/Extensions errors) локализуются в UI по
+  коду сообщения; в `bam-ui` добавлены тесты паритета ключей и скрипт проверки
+  плейсхолдеров.
+- **Welcome при первом запуске — готово:** при первом запуске после установки
+  (и только тогда) показывается полноэкранный оверлей **Welcome to Bam** с
+  `ui/public/bam-logo.png` на тёмной hero-плитке с акцентным свечением, тремя
+  преимуществами (Shield, приватность, тихий дизайн), пометкой о предрелизе и
+  кнопками **Open Help & Guide** / **Get started** (Esc тоже закрывает;
+  `prefers-reduced-motion` отключает анимацию). Факт показа хранится **не в
+  профиле**, а в реестре Windows: `HKCU\Software\Bam` → `WelcomeVersion=1`
+  (`crates/app/src/shared/welcome.rs`), поэтому очистка профиля/настроек/
+  истории/закладок, сброс настроек, импорт снимка и `--ephemeral` больше не
+  возвращают окно; повторно оно появится только на новой установке/другом
+  пользователе Windows. Тексты Welcome локализованы на все 30 языков.
+- **Встроенная документация — готово:** Settings → **Help & Guide** (и пункт
+  **Help & Guide** в меню «⋮»): 15 разделов с оглавлением-чипами — начало
+  работы, вкладки/раскладки/split, maximize vs F11 и панель задач, Shield,
+  Privacy & Security, закладки/история/загрузки, расширения и ограничения,
+  Transfer & Backup, поисковики, оформление и новая вкладка, поддержка,
+  языки/RTL, полный список горячих клавиш, FAQ/известные ограничения,
+  сообщение о проблеме. Settings → **About** расширен: hero с логотипом,
+  версия/движок/интерфейс, кнопки **Open profile folder** / **Open logs
+  folder** (`OpenProfileFolder`/`OpenLogsFolder`), **Copy diagnostics**
+  (версия, движок, язык, ephemeral, состояние Shield, список расширений, ОС/UA —
+  без URL, паролей и адресов), ссылки на Help/Language и блок Credits &
+  licenses. В Privacy & Security добавлена пояснительная карточка «What Bam
+  does / What Bam does not do», включая честное примечание про недоступность
+  DoH; в `--ephemeral` в шапке сайдбара показывается бейдж **Ephemeral**, а в
+  Privacy — баннер. В Extensions — постоянная плашка о поддерживаемом
+  подмножестве API со ссылкой на Help; пустые состояния History/Downloads/
+  Bookmarks/Extensions объясняют, что здесь появится. В Shortcuts перечислены
+  все реальные сочетания (включая Ctrl+Shift+E, F3/Shift+F3, F11, Alt+F4).
 - **Поисковики — готово:** Settings → **Search** (отдельный раздел): карточки
   Google (по умолчанию), DuckDuckGo, Startpage, Swisscows, Perplexity,
   Yahoo! JAPAN. Выбор сохраняется в `settings.json` (`search_engine`), shell
@@ -682,7 +731,11 @@ v2 (несколько окон, миграция v1, битый/чужой фа
 настройки профиля (дефолты и приватность, частичный/битый файл, тумблер
 сайтов, поисковики, `UiState` и его клампы 180–480 / 36–64 / 28–48,
 `sidebarSide` top/left/right, темы/акцент, `showSupportButton` (дефолт true,
-скрытие сохраняется, старые файлы без поля совместимы), camelCase),
+скрытие сохраняется, старые файлы без поля совместимы), `language`
+(`system`/30 локалей, алиасы `zh-*`/`pt-*`/`tl`/`in`, нормализация при
+загрузке), паритет ключей и плейсхолдеров всех 30 каталогов локалей
+(бренды `Bam`/`Shield` сохраняются, нет пустых строк и служебных токенов),
+camelCase),
 библиотека (`bookmarks.json`: toggle/rename/remove, `customTitle` и
 авто-обновление заголовка, legacy-файлы с inline `icon` читаются, но больше
 не сериализуются; отдельный кэш `bookmark-icons.json` round-trip/set/clear/
@@ -691,14 +744,15 @@ round-trip и `interrupted` при загрузке), нормализация U
 поисковиков;
 `bam-ipc`: round-trip
 и точный JSON-формат команд (camelCase, `tabId`, `toggleShield`,
-`setShieldEnabled`, `updateUi`, `setOverlay`, `setSearchEngine`, `toggleMenu`,
+`setShieldEnabled`, `updateUi`, `setOverlay`, `setSearchEngine`, `setLanguage`,
+`openProfileFolder`/`openLogsFolder`, `menuAction` (`help`), `toggleMenu`,
 `closeMenu`, `menuAction`, `resizeMenu`, `toggleBookmarksPanel`,
 `closeBookmarksPanel`, `resizeBookmarksPanel`, `requestBookmarks`,
 `pickExportKey`, `applyKey`, `setPrivacy`,
 `pickExportSnapshot`, `decryptSnapshot`, `find`/`closeFind`, `newWindow`,
 `splitTab`/`unsplitTab`/`setSplitRatio`/`unsplit`/`moveTab`, библиотечные
 команды), события `tabsChanged` (со `split`), `uiChanged` (включая
-`thirdPartyCookies`/`sendDnt`),
+`thirdPartyCookies`/`sendDnt`/`language`/`ephemeral`),
 `bookmarksChanged`/`historyChanged`/`downloadsChanged`, `transferPreview`,
 `transferStatus`; `bam-shell`: геометрия раскладки (классическая полоса
 вкладок сверху, sidebar слева/справа, кастомные sidebar/toolbar/tab, DPI);
@@ -716,7 +770,7 @@ Bam Extensions (match-паттерны, SHA-256/base64, id, парсинг ма�
 shell-логов, проверка заголовка Host, отказ HTTPS→HTTP-редиректов, CSPRNG
 токены; вспомогательные функции иконок закладок (sniff/data URL, origin, кэш
 pageIcon).
-Всего 48 + 10 + 13 + 17 + 19 = 107 тестов (bam lib запускается дважды как
+Всего 49 + 10 + 13 + 17 + 19 = 108 тестов (bam lib запускается дважды как
 lib и bin-таргет с одинаковым набором).
 
 ## Известные ограничения
@@ -724,9 +778,9 @@ lib и bin-таргет с одинаковым набором).
 - **DNS-over-HTTPS не настроен:** в CEF 156 нет API/свитчей для DoH
   (`dns-over-https-mode` / `dns-over-https-templates` — свитчи chrome-слоя,
   в `libcef.dll` их нет; DoH включается prefs `dns_over_https.*`, недоступными
-  в CEF). Используется системный резолвер ОС; строки DoH в Privacy-панели
-  намеренно нет. Если CEF добавит API — включить secure DoH (Quad9) и вернуть
-  строку в статус.
+  в CEF). Используется системный резолвер ОС; в Privacy-панели и Help прямо
+  указано, что DoH в текущем движке недоступен. Если CEF добавит API —
+  включить secure DoH (Quad9) и обновить документацию.
 - **Блокировка сторонних cookies** сравнивает упрощённый ключ сайта
   (`bam_core::url::site_key_from_host`: registrable-домен, для IP — сам IP).
   Это надмножество «third-party» по eTLD+1, но не Public Suffix List целиком;

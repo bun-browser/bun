@@ -254,13 +254,23 @@ fn on_context_initialized() {
     ));
 
     let boots = tabs::init(start_url, session);
+    let show_welcome = !boots.is_empty() && super::welcome::pending();
     for (index, boot) in boots.into_iter().enumerate() {
         let first = index == 0;
-        if let Err(err) = boot_window(boot, first) {
-            host_log(&format!("cannot create browser window: {err}"));
-            if first {
-                quit_message_loop();
-                return;
+        let welcome = first && show_welcome;
+        match boot_window(boot, first, welcome) {
+            Ok(()) => {
+                if welcome {
+                    super::welcome::mark_shown();
+                    host_log("welcome screen shown (marked in HKCU\\Software\\Bam)");
+                }
+            }
+            Err(err) => {
+                host_log(&format!("cannot create browser window: {err}"));
+                if first {
+                    quit_message_loop();
+                    return;
+                }
             }
         }
     }
@@ -274,11 +284,16 @@ fn on_context_initialized() {
 
 /// Creates the native window and its UI browser for a registry window (booted
 /// from the saved session or freshly created with `tabs::create_window`).
-fn boot_window(boot: tabs::WindowBoot, log_bounds: bool) -> Result<(), String> {
-    let ui_url = UI_SERVER
+fn boot_window(boot: tabs::WindowBoot, log_bounds: bool, welcome: bool) -> Result<(), String> {
+    let mut ui_url = UI_SERVER
         .get()
         .map(|server| server.base_url.clone())
         .ok_or("ui server not running")?;
+    let lang = tabs::language_preference();
+    ui_url.push_str(&format!("?lang={lang}"));
+    if welcome {
+        ui_url.push_str("&welcome=1");
+    }
     let width = 1280;
     let height = 800;
     let hwnd = window::create_main_window(bam_core::APP_NAME, width, height, boot.placement)?;
@@ -345,7 +360,7 @@ pub fn open_window() -> Option<WindowId> {
         placement,
         maximized: false,
     };
-    if let Err(err) = boot_window(boot, false) {
+    if let Err(err) = boot_window(boot, false, false) {
         host_log(&format!("new window failed: {err}"));
         tabs::remove_window(id);
         return None;
@@ -1425,8 +1440,9 @@ pub(super) fn popup_page_url(page: &str) -> Option<String> {
         .ok()
         .and_then(|v| v.as_str().map(|s| s.to_string()))
         .unwrap_or_else(|| "light".to_string());
+    let lang = tabs::language_preference();
     url.push_str(&format!(
-        "?accent={}&style={style}&pastel={pastel}",
+        "?accent={}&style={style}&pastel={pastel}&lang={lang}",
         ui.accent_color.replace('#', "%23")
     ));
     Some(url)

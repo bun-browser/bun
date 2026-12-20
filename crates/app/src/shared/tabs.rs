@@ -391,6 +391,7 @@ pub fn emit_ui_state() {
             reg.settings.downloads_ask,
             reg.settings.block_third_party_cookies,
             reg.settings.send_dnt,
+            reg.settings.language.clone(),
         )
     };
     bridge::broadcast(ShellEvent::UiChanged {
@@ -400,7 +401,60 @@ pub fn emit_ui_state() {
         downloads_ask: snapshot.3,
         third_party_cookies: snapshot.4,
         send_dnt: snapshot.5,
+        language: snapshot.6,
+        ephemeral: host::is_ephemeral(),
     });
+}
+
+/// Current language preference (`system` or a supported locale code).
+pub fn language_preference() -> String {
+    REGISTRY
+        .lock()
+        .ok()
+        .and_then(|guard| {
+            guard.as_ref().map(|reg| {
+                bam_core::settings::normalize_language(&reg.settings.language)
+            })
+        })
+        .unwrap_or_else(|| bam_core::settings::DEFAULT_LANGUAGE.to_string())
+}
+
+/// Chooses the UI/help language, persists it and broadcasts the change.
+pub fn set_language(language: String) -> Result<(), String> {
+    let normalized = bam_core::settings::normalize_language(&language);
+    let settings = {
+        let mut guard = REGISTRY.lock().map_err(|_| "tabs state poisoned")?;
+        let reg = guard.as_mut().ok_or("tabs not initialized")?;
+        reg.settings.language = normalized.clone();
+        reg.settings.clone()
+    };
+    host::host_log(&format!("language: {normalized}"));
+    save_settings_to_disk(&settings);
+    emit_ui_state();
+    Ok(())
+}
+
+/// Opens a profile directory in the system file manager (About page).
+pub fn open_folder(path: std::path::PathBuf) -> Result<(), String> {
+    if let Err(err) = std::fs::create_dir_all(&path) {
+        return Err(format!("cannot create folder: {err}"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = std::process::Command::new("explorer");
+        cmd.arg(&path);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        cmd.spawn().map_err(|err| format!("cannot open folder: {err}"))?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+    }
+    Ok(())
 }
 
 /// Whether downloads should show the Save dialog (true) or auto-save into the
@@ -1056,6 +1110,15 @@ pub fn handle_command(window: WindowId, cmd: UiCommand) -> Result<(), String> {
         } => set_privacy(third_party_cookies, send_dnt),
         UiCommand::UpdateUi { ui } => update_ui(ui),
         UiCommand::SetSearchEngine { engine } => set_search_engine(engine),
+        UiCommand::SetLanguage { language } => set_language(language),
+        UiCommand::OpenProfileFolder => {
+            let profile = bam_core::ProfilePaths::active();
+            open_folder(profile.root.clone())
+        }
+        UiCommand::OpenLogsFolder => {
+            let profile = bam_core::ProfilePaths::active();
+            open_folder(profile.logs.clone())
+        }
         UiCommand::SetOverlay { visible } => set_overlay(window, visible),
         UiCommand::WindowControl { action } => {
             window_control(window, action);
@@ -1311,6 +1374,7 @@ fn menu_action(window: WindowId, action: MenuAction) -> Result<(), String> {
         MenuAction::Downloads => open_page(window, "downloads"),
         MenuAction::Extensions => open_page(window, "extensions"),
         MenuAction::Settings => open_settings(window, "general"),
+        MenuAction::Help => open_settings(window, "help"),
         MenuAction::Widgets => open_settings(window, "widgets"),
         MenuAction::About => open_settings(window, "about"),
         MenuAction::Exit => {

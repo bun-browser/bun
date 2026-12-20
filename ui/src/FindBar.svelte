@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import { send } from './lib/bridge'
   import { applyThemeFromParams } from './lib/theme'
+  import { t } from './lib/i18n.svelte'
 
   let inputEl: HTMLInputElement | undefined = $state()
   let query = $state('')
@@ -62,7 +63,7 @@
 
   const status = $derived.by(() => {
     if (!query) return ''
-    if (count === 0) return 'No results'
+    if (count === 0) return t('No results')
     return `${active}/${count}`
   })
 
@@ -96,7 +97,7 @@
   })
 </script>
 
-<div class="findbar" role="search" aria-label="Find in page">
+<div class="findbar" role="search" aria-label={t('Find in page')}>
   <span class="find-icon" aria-hidden="true">
     <svg viewBox="0 0 16 16" width="15" height="15"><circle cx="7.2" cy="7.2" r="4.2" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M10.4 10.4l3 3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg>
   </span>
@@ -105,8 +106,8 @@
     class="find-input"
     type="text"
     value={query}
-    placeholder="Find in page"
-    aria-label="Find in page"
+    placeholder={t('Find in page')}
+    aria-label={t('Find in page')}
     spellcheck="false"
     autocomplete="off"
     oninput={(e) => {
@@ -122,18 +123,18 @@
     type="button"
     class="find-btn text"
     class:on={matchCase}
-    aria-label="Match case"
+    aria-label={t('Match case')}
     aria-pressed={matchCase}
-    title="Match case"
+    title={t('Match case')}
     onclick={toggleMatchCase}
   >Aa</button>
-  <button type="button" class="find-btn" aria-label="Previous match" title="Previous match (Shift+F3)" onclick={() => step(false)}>
+  <button type="button" class="find-btn" aria-label={t('Previous match')} title={t('Previous match (Shift+F3)')} onclick={() => step(false)}>
     <svg viewBox="0 0 16 16" width="15" height="15"><path d="M4 9.8L8 5.8l4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
   </button>
-  <button type="button" class="find-btn" aria-label="Next match" title="Next match (F3)" onclick={() => step(true)}>
+  <button type="button" class="find-btn" aria-label={t('Next match')} title={t('Next match (F3)')} onclick={() => step(true)}>
     <svg viewBox="0 0 16 16" width="15" height="15"><path d="M4 6.2L8 10.2l4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
   </button>
-  <button type="button" class="find-btn" aria-label="Close find bar" title="Close (Esc)" onclick={close}>
+  <button type="button" class="find-btn" aria-label={t('Close find bar')} title={t('Close (Esc)')} onclick={close}>
     <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3.8 3.8l8.4 8.4M12.2 3.8l-8.4 8.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
   </button>
 </div>

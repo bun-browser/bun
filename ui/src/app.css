@@ -36,7 +36,8 @@
 
 :root {
   color-scheme: dark;
-  font-family: 'Rubik', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  font-family: 'Rubik', 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'Yu Gothic UI',
+    'Malgun Gothic', 'Nirmala UI', 'Leelawadee UI', Tahoma, system-ui, -apple-system, sans-serif;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -280,6 +281,22 @@
 
 * {
   box-sizing: border-box;
+}
+
+/* Right-to-left locales (ar / ur / fa): keep scrollbars and mixed content
+   aligned with the document direction. Flex/grid flow mirrors automatically. */
+[dir='rtl'] .library-search,
+[dir='rtl'] .transfer-input,
+[dir='rtl'] .shield-textarea,
+[dir='rtl'] .omni-input,
+[dir='rtl'] .find-input,
+[dir='rtl'] .set-search-input {
+  text-align: right;
+}
+
+[dir='rtl'] .bm-context-item,
+[dir='rtl'] .menu-item {
+  text-align: right;
 }
 
 html,

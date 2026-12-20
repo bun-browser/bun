@@ -24,6 +24,15 @@
     type WindowAction,
   } from './lib/bridge'
   import { applyTheme } from './lib/theme'
+  import {
+    LOCALES,
+    applyLanguage,
+    i18n,
+    localizeBackendMessage,
+    t,
+    uiLocaleTag,
+  } from './lib/i18n.svelte'
+  import { HELP_SECTIONS } from './lib/helpContent'
 
   // In-UI overlay pages: the Settings dialog and the internal library pages
   // (History / Downloads / Extensions). Only one is open at a time.
@@ -48,6 +57,12 @@
   let supportCopied = $state<'' | 'btc' | 'eth'>('')
   let supportCopiedTimer: ReturnType<typeof setTimeout> | undefined
   let historySearch = $state('')
+  let ephemeral = $state(false)
+  let diagnosticsCopied = $state(false)
+  let diagnosticsTimer: ReturnType<typeof setTimeout> | undefined
+  const welcomeParam = new URLSearchParams(location.search).get('welcome') === '1'
+  let welcomeOpen = $state(welcomeParam)
+  let welcomeBtnEl: HTMLButtonElement | undefined = $state()
 
   const SUPPORT_ADDRESSES = {
     btc: 'bc1qa3m59rqdjmp9h9tqs0x9xvllm496qlmmkdqf6q',
@@ -181,9 +196,9 @@
   }
 
   function extensionSourceLabel(source: string): string {
-    if (source === 'store') return 'Chrome Web Store'
-    if (source === 'unpacked') return 'Unpacked'
-    if (source === 'file') return 'Local file'
+    if (source === 'store') return t('Chrome Web Store')
+    if (source === 'unpacked') return t('Unpacked')
+    if (source === 'file') return t('Local file')
     return source
   }
 
@@ -196,7 +211,9 @@
     | 'transfer'
     | 'search'
     | 'privacy'
+    | 'language'
     | 'shortcuts'
+    | 'help'
     | 'about'
   type SettingId =
     | 'sidebarSide'
@@ -225,6 +242,7 @@
       | 'theme'
       | 'search'
       | 'shieldConfig'
+      | 'language'
     label: string
     hint?: string
     keywords?: string
@@ -244,7 +262,9 @@
     { id: 'transfer', label: 'Transfer & Backup', icon: 'transfer' },
     { id: 'search', label: 'Search', icon: 'search', bottom: true },
     { id: 'privacy', label: 'Privacy & Security', icon: 'privacy', bottom: true },
+    { id: 'language', label: 'Language', icon: 'language', bottom: true },
     { id: 'shortcuts', label: 'Shortcuts', icon: 'shortcuts', bottom: true },
+    { id: 'help', label: 'Help & Guide', icon: 'help', bottom: true },
     { id: 'about', label: 'About', icon: 'about', bottom: true },
   ]
   const primaryNav = SETTINGS_NAV.filter((n) => !n.bottom)
@@ -347,6 +367,14 @@
       label: 'Show support button',
       hint: 'Show the soft red heart button that opens Bitcoin and Ethereum support addresses',
       keywords: 'support donate donation bitcoin ethereum crypto heart tip',
+    },
+    {
+      cat: 'language',
+      group: 'Language',
+      kind: 'language',
+      label: 'Language',
+      hint: 'Interface and guide language. Arabic, Urdu and Persian use a right-to-left layout.',
+      keywords: 'language locale english chinese hindi spanish arabic french bengali russian portuguese urdu indonesian german japanese swahili marathi telugu turkish tamil korean vietnamese persian italian thai polish ukrainian dutch malay filipino gujarati kannada',
     },
     {
       cat: 'widgets',
@@ -467,6 +495,14 @@
       cat: 'shortcuts',
       group: 'Keyboard',
       kind: 'keys',
+      label: 'New window',
+      keys: ['Ctrl', 'N'],
+      keywords: 'window open',
+    },
+    {
+      cat: 'shortcuts',
+      group: 'Keyboard',
+      kind: 'keys',
       label: 'Focus address field',
       keys: ['Ctrl', 'L'],
       keywords: 'omnibox url search',
@@ -523,25 +559,105 @@
       cat: 'shortcuts',
       group: 'Keyboard',
       kind: 'keys',
+      label: 'History',
+      keys: ['Ctrl', 'H'],
+      keywords: 'library visits',
+    },
+    {
+      cat: 'shortcuts',
+      group: 'Keyboard',
+      kind: 'keys',
+      label: 'Downloads',
+      keys: ['Ctrl', 'J'],
+      keywords: 'files save',
+    },
+    {
+      cat: 'shortcuts',
+      group: 'Keyboard',
+      kind: 'keys',
+      label: 'Bookmarks',
+      keys: ['Ctrl', 'B'],
+      keywords: 'bookmark panel popup',
+    },
+    {
+      cat: 'shortcuts',
+      group: 'Keyboard',
+      kind: 'keys',
+      label: 'Open settings',
+      keys: ['Ctrl', ','],
+      keywords: 'preferences',
+    },
+    {
+      cat: 'shortcuts',
+      group: 'Keyboard',
+      kind: 'keys',
+      label: 'Find in page',
+      keys: ['Ctrl', 'F'],
+      keywords: 'search text',
+    },
+    {
+      cat: 'shortcuts',
+      group: 'Keyboard',
+      kind: 'keys',
+      label: 'Find next match',
+      keys: ['F3'],
+      keywords: 'find next',
+    },
+    {
+      cat: 'shortcuts',
+      group: 'Keyboard',
+      kind: 'keys',
+      label: 'Find previous match',
+      keys: ['Shift', 'F3'],
+      keywords: 'find previous',
+    },
+    {
+      cat: 'shortcuts',
+      group: 'Keyboard',
+      kind: 'keys',
+      label: 'Block element',
+      keys: ['Ctrl', 'Shift', 'E'],
+      keywords: 'picker shield hide',
+    },
+    {
+      cat: 'shortcuts',
+      group: 'Keyboard',
+      kind: 'keys',
+      label: 'Fullscreen',
+      keys: ['F11'],
+      keywords: 'full screen',
+    },
+    {
+      cat: 'shortcuts',
+      group: 'Keyboard',
+      kind: 'keys',
       label: 'Close panel / leave address field',
       keys: ['Esc'],
       keywords: 'escape dismiss',
     },
     {
-      cat: 'about',
-      group: 'About',
-      kind: 'status',
-      label: 'Bam',
-      hint: 'a quiet browser',
-      status: '0.1 · M3',
-      tone: 'ok',
-      keywords: 'version',
+      cat: 'shortcuts',
+      group: 'Keyboard',
+      kind: 'keys',
+      label: 'Exit',
+      keys: ['Alt', 'F4'],
+      keywords: 'quit close',
     },
     {
       cat: 'about',
       group: 'About',
       kind: 'status',
-      label: 'Engine',
+      label: 'Version',
+      hint: '0.1 · pre-release',
+      status: 'Bam 0.1',
+      tone: 'ok',
+      keywords: 'version about',
+    },
+    {
+      cat: 'about',
+      group: 'About',
+      kind: 'status',
+      label: 'Web engine',
       hint: 'Chromium 156 via CEF 156.7.0',
       status: 'CEF 156',
       tone: 'muted',
@@ -703,13 +819,17 @@
 
   const searching = $derived(settingsQuery.trim().length > 0)
   const settingsTitle = $derived(
-    searching ? 'Search' : (SETTINGS_NAV.find((n) => n.id === settingsTab)?.label ?? 'General'),
+    searching
+      ? t('Search')
+      : t(SETTINGS_NAV.find((n) => n.id === settingsTab)?.label ?? 'General'),
   )
   const visibleGroups = $derived.by(() => {
     const q = settingsQuery.trim().toLowerCase()
     const source = q
       ? SETTINGS_ITEMS.filter((item) =>
-          `${item.label} ${item.hint ?? ''} ${item.keywords ?? ''}`.toLowerCase().includes(q),
+          `${t(item.label)} ${item.hint ? t(item.hint) : ''} ${item.keywords ?? ''}`
+            .toLowerCase()
+            .includes(q),
         )
       : SETTINGS_ITEMS.filter((item) => item.cat === settingsTab)
     // Keyed by category + group: search results may contain two sections with
@@ -758,8 +878,25 @@
     window.__bamOpenPage = (page: string) => openPageFromShell(page)
     window.addEventListener('keydown', onGlobalKeydown)
     window.addEventListener('pointerdown', onWindowPointerDown)
+    // The welcome flag is consumed once per window load; remove it from the
+    // address so a soft reload does not bring the overlay back.
+    if (welcomeParam) {
+      try {
+        const url = new URL(location.href)
+        url.searchParams.delete('welcome')
+        history.replaceState(null, '', url.pathname + url.search)
+      } catch {
+        /* ignore */
+      }
+    }
+    if (welcomeOpen) {
+      void send({ type: 'setOverlay', visible: true })
+      queueMicrotask(() => welcomeBtnEl?.focus())
+    }
     void send({ type: 'sync' })
     return () => {
+      if (diagnosticsTimer) clearTimeout(diagnosticsTimer)
+      if (supportCopiedTimer) clearTimeout(supportCopiedTimer)
       window.removeEventListener('keydown', onGlobalKeydown)
       window.removeEventListener('pointerdown', onWindowPointerDown)
       window.__bamEmit = undefined
@@ -775,6 +912,13 @@
 
   /** Esc anywhere in an overlay page: clear the search first, then close. */
   function onGlobalKeydown(e: KeyboardEvent) {
+    if (welcomeOpen) {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        closeWelcome()
+      }
+      return
+    }
     if (e.key === 'Escape' && tabMenu) {
       e.preventDefault()
       tabMenu = null
@@ -793,12 +937,91 @@
   /** Called by the shell (Ctrl+, or a menu item) to show the Settings dialog
    *  on a section. The shell has already hidden the content browser. */
   function openSettingsFromShell(tab: string) {
-    const known: SettingsTab[] = ['general', 'appearance', 'widgets', 'transfer', 'search', 'privacy', 'shortcuts', 'about']
+    const known: SettingsTab[] = [
+      'general',
+      'appearance',
+      'widgets',
+      'transfer',
+      'search',
+      'privacy',
+      'language',
+      'shortcuts',
+      'help',
+      'about',
+    ]
     if (known.includes(tab as SettingsTab)) settingsTab = tab as SettingsTab
     settingsQuery = ''
     menuOpen = false
     panel = 'settings'
+    void send({ type: 'setOverlay', visible: true })
     void send({ type: 'requestShieldConfig' })
+  }
+
+  function openHelp() {
+    closeWelcome()
+    openSettingsFromShell('help')
+  }
+
+  function closeWelcome() {
+    if (!welcomeOpen) return
+    welcomeOpen = false
+    void send({ type: 'setOverlay', visible: false })
+  }
+
+  function chooseLanguage(value: string) {
+    applyLanguage(value)
+    void send({ type: 'setLanguage', language: value })
+  }
+
+  function openProfileFolder() {
+    void send({ type: 'openProfileFolder' })
+  }
+
+  function openLogsFolder() {
+    void send({ type: 'openLogsFolder' })
+  }
+
+  function copyText(text: string, done?: () => void) {
+    const fallback = () => {
+      try {
+        const area = document.createElement('textarea')
+        area.value = text
+        area.setAttribute('readonly', '')
+        area.style.position = 'fixed'
+        area.style.opacity = '0'
+        document.body.appendChild(area)
+        area.select()
+        const ok = document.execCommand('copy')
+        document.body.removeChild(area)
+        if (ok && done) done()
+      } catch {
+        /* ignore: text remains selectable */
+      }
+    }
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(() => done?.()).catch(fallback)
+    } else {
+      fallback()
+    }
+  }
+
+  function copyDiagnostics() {
+    const lines = [
+      `Bam 0.1 (pre-release)`,
+      `Engine: Chromium 156 via CEF 156.7.0`,
+      `Interface: Svelte 5 · Rust shell · adblock-rust`,
+      `Language: ${i18n.preference} (${i18n.code})`,
+      `Ephemeral: ${ephemeral ? 'yes' : 'no'}`,
+      `Shield: ${adblockEnabled ? 'on' : 'off'} · ${shieldConfig.lists.filter((l) => l.enabled).length}/${shieldConfig.lists.length} lists · ${shieldConfig.customLists.length} custom lists`,
+      `Extensions: ${extensions.length}${extensions.length ? ` (${extensions.map((e) => e.name).join(', ')})` : ''}`,
+      `Platform: ${navigator.platform || 'Windows'}`,
+      `User agent: ${navigator.userAgent}`,
+    ]
+    copyText(lines.join('\n'), () => {
+      diagnosticsCopied = true
+      if (diagnosticsTimer) clearTimeout(diagnosticsTimer)
+      diagnosticsTimer = setTimeout(() => (diagnosticsCopied = false), 1800)
+    })
   }
 
   // ── Library pages (history / downloads) ──────────────────────────────
@@ -816,9 +1039,9 @@
     const d = new Date(unix * 1000)
     const today = new Date()
     const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1)
-    if (dayKey(unix) === dayKey(Math.floor(today.getTime() / 1000))) return 'Today'
-    if (dayKey(unix) === dayKey(Math.floor(yesterday.getTime() / 1000))) return 'Yesterday'
-    return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
+    if (dayKey(unix) === dayKey(Math.floor(today.getTime() / 1000))) return t('Today')
+    if (dayKey(unix) === dayKey(Math.floor(yesterday.getTime() / 1000))) return t('Yesterday')
+    return d.toLocaleDateString(uiLocaleTag(), { year: 'numeric', month: 'short', day: 'numeric' })
   }
 
   const groupedHistory = $derived.by(() => {
@@ -835,7 +1058,7 @@
   })
 
   function clockOf(unix: number): string {
-    return new Date(unix * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+    return new Date(unix * 1000).toLocaleTimeString(uiLocaleTag(), { hour: '2-digit', minute: '2-digit' })
   }
 
   function formatBytes(value: number): string {
@@ -847,11 +1070,11 @@
   }
 
   function downloadStateLabel(state: DownloadInfo['state']): string {
-    if (state === 'completed') return 'Completed'
-    if (state === 'cancelled') return 'Cancelled'
-    if (state === 'interrupted') return 'Interrupted'
-    if (state === 'paused') return 'Paused'
-    return 'Downloading'
+    if (state === 'completed') return t('Completed')
+    if (state === 'cancelled') return t('Cancelled')
+    if (state === 'interrupted') return t('Interrupted')
+    if (state === 'paused') return t('Paused')
+    return t('Downloading')
   }
 
   function openPageFromShell(page: string) {
@@ -874,7 +1097,7 @@
 
   function formatTransferDate(unix: number): string {
     if (!unix) return ''
-    return new Date(unix * 1000).toLocaleString(undefined, {
+    return new Date(unix * 1000).toLocaleString(uiLocaleTag(), {
       year: 'numeric',
       month: 'short',
       day: 'numeric',
@@ -884,9 +1107,9 @@
   }
 
   function layoutLabel(layout: string): string {
-    if (layout === 'top') return 'Tabs on top'
-    if (layout === 'left') return 'Sidebar left'
-    if (layout === 'right') return 'Sidebar right'
+    if (layout === 'top') return t('Tabs on top')
+    if (layout === 'left') return t('Sidebar left')
+    if (layout === 'right') return t('Sidebar right')
     return ''
   }
 
@@ -903,7 +1126,7 @@
 
   function applyKey() {
     if (!keyApplySettings && !keyOpenTabs && !keyApplyBookmarks) {
-      transferError = 'Select at least one option to apply.'
+      transferError = t('Select at least one option to apply.')
       return
     }
     transferPreview = null
@@ -927,7 +1150,7 @@
 
   function pickExportSnapshot() {
     if (snapshotProtect && !snapshotPassword) {
-      transferError = 'Enter a password or turn off password protection.'
+      transferError = t('Enter a password or turn off password protection.')
       return
     }
     transferError = ''
@@ -944,7 +1167,7 @@
 
   function unlockSnapshot() {
     if (!snapshotUnlock) {
-      transferError = 'Enter the snapshot password.'
+      transferError = t('Enter the snapshot password.')
       return
     }
     transferError = ''
@@ -989,7 +1212,7 @@
         transferError = ''
         if (transferPreview?.kind === 'key') transferPreview = null
       } else {
-        transferError = event.status.message
+        transferError = localizeBackendMessage(event.status.message)
       }
       return
     }
@@ -1005,6 +1228,8 @@
       sendDnt = event.sendDnt
       searchEngine = event.searchEngine
       downloadsAsk = event.downloadsAsk
+      if (event.language) applyLanguage(event.language)
+      ephemeral = !!event.ephemeral
       return
     }
     if (event.type === 'bookmarksChanged') {
@@ -1059,17 +1284,17 @@
     const items: { label: string; action: () => void }[] = []
     if (split && (tabId === split.second || tabId === activeId)) {
       items.push({
-        label: 'Remove from split',
+        label: t('Remove from split'),
         action: () => void send({ type: 'unsplitTab', tabId }),
       })
     } else if (tabId !== activeId && activeId !== null && tabs.length > 1) {
       items.push({
-        label: 'Split with this tab',
+        label: t('Split with this tab'),
         action: () => void send({ type: 'splitTab', tabId, targetTabId: activeId!, side: 'right' }),
       })
     }
     if (tabId !== activeId) {
-      items.push({ label: 'Close tab', action: () => closeTab(tabId) })
+      items.push({ label: t('Close tab'), action: () => closeTab(tabId) })
     }
     return items
   }
@@ -1298,34 +1523,13 @@
 
   function copySupportAddress(kind: 'btc' | 'eth') {
     const text = SUPPORT_ADDRESSES[kind]
-    const done = () => {
+    copyText(text, () => {
       supportCopied = kind
       if (supportCopiedTimer) clearTimeout(supportCopiedTimer)
       supportCopiedTimer = setTimeout(() => {
         if (supportCopied === kind) supportCopied = ''
       }, 1600)
-    }
-    const fallbackCopy = () => {
-      try {
-        const area = document.createElement('textarea')
-        area.value = text
-        area.setAttribute('readonly', '')
-        area.style.position = 'fixed'
-        area.style.opacity = '0'
-        document.body.appendChild(area)
-        area.select()
-        const ok = document.execCommand('copy')
-        document.body.removeChild(area)
-        if (ok) done()
-      } catch {
-        /* ignore: the address remains selectable */
-      }
-    }
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(text).then(done).catch(fallbackCopy)
-    } else {
-      fallbackCopy()
-    }
+    })
   }
 
   // The "⋮" button opens the menu popup (a separate small window anchored to
@@ -1502,8 +1706,10 @@
   }
 
   function labelFor(tab: TabInfo): string {
+    // The shell stores the built-in new-tab title in English; always show the
+    // localized label for the internal new-tab URL.
+    if (tab.url === NEWTAB_URL) return t('New tab')
     if (tab.title && tab.title !== tab.url && tab.title !== NEWTAB_URL) return tab.title
-    if (tab.url === NEWTAB_URL) return 'New tab'
     return tab.url.replace(/^https?:\/\//, '').replace(/\/$/, '')
   }
 </script>
@@ -1530,6 +1736,10 @@
     <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="3.4" y="7" width="9.2" height="6.6" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M5.4 7V5.2a2.6 2.6 0 0 1 5.2 0V7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg>
   {:else if name === 'shortcuts'}
     <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="1.8" y="3.8" width="12.4" height="8.4" rx="2" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M4.4 6.5h1M7.5 6.5h1M10.6 6.5h1M5.2 9.6h5.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
+  {:else if name === 'language'}
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M2.4 8h11.2M8 2a9.5 9.5 0 0 1 0 12M8 2a9.5 9.5 0 0 0 0 12" fill="none" stroke="currentColor" stroke-width="1.3" /></svg>
+  {:else if name === 'help'}
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3 2.8h7.4A2.6 2.6 0 0 1 13 5.4v7.8H5.2A2.2 2.2 0 0 0 3 15.4V2.8z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" /><path d="M5.2 13.2H13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg>
   {:else if name === 'about'}
     <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M8 7.4v3.4M8 5.2h.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
   {/if}
@@ -1544,6 +1754,7 @@
   class:resizing={resizingSidebar}
   class:always-close={ui.alwaysShowTabClose}
   class:fullscreen
+  inert={welcomeOpen}
   style={shellStyle}
 >
   <aside class="sidebar">
@@ -1556,23 +1767,29 @@
       <div class="brand">
         <img class="brand-icon" src="./bam-icon.png" alt="" aria-hidden="true" draggable="false" />
         <span class="brand-name">Bam</span>
+        {#if ephemeral}
+          <span
+            class="ephemeral-pill"
+            title={t('Ephemeral profile — changes are discarded when Bam closes')}
+          >{t('Ephemeral')}</span>
+        {/if}
       </div>
     </div>
 
     {#if ui.showNewTabButton && (tabsOnTop || !ui.newTabButtonBottom)}
-      <button class="new-tab" onclick={addTab} title="New tab (Ctrl+T)" aria-label="New tab">
+      <button class="new-tab" onclick={addTab} title={t('New tab (Ctrl+T)')} aria-label={t('New tab')}>
         <svg viewBox="0 0 16 16" width="14" height="14"><path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
-        <span>New tab</span>
-        <kbd>Ctrl T</kbd>
+        <span>{t('New tab')}</span>
+        <kbd dir="ltr">Ctrl T</kbd>
       </button>
     {/if}
 
-    <div class="section-label">Tabs</div>
+    <div class="section-label">{t('Tabs')}</div>
 
     <nav
       class="tabs"
       class:strip-drop={stripDrop}
-      aria-label="Open tabs"
+      aria-label={t('Open tabs')}
       onpointerdown={startDrag}
       ondblclick={() => control('maximizeToggle')}
       ondragover={onStripDragOver}
@@ -1610,7 +1827,7 @@
           <span class="tab-title">{labelFor(tab)}</span>
           <button
             class="tab-close"
-            aria-label={`Close ${labelFor(tab)}`}
+            aria-label={t('Close {title}', { title: labelFor(tab) })}
             onclick={(e) => {
               e.stopPropagation()
               closeTab(tab.id)
@@ -1625,10 +1842,10 @@
     <div class="sidebar-spacer" onpointerdown={startDrag} role="presentation"></div>
 
     {#if ui.showNewTabButton && !tabsOnTop && ui.newTabButtonBottom}
-      <button class="new-tab new-tab-bottom" onclick={addTab} title="New tab (Ctrl+T)" aria-label="New tab">
+      <button class="new-tab new-tab-bottom" onclick={addTab} title={t('New tab (Ctrl+T)')} aria-label={t('New tab')}>
         <svg viewBox="0 0 16 16" width="14" height="14"><path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
-        <span>New tab</span>
-        <kbd>Ctrl T</kbd>
+        <span>{t('New tab')}</span>
+        <kbd dir="ltr">Ctrl T</kbd>
       </button>
     {/if}
 
@@ -1641,23 +1858,23 @@
             disabled={!canToggleShield}
             title={canToggleShield
               ? shieldOn
-                ? 'Pause shield on this site'
-                : 'Enable shield on this site'
-              : 'Shield'}
+                ? t('Pause shield on this site')
+                : t('Enable shield on this site')
+              : t('Shield')}
             onclick={toggleShield}
           >
             <span class="shield-icon" aria-hidden="true">
               <svg viewBox="0 0 16 16" width="15" height="15"><path d="M8 1.6l5 1.9v4.3c0 3-2.1 5.2-5 6.6-2.9-1.4-5-3.6-5-6.6V3.5l5-1.9z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></svg>
             </span>
             <span class="shield-text">
-              <span class="shield-title">Shield</span>
+              <span class="shield-title">{t('Shield')}</span>
               <span class="shield-sub">
                 {#if !adblockEnabled}
-                  Shield paused
+                  {t('Shield paused')}
                 {:else if shieldOn}
-                  {blocked} {blocked === 1 ? 'request' : 'requests'} blocked
+                  {t('Blocked requests: {n}', { n: blocked })}
                 {:else}
-                  Paused on this site
+                  {t('Paused on this site')}
                 {/if}
               </span>
             </span>
@@ -1670,10 +1887,10 @@
               bind:this={bookmarksBtnEl}
               class="bookmarks-corner-btn"
               class:active={bookmarksOpen}
-              aria-label="Bookmarks"
+              aria-label={t('Bookmarks')}
               aria-haspopup="dialog"
               aria-expanded={bookmarksOpen}
-              title="Bookmarks (Ctrl+B)"
+              title={t('Bookmarks (Ctrl+B)')}
               onclick={toggleBookmarksPanel}
             >
               <svg viewBox="0 0 16 16" width="16" height="16"><path d="M4 2.2h8a1 1 0 0 1 1 1v10.6l-5-3.1-5 3.1V3.2a1 1 0 0 1 1-1z" fill={bookmarksOpen ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" /></svg>
@@ -1681,10 +1898,10 @@
             {#if ui.showSupportButton}
               <button
                 class="support-corner-btn"
-                aria-label="Support Bam"
+                aria-label={t('Support Bam')}
                 aria-haspopup="dialog"
                 aria-expanded={panel === 'support'}
-                title="Support Bam"
+                title={t('Support Bam')}
                 onclick={openSupport}
               >
                 {@render supportHeartIcon()}
@@ -1703,12 +1920,12 @@
     class:active={resizingSidebar}
     role="separator"
     aria-orientation="vertical"
-    aria-label="Resize sidebar"
+    aria-label={t('Resize sidebar')}
     aria-valuemin={UI_LIMITS.sidebarWidth.min}
     aria-valuemax={UI_LIMITS.sidebarWidth.max}
     aria-valuenow={ui.sidebarWidth}
     tabindex="0"
-    title="Drag to resize the sidebar — double-click to reset"
+    title={t('Drag to resize the sidebar — double-click to reset')}
     onpointerdown={onSidebarResizeDown}
     onpointermove={onSidebarResizeMove}
     onpointerup={onSidebarResizeUp}
@@ -1730,10 +1947,10 @@
             bind:this={bookmarksToolBtnEl}
             class="nav-btn bookmarks-top-btn"
             class:active={bookmarksOpen}
-            aria-label="Bookmarks"
+            aria-label={t('Bookmarks')}
             aria-haspopup="dialog"
             aria-expanded={bookmarksOpen}
-            title="Bookmarks (Ctrl+B)"
+            title={t('Bookmarks (Ctrl+B)')}
             onclick={toggleBookmarksPanel}
           >
             <svg viewBox="0 0 16 16" width="15" height="15"><path d="M4 2.2h8a1 1 0 0 1 1 1v10.6l-5-3.1-5 3.1V3.2a1 1 0 0 1 1-1z" fill={bookmarksOpen ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" /></svg>
@@ -1741,28 +1958,28 @@
           {#if ui.showSupportButton}
             <button
               class="nav-btn support-top-btn"
-              aria-label="Support Bam"
+              aria-label={t('Support Bam')}
               aria-haspopup="dialog"
               aria-expanded={panel === 'support'}
-              title="Support Bam"
+              title={t('Support Bam')}
               onclick={openSupport}
             >
               {@render supportHeartIcon()}
             </button>
           {/if}
         {/if}
-        <button class="nav-btn" aria-label="Back" disabled={isNewTab} onclick={() => send({ type: 'back' })}>
+        <button class="nav-btn" aria-label={t('Back')} disabled={isNewTab} onclick={() => send({ type: 'back' })}>
           <svg viewBox="0 0 16 16" width="15" height="15"><path d="M9.8 3.4L5.2 8l4.6 4.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
         </button>
-        <button class="nav-btn" aria-label="Forward" disabled={isNewTab} onclick={() => send({ type: 'forward' })}>
+        <button class="nav-btn" aria-label={t('Forward')} disabled={isNewTab} onclick={() => send({ type: 'forward' })}>
           <svg viewBox="0 0 16 16" width="15" height="15"><path d="M6.2 3.4L10.8 8l-4.6 4.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
         </button>
         {#if loading}
-          <button class="nav-btn" aria-label="Stop" onclick={() => send({ type: 'stop' })}>
+          <button class="nav-btn" aria-label={t('Stop')} onclick={() => send({ type: 'stop' })}>
             <svg viewBox="0 0 16 16" width="13" height="13"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
           </button>
         {:else}
-          <button class="nav-btn" aria-label="Reload" disabled={isNewTab} onclick={() => send({ type: 'reload' })}>
+          <button class="nav-btn" aria-label={t('Reload')} disabled={isNewTab} onclick={() => send({ type: 'reload' })}>
             <svg viewBox="0 0 16 16" width="14" height="14"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.6v2.9h-2.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
           </button>
         {/if}
@@ -1774,8 +1991,8 @@
           bind:this={omniboxEl}
           class="omni-input"
           type="text"
-          aria-label="Address and search"
-          placeholder="Search or enter address"
+          aria-label={t('Address and search')}
+          placeholder={t('Search or enter address')}
           spellcheck="false"
           autocomplete="off"
           value={inputValue}
@@ -1784,16 +2001,16 @@
           onblur={onOmniboxBlur}
           onkeydown={onOmniboxKeydown}
         />
-        <span class="omni-key">Ctrl L</span>
+        <span class="omni-key" dir="ltr">Ctrl L</span>
       </form>
 
       <div class="tool-group">
         <button
           class="tool-btn"
           class:on={isBookmarked}
-          aria-label="Bookmark this page"
+          aria-label={t('Bookmark this page')}
           aria-pressed={isBookmarked}
-          title={isBookmarked ? 'Remove bookmark' : 'Bookmark this page'}
+          title={isBookmarked ? t('Remove bookmark') : t('Bookmark this page')}
           disabled={isNewTab}
           onclick={() => send({ type: 'toggleBookmark' })}
         >
@@ -1803,8 +2020,8 @@
           class="tool-btn"
           class:on={shieldOn}
           class:off={!shieldOn}
-          aria-label="Shield"
-          title="Pause / enable the shield on this site"
+          aria-label={t('Shield')}
+          title={t('Pause / enable the shield on this site')}
           onclick={toggleShield}
         >
           <svg viewBox="0 0 16 16" width="15" height="15"><path d="M8 1.6l5 1.9v4.3c0 3-2.1 5.2-5 6.6-2.9-1.4-5-3.6-5-6.6V3.5l5-1.9z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></svg>
@@ -1813,7 +2030,7 @@
           <button
             class="tool-btn ext-tool-btn"
             aria-label={ext.name}
-            title={ext.popup ? ext.name : `${ext.name} — manage extensions`}
+            title={ext.popup ? ext.name : t('{name} — manage extensions', { name: ext.name })}
             onclick={(e) => onExtensionIconClick(ext, e)}
           >
             {#if ext.icon}
@@ -1830,10 +2047,10 @@
           bind:this={moreBtnEl}
           class="tool-btn"
           class:active={menuOpen}
-          aria-label="Menu"
+          aria-label={t('Menu')}
           aria-haspopup="menu"
           aria-expanded={menuOpen}
-          title="Menu"
+          title={t('Menu')}
           onclick={toggleMenu}
         >
           <svg viewBox="0 0 16 16" width="15" height="15"><circle cx="8" cy="3.6" r="1.3" fill="currentColor" /><circle cx="8" cy="8" r="1.3" fill="currentColor" /><circle cx="8" cy="12.4" r="1.3" fill="currentColor" /></svg>
@@ -1847,7 +2064,7 @@
     <main class="viewport">
       {#if panel === 'settings'}
         <div class="settings-overlay" role="presentation" onpointerdown={onOverlayDown}>
-          <div class="settings-window" role="dialog" aria-modal="true" aria-label="Settings">
+          <div class="settings-window" role="dialog" aria-modal="true" aria-label={t('Settings')}>
             <div class="settings-panel">
           <aside class="set-nav">
             <div class="set-search">
@@ -1855,18 +2072,18 @@
               <input
                 class="set-search-input"
                 type="text"
-                placeholder="Search settings"
-                aria-label="Search settings"
+                placeholder={t('Search settings')}
+                aria-label={t('Search settings')}
                 spellcheck="false"
                 autocomplete="off"
                 bind:value={settingsQuery}
                 onkeydown={onSettingsKeydown}
               />
               {#if settingsQuery}
-                <button class="set-search-clear" aria-label="Clear search" onclick={() => (settingsQuery = '')}>×</button>
+                <button class="set-search-clear" aria-label={t('Clear search')} onclick={() => (settingsQuery = '')}>×</button>
               {/if}
             </div>
-            <nav class="set-nav-list" aria-label="Settings sections">
+            <nav class="set-nav-list" aria-label={t('Settings sections')}>
               {#each primaryNav as nav (nav.id)}
                 <button
                   class="set-nav-item"
@@ -1875,7 +2092,7 @@
                   onclick={() => pickSettingsTab(nav.id)}
                 >
                   {@render navIcon(nav.icon)}
-                  <span>{nav.label}</span>
+                  <span>{t(nav.label)}</span>
                 </button>
               {/each}
               <div class="set-nav-sep" role="presentation"></div>
@@ -1887,14 +2104,14 @@
                   onclick={() => pickSettingsTab(nav.id)}
                 >
                   {@render navIcon(nav.icon)}
-                  <span>{nav.label}</span>
+                  <span>{t(nav.label)}</span>
                 </button>
               {/each}
             </nav>
           </aside>
 
           <section class="set-content">
-            <button class="panel-close set-close" aria-label="Close settings" title="Close (Esc)" onclick={closePanel}>
+            <button class="panel-close set-close" aria-label={t('Close settings')} title={t('Close (Esc)')} onclick={closePanel}>
               <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
             </button>
             <div class="set-scroll">
@@ -1903,41 +2120,41 @@
                 {#if !searching && settingsTab === 'transfer'}
                   {#if transferStatus}
                     <div class="transfer-banner" class:ok={transferStatus.ok} class:bad={!transferStatus.ok} role="status">
-                      <span class="transfer-banner-text">{transferStatus.message}</span>
+                      <span class="transfer-banner-text">{localizeBackendMessage(transferStatus.message)}</span>
                       {#if transferStatus.path}
                         <span class="transfer-banner-path" title={transferStatus.path}>{transferStatus.path}</span>
                       {/if}
-                      <button class="transfer-banner-close" aria-label="Dismiss notification" onclick={dismissTransferStatus}>×</button>
+                      <button class="transfer-banner-close" aria-label={t('Dismiss notification')} onclick={dismissTransferStatus}>×</button>
                     </div>
                   {/if}
                   {#if transferError}
                     <div class="transfer-error" role="alert">{transferError}</div>
                   {/if}
 
-                  <h3 class="set-group">Settings key</h3>
+                  <h3 class="set-group">{t('Settings key')}</h3>
                   <div class="set-card">
                     <div class="transfer-block">
                       <div class="set-row-text">
-                        <span class="set-row-label">Light key — settings, layout, paused sites, bookmarks and open tabs</span>
-                        <span class="set-row-hint">A small .bam file without cookies or passwords. Applied immediately, no restart needed.</span>
+                        <span class="set-row-label">{t('Light key — settings, layout, paused sites, bookmarks and open tabs')}</span>
+                        <span class="set-row-hint">{t('A small .bam file without cookies or passwords. Applied immediately, no restart needed.')}</span>
                       </div>
                       <div class="widget-actions">
-                        <button class="btn" onclick={pickExportKey}>Export key…</button>
-                        <button class="btn" onclick={pickImportKey}>Import key…</button>
+                        <button class="btn" onclick={pickExportKey}>{t('Export key…')}</button>
+                        <button class="btn" onclick={pickImportKey}>{t('Import key…')}</button>
                       </div>
                     </div>
                     {#if transferPreview && transferPreview.kind === 'key'}
                       <div class="transfer-preview">
                         <div class="transfer-preview-head">
                           <span class="transfer-file" title={transferPreview.path}>{transferPreview.fileName}</span>
-                          <span class="set-status ok">Bam {transferPreview.appVersion}</span>
+                          <span class="set-status ok">{t('Bam {version}', { version: transferPreview.appVersion })}</span>
                         </div>
                         <div class="transfer-meta">
                           <span>{formatTransferDate(transferPreview.createdAt)}</span>
-                          <span>{transferPreview.counts.tabs} {transferPreview.counts.tabs === 1 ? 'tab' : 'tabs'}</span>
-                          <span>{transferPreview.counts.pausedSites} paused {transferPreview.counts.pausedSites === 1 ? 'site' : 'sites'}</span>
+                          <span>{t('Tabs: {n}', { n: transferPreview.counts.tabs })}</span>
+                          <span>{t('Paused sites: {n}', { n: transferPreview.counts.pausedSites })}</span>
                           {#if transferPreview.contents.includes('bookmarks')}
-                            <span>bookmarks</span>
+                            <span>{t('bookmarks')}</span>
                           {/if}
                           {#if layoutLabel(transferPreview.layout)}
                             <span>{layoutLabel(transferPreview.layout)}</span>
@@ -1953,66 +2170,65 @@
                         <div class="transfer-options">
                           <label class="transfer-check">
                             <input type="checkbox" bind:checked={keyApplySettings} />
-                            Apply settings, layout and Shield
+                            {t('Apply settings, layout and Shield')}
                           </label>
                           {#if transferPreview.contents.includes('bookmarks')}
                             <label class="transfer-check">
                               <input type="checkbox" bind:checked={keyApplyBookmarks} />
-                              Replace bookmarks with the key's bookmarks
+                              {t("Replace bookmarks with the key's bookmarks")}
                             </label>
                           {/if}
                           <label class="transfer-check">
                             <input type="checkbox" bind:checked={keyOpenTabs} />
-                            Open tabs from the key
+                            {t('Open tabs from the key')}
                           </label>
                           <div class="transfer-radio" class:disabled={!keyOpenTabs}>
                             <label class="transfer-check">
                               <input type="radio" name="key-tabs-mode" value="add" bind:group={keyTabsMode} disabled={!keyOpenTabs} />
-                              Add to current tabs
+                              {t('Add to current tabs')}
                             </label>
                             <label class="transfer-check">
                               <input type="radio" name="key-tabs-mode" value="replace" bind:group={keyTabsMode} disabled={!keyOpenTabs} />
-                              Replace all current tabs
+                              {t('Replace all current tabs')}
                             </label>
                           </div>
                         </div>
                         <div class="widget-actions">
-                          <button class="btn primary" onclick={applyKey}>Apply key</button>
-                          <button class="btn" onclick={cancelTransfer}>Cancel</button>
+                          <button class="btn primary" onclick={applyKey}>{t('Apply key')}</button>
+                          <button class="btn" onclick={cancelTransfer}>{t('Cancel')}</button>
                         </div>
                       </div>
                     {/if}
                   </div>
 
-                  <h3 class="set-group">Full snapshot</h3>
+                  <h3 class="set-group">{t('Full snapshot')}</h3>
                   <div class="set-card">
                     <div class="transfer-block">
                       <div class="set-row-text">
-                        <span class="set-row-label">Everything: settings, tabs, cookies, site storage, history, bookmarks and downloads</span>
+                        <span class="set-row-label">{t('Everything: settings, tabs, cookies, site storage, history, bookmarks and downloads')}</span>
                         <span class="set-row-hint">
-                          The browser closes and reopens to write a consistent snapshot. Cookies contain site logins —
-                          keep the file private or protect it with a password.
+                          {t('The browser closes and reopens to write a consistent snapshot. Cookies contain site logins — keep the file private or protect it with a password.')}
                         </span>
                       </div>
                       <div class="transfer-password-row">
                         <label class="transfer-check">
                           <input type="checkbox" bind:checked={snapshotProtect} />
-                          Protect with a password
+                          {t('Protect with a password')}
                         </label>
                         {#if snapshotProtect}
                           <input
                             class="transfer-input"
                             type="password"
-                            placeholder="Password"
-                            aria-label="Snapshot password"
+                            placeholder={t('Password')}
+                            aria-label={t('Snapshot password')}
                             autocomplete="off"
                             bind:value={snapshotPassword}
                           />
                         {/if}
                       </div>
                       <div class="widget-actions">
-                        <button class="btn" onclick={pickExportSnapshot}>Export snapshot…</button>
-                        <button class="btn" onclick={pickImportSnapshot}>Import snapshot…</button>
+                        <button class="btn" onclick={pickExportSnapshot}>{t('Export snapshot…')}</button>
+                        <button class="btn" onclick={pickImportSnapshot}>{t('Import snapshot…')}</button>
                       </div>
                     </div>
                     {#if transferPreview && transferPreview.kind === 'snapshot'}
@@ -2020,43 +2236,43 @@
                         {#if transferPreview.needsPassword}
                           <div class="transfer-preview-head">
                             <span class="transfer-file" title={transferPreview.path}>{transferPreview.fileName}</span>
-                            <span class="set-status">encrypted</span>
+                            <span class="set-status">{t('encrypted')}</span>
                           </div>
                           <div class="transfer-meta">
                             <span>{formatTransferDate(transferPreview.createdAt)}</span>
-                            <span>Bam {transferPreview.appVersion}</span>
-                            <span>{transferPreview.counts.tabs} tabs</span>
-                            <span>{transferPreview.counts.cookies} cookies</span>
-                            <span>{transferPreview.counts.storageFiles} storage files</span>
+                            <span>{t('Bam {version}', { version: transferPreview.appVersion })}</span>
+                            <span>{t('Tabs: {n}', { n: transferPreview.counts.tabs })}</span>
+                            <span>{t('Cookies: {n}', { n: transferPreview.counts.cookies })}</span>
+                            <span>{t('Storage files: {n}', { n: transferPreview.counts.storageFiles })}</span>
                           </div>
                           <div class="transfer-password-row">
                             <input
                               class="transfer-input"
                               type="password"
-                              placeholder="Snapshot password"
-                              aria-label="Snapshot password"
+                              placeholder={t('Snapshot password')}
+                              aria-label={t('Snapshot password')}
                               autocomplete="off"
                               bind:value={snapshotUnlock}
                               onkeydown={(e) => e.key === 'Enter' && unlockSnapshot()}
                             />
-                            <button class="btn primary" onclick={unlockSnapshot}>Unlock</button>
-                            <button class="btn" onclick={cancelTransfer}>Cancel</button>
+                            <button class="btn primary" onclick={unlockSnapshot}>{t('Unlock')}</button>
+                            <button class="btn" onclick={cancelTransfer}>{t('Cancel')}</button>
                           </div>
                         {:else}
                           <div class="transfer-preview-head">
                             <span class="transfer-file" title={transferPreview.path}>{transferPreview.fileName}</span>
-                            <span class="set-status ok">Bam {transferPreview.appVersion}</span>
+                            <span class="set-status ok">{t('Bam {version}', { version: transferPreview.appVersion })}</span>
                           </div>
                           <div class="transfer-meta">
                             <span>{formatTransferDate(transferPreview.createdAt)}</span>
-                            <span>{transferPreview.counts.tabs} tabs</span>
-                            <span>{transferPreview.counts.cookies} cookies</span>
-                            <span>{transferPreview.counts.storageFiles} storage files</span>
+                            <span>{t('Tabs: {n}', { n: transferPreview.counts.tabs })}</span>
+                            <span>{t('Cookies: {n}', { n: transferPreview.counts.cookies })}</span>
+                            <span>{t('Storage files: {n}', { n: transferPreview.counts.storageFiles })}</span>
                             {#if transferPreview.counts.history}
-                              <span>history</span>
+                              <span>{t('history')}</span>
                             {/if}
                             {#if transferPreview.contents.includes('library')}
-                              <span>bookmarks, history &amp; downloads</span>
+                              <span>{t('bookmarks, history & downloads')}</span>
                             {/if}
                             {#if layoutLabel(transferPreview.layout)}
                               <span>{layoutLabel(transferPreview.layout)}</span>
@@ -2070,8 +2286,7 @@
                             </div>
                           {/if}
                           <p class="transfer-note">
-                            The current profile is backed up to <code>backups/before-import-…</code> and then replaced by
-                            the snapshot. The browser closes and reopens.
+                            {t("The current profile is backed up to {path} and then replaced by the snapshot. The browser closes and reopens.", { path: 'backups/before-import-…' })}
                           </p>
                           <div class="widget-actions">
                             <button
@@ -2080,20 +2295,100 @@
                               class:danger={transferConfirmImport}
                               onclick={confirmImportSnapshot}
                             >
-                              {transferConfirmImport ? 'Confirm: replace profile & restart' : 'Import & restart'}
+                              {transferConfirmImport ? t('Confirm: replace profile & restart') : t('Import & restart')}
                             </button>
-                            <button class="btn" onclick={cancelTransfer}>Cancel</button>
+                            <button class="btn" onclick={cancelTransfer}>{t('Cancel')}</button>
                           </div>
                         {/if}
                       </div>
                     {/if}
                   </div>
+                {:else if !searching && settingsTab === 'about'}
+                  <div class="about-hero">
+                    <div class="about-logo">
+                      <img src="./bam-logo.png" alt="Bam" draggable="false" />
+                    </div>
+                    <div class="about-hero-text">
+                      <h3>Bam</h3>
+                      <span class="about-version">0.1 · {t('Pre-release')}</span>
+                      <p>{t('Bam is free software built with care. No account, no telemetry, no cloud.')}</p>
+                    </div>
+                  </div>
+                  <div class="set-card about-facts">
+                    <div class="set-row">
+                      <div class="set-row-text">
+                        <span class="set-row-label">{t('Web engine')}</span>
+                        <span class="set-row-hint">{t('Chromium 156 via CEF 156.7.0')}</span>
+                      </div>
+                      <span class="set-status">CEF 156</span>
+                    </div>
+                    <div class="set-row">
+                      <div class="set-row-text">
+                        <span class="set-row-label">{t('Interface')}</span>
+                        <span class="set-row-hint">{t('Svelte 5 · Rust shell · adblock-rust')}</span>
+                      </div>
+                      <span class="set-status">{t('Native')}</span>
+                    </div>
+                    <div class="set-row">
+                      <div class="set-row-text">
+                        <span class="set-row-label">{t('Profile')}</span>
+                      </div>
+                      <div class="about-inline-actions">
+                        <button class="btn" onclick={openProfileFolder}>{t('Open profile folder')}</button>
+                        <button class="btn" onclick={openLogsFolder}>{t('Open logs folder')}</button>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="widget-actions about-actions">
+                    <button class="btn" onclick={copyDiagnostics}>{diagnosticsCopied ? t('Diagnostics copied') : t('Copy diagnostics')}</button>
+                    <button class="btn" onclick={() => pickSettingsTab('help')}>{t('Help & Guide')}</button>
+                    <button class="btn" onclick={() => pickSettingsTab('language')}>{t('Language')}</button>
+                  </div>
+                  <h3 class="set-group">{t('Credits & licenses')}</h3>
+                  <div class="set-card about-credits-card">
+                    <p>{t('Chromium and CEF — BSD-style license. Svelte — MIT. Rust libraries — MIT/Apache-2.0 (adblock-rust: MPL-2.0). Rubik font — SIL Open Font License 1.1. Filter lists — EasyList, EasyPrivacy and uBlock Origin lists under their respective licenses.')}</p>
+                  </div>
+                {:else if !searching && settingsTab === 'help'}
+                  <p class="help-intro">{t('docs.intro')}</p>
+                  <div class="help-index">
+                    {#each HELP_SECTIONS as section (section.id)}
+                      <button
+                        class="help-chip"
+                        onclick={() =>
+                          document
+                            .getElementById(`help-${section.id}`)
+                            ?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+                      >{t(section.titleKey)}</button>
+                    {/each}
+                  </div>
+                  {#each HELP_SECTIONS as section (section.id)}
+                    <section class="help-section" id={`help-${section.id}`}>
+                      <h3 class="set-group">{t(section.titleKey)}</h3>
+                      <div class="set-card help-card">
+                        {#each section.blocks as block, i (i)}
+                          {#if block.kind === 'p'}
+                            <p>{t(block.key)}</p>
+                          {:else if block.kind === 'note'}
+                            <p class="help-note">{t(block.key)}</p>
+                          {:else if block.kind === 'h'}
+                            <h4>{t(block.key)}</h4>
+                          {:else if block.kind === 'ul'}
+                            <ul>
+                              {#each block.items as itemKey (itemKey)}
+                                <li>{t(itemKey)}</li>
+                              {/each}
+                            </ul>
+                          {/if}
+                        {/each}
+                      </div>
+                    </section>
+                  {/each}
                 {:else}
                 {#if searching && visibleGroups.length === 0}
-                  <p class="set-empty">No settings match “{settingsQuery.trim()}”.</p>
+                  <p class="set-empty">{t('No settings match “{query}”.', { query: settingsQuery.trim() })}</p>
                 {/if}
                 {#each visibleGroups as group (group.key)}
-                  <h3 class="set-group">{group.name}</h3>
+                  <h3 class="set-group">{t(group.name)}</h3>
                   <div class="set-card">
                     {#each group.items as item (item.label)}
                       {#if item.kind === 'shield'}
@@ -2103,42 +2398,42 @@
                               <svg viewBox="0 0 16 16" width="17" height="17"><path d="M8 1.6l5 1.9v4.3c0 3-2.1 5.2-5 6.6-2.9-1.4-5-3.6-5-6.6V3.5l5-1.9z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></svg>
                             </span>
                             <div class="shield-widget-text">
-                              <span class="set-row-label">{item.label}</span>
+                              <span class="set-row-label">{t(item.label)}</span>
                               <span class="set-row-hint">
                                 {#if !adblockEnabled}
-                                  Shield is paused everywhere
+                                  {t('Shield is paused everywhere')}
                                 {:else if shieldOn}
-                                  {blocked} {blocked === 1 ? 'request' : 'requests'} blocked on this page
+                                  {t('Blocked requests: {n}', { n: blocked })}
                                 {:else}
-                                  Paused on this site
+                                  {t('Paused on this site')}
                                 {/if}
                               </span>
                             </div>
                             <span class="pill" class:ok={shieldOn && adblockEnabled}>
-                              {#if !adblockEnabled}paused everywhere{:else if shieldOn}active{:else}paused here{/if}
+                              {#if !adblockEnabled}{t('paused everywhere')}{:else if shieldOn}{t('active')}{:else}{t('paused here')}{/if}
                             </span>
                           </div>
                           <div class="widget-actions">
                             <button class="btn" disabled={!canToggleShield} onclick={toggleShield}>
-                              {shieldOn ? 'Pause on this site' : 'Enable on this site'}
+                              {shieldOn ? t('Pause on this site') : t('Enable on this site')}
                             </button>
                             <button class="btn" onclick={() => setShieldEnabled(!adblockEnabled)}>
-                              {adblockEnabled ? 'Pause everywhere' : 'Enable everywhere'}
+                              {adblockEnabled ? t('Pause everywhere') : t('Enable everywhere')}
                             </button>
-                            <button class="btn" onclick={pickElement} title="Pick an element on the page to hide it (adds a rule to My filters)">
-                              Block element…
+                            <button class="btn" onclick={pickElement} title={t('Pick an element on the page to hide it (adds a rule to My filters)')}>
+                              {t('Block element…')}
                             </button>
                           </div>
                         </div>
                       {:else if item.kind === 'layout'}
                         <div class="layout-picker">
                           <div class="set-row-text">
-                            <span class="set-row-label">{item.label}</span>
+                            <span class="set-row-label">{t(item.label)}</span>
                             {#if item.hint}
-                              <span class="set-row-hint">{item.hint}</span>
+                              <span class="set-row-hint">{t(item.hint)}</span>
                             {/if}
                           </div>
-                          <div class="layout-cards" role="radiogroup" aria-label={item.label}>
+                          <div class="layout-cards" role="radiogroup" aria-label={t(item.label)}>
                             {#each LAYOUT_OPTIONS as option (option.id)}
                               <button
                                 type="button"
@@ -2156,7 +2451,7 @@
                                   </span>
                                   <span class="lt-tool"></span>
                                 </span>
-                                <span class="layout-card-label">{option.label}</span>
+                                <span class="layout-card-label">{t(option.label)}</span>
                               </button>
                             {/each}
                           </div>
@@ -2164,30 +2459,30 @@
                       {:else if item.kind === 'theme'}
                         <div class="theme-picker">
                           <div class="set-row-text">
-                            <span class="set-row-label">{item.label}</span>
+                            <span class="set-row-label">{t(item.label)}</span>
                             {#if item.hint}
-                              <span class="set-row-hint">{item.hint}</span>
+                              <span class="set-row-hint">{t(item.hint)}</span>
                             {/if}
                           </div>
                           <div class="theme-line">
-                            <span class="theme-caption">Accent color</span>
-                            <div class="swatches" role="group" aria-label="Accent color">
+                            <span class="theme-caption">{t('Accent color')}</span>
+                            <div class="swatches" role="group" aria-label={t('Accent color')}>
                               {#each ACCENT_PRESETS as color (color)}
                                 <button
                                   type="button"
                                   class="swatch"
                                   class:active={ui.accentColor.toLowerCase() === color}
                                   style={`--swatch:${color}`}
-                                  aria-label={`Accent ${color}`}
+                                  aria-label={t('Accent {color}', { color })}
                                   aria-pressed={ui.accentColor.toLowerCase() === color}
                                   onclick={() => updateUi({ accentColor: color })}
                                 ></button>
                               {/each}
-                              <label class="swatch swatch-custom" style={`--swatch:${ui.accentColor}`} title="Custom color">
+                              <label class="swatch swatch-custom" style={`--swatch:${ui.accentColor}`} title={t('Custom color')}>
                                 <input
                                   type="color"
                                   value={ui.accentColor}
-                                  aria-label="Custom accent color"
+                                  aria-label={t('Custom accent color')}
                                   oninput={(e) => updateUi({ accentColor: e.currentTarget.value })}
                                 />
                                 <span class="swatch-plus" aria-hidden="true">+</span>
@@ -2196,8 +2491,8 @@
                             </div>
                           </div>
                           <div class="theme-line">
-                            <span class="theme-caption">Surface finish</span>
-                            <div class="finish-cards" role="radiogroup" aria-label="Surface finish">
+                            <span class="theme-caption">{t('Surface finish')}</span>
+                            <div class="finish-cards" role="radiogroup" aria-label={t('Surface finish')}>
                               {#each FINISH_OPTIONS as option (option.id)}
                                 <button
                                   type="button"
@@ -2208,17 +2503,17 @@
                                   onclick={() => updateUi({ surfaceStyle: option.id })}
                                 >
                                   <span class="finish-thumb {option.id}"></span>
-                                  <span class="finish-label">{option.label}</span>
+                                  <span class="finish-label">{t(option.label)}</span>
                                 </button>
                               {/each}
                             </div>
                           </div>
                           {#if ui.surfaceStyle === 'pastel'}
                             <div class="theme-line">
-                              <span class="theme-caption">Pastel base</span>
-                              <div class="segmented theme-seg" role="group" aria-label="Pastel base">
-                                <button class:active={ui.pastelMode === 'light'} onclick={() => updateUi({ pastelMode: 'light' })}>Light</button>
-                                <button class:active={ui.pastelMode === 'dark'} onclick={() => updateUi({ pastelMode: 'dark' })}>Dark</button>
+                              <span class="theme-caption">{t('Pastel base')}</span>
+                              <div class="segmented theme-seg" role="group" aria-label={t('Pastel base')}>
+                                <button class:active={ui.pastelMode === 'light'} onclick={() => updateUi({ pastelMode: 'light' })}>{t('Light')}</button>
+                                <button class:active={ui.pastelMode === 'dark'} onclick={() => updateUi({ pastelMode: 'dark' })}>{t('Dark')}</button>
                               </div>
                             </div>
                           {/if}
@@ -2226,12 +2521,12 @@
                       {:else if item.kind === 'search'}
                         <div class="search-picker">
                           <div class="set-row-text">
-                            <span class="set-row-label">{item.label}</span>
+                            <span class="set-row-label">{t(item.label)}</span>
                             {#if item.hint}
-                              <span class="set-row-hint">{item.hint}</span>
+                              <span class="set-row-hint">{t(item.hint)}</span>
                             {/if}
                           </div>
-                          <div class="engine-grid" role="radiogroup" aria-label={item.label}>
+                          <div class="engine-grid" role="radiogroup" aria-label={t(item.label)}>
                             {#each SEARCH_ENGINES as engine (engine.id)}
                               <button
                                 type="button"
@@ -2244,7 +2539,7 @@
                                 <span class="engine-badge" aria-hidden="true">{engine.name.charAt(0)}</span>
                                 <span class="engine-text">
                                   <span class="engine-name">{engine.name}</span>
-                                  <span class="engine-hint">{engine.hint}</span>
+                                  <span class="engine-hint">{t(engine.hint)}</span>
                                   <span class="engine-site">{engine.site}</span>
                                 </span>
                                 <span class="engine-radio" aria-hidden="true"></span>
@@ -2255,25 +2550,25 @@
                       {:else if item.kind === 'shieldConfig'}
                         <div class="shield-config">
                           <div class="set-row-text">
-                            <span class="set-row-label">{item.label}</span>
+                            <span class="set-row-label">{t(item.label)}</span>
                             {#if item.hint}
-                              <span class="set-row-hint">{item.hint}</span>
+                              <span class="set-row-hint">{t(item.hint)}</span>
                             {/if}
                           </div>
                           {#if shieldConfig.lists.length}
-                            <div class="shield-lists" role="group" aria-label="Filter lists">
+                            <div class="shield-lists" role="group" aria-label={t('Filter lists')}>
                               {#each shieldConfig.lists as list (list.file)}
                                 <div class="shield-list-row">
                                   <div class="set-row-text">
-                                    <span class="shield-list-title">{list.title}</span>
-                                    <span class="set-row-hint">{list.hint}</span>
+                                    <span class="shield-list-title">{t(list.title)}</span>
+                                    <span class="set-row-hint">{t(list.hint)}</span>
                                   </div>
                                   <button
                                     class="toggle"
                                     class:on={list.enabled}
                                     role="switch"
                                     aria-checked={list.enabled}
-                                    aria-label={`Enable ${list.title}`}
+                                    aria-label={t('Enable {title}', { title: list.title })}
                                     onclick={() => toggleShieldList(list.file, !list.enabled)}
                                   >
                                     <span class="toggle-knob"></span>
@@ -2284,8 +2579,8 @@
                           {/if}
                           <div class="shield-section">
                             <div class="shield-section-head">
-                              <span class="shield-section-title">My filters</span>
-                              <button class="btn primary" disabled={!customFiltersDirty} onclick={saveCustomFilters}>Save rules</button>
+                              <span class="shield-section-title">{t('My filters')}</span>
+                              <button class="btn primary" disabled={!customFiltersDirty} onclick={saveCustomFilters}>{t('Save rules')}</button>
                             </div>
                             <textarea
                               class="shield-textarea"
@@ -2293,23 +2588,23 @@
                               spellcheck="false"
                               autocomplete="off"
                               placeholder={'||ads.example^\nexample.com##.ad-banner\nexample.com##+js(set-constant, adsEnabled, false)'}
-                              aria-label="My filters"
+                              aria-label={t('My filters')}
                               bind:value={customFiltersDraft}
                               oninput={() => (customFiltersDirty = customFiltersDraft !== shieldConfig.customFilters)}
                             ></textarea>
                             <span class="set-row-hint">
-                              uBlock/AdBlock-compatible rules: network filters ($redirect, $removeparam), cosmetic selectors, procedural filters (:has-text, :upward, :style, :remove) and ##+js(...) scriptlets. Reload a page to apply changes there.
+                              {t('uBlock/AdBlock-compatible rules: network filters ($redirect, $removeparam), cosmetic selectors, procedural filters (:has-text, :upward, :style, :remove) and ##+js(...) scriptlets. Reload a page to apply changes there.')}
                             </span>
                           </div>
                           <div class="shield-section">
                             <div class="shield-section-head">
-                              <span class="shield-section-title">Custom filter lists</span>
-                              <button class="btn" onclick={refreshCustomLists}>Refresh lists</button>
+                              <span class="shield-section-title">{t('Custom filter lists')}</span>
+                              <button class="btn" onclick={refreshCustomLists}>{t('Refresh lists')}</button>
                             </div>
                             {#if shieldConfig.customLists.length === 0}
-                              <span class="set-row-hint">No custom lists. Add the URL of a filter list (.txt) to load extra rules.</span>
+                              <span class="set-row-hint">{t('No custom lists. Add the URL of a filter list (.txt) to load extra rules.')}</span>
                             {:else}
-                              <div class="shield-lists" role="group" aria-label="Custom filter lists">
+                              <div class="shield-lists" role="group" aria-label={t('Custom filter lists')}>
                                 {#each shieldConfig.customLists as list, index (`${list.url}:${index}`)}
                                   <div class="shield-list-row">
                                     <div class="set-row-text">
@@ -2320,12 +2615,12 @@
                                       class:on={list.enabled}
                                       role="switch"
                                       aria-checked={list.enabled}
-                                      aria-label={`Enable ${list.url}`}
+                                      aria-label={t('Enable {url}', { url: list.url })}
                                       onclick={() => toggleCustomList(list.url, !list.enabled)}
                                     >
                                       <span class="toggle-knob"></span>
                                     </button>
-                                    <button class="lib-btn danger" title="Remove list" aria-label="Remove list" onclick={() => removeCustomList(list.url)}>×</button>
+                                    <button class="lib-btn danger" title={t('Remove list')} aria-label={t('Remove list')} onclick={() => removeCustomList(list.url)}>×</button>
                                   </div>
                                 {/each}
                               </div>
@@ -2335,29 +2630,52 @@
                                 class="transfer-input shield-url-input"
                                 type="url"
                                 placeholder="https://example.com/filters.txt"
-                                aria-label="Custom list URL"
+                                aria-label={t('Custom list URL')}
                                 spellcheck="false"
                                 autocomplete="off"
                                 bind:value={newListUrl}
                                 onkeydown={(e) => e.key === 'Enter' && addCustomList()}
                               />
-                              <button class="btn" onclick={addCustomList}>Add list</button>
+                              <button class="btn" onclick={addCustomList}>{t('Add list')}</button>
                             </div>
                           </div>
                           <div class="shield-section shield-picker-row">
                             <div class="set-row-text">
-                              <span class="shield-section-title">Element picker</span>
-                              <span class="set-row-hint">Click an element on the active page to hide it and add a cosmetic rule to My filters.</span>
+                              <span class="shield-section-title">{t('Element picker')}</span>
+                              <span class="set-row-hint">{t('Click an element on the active page to hide it and add a cosmetic rule to My filters.')}</span>
                             </div>
-                            <button class="btn" onclick={pickElement}>Block element…</button>
+                            <button class="btn" onclick={pickElement}>{t('Block element…')}</button>
+                          </div>
+                        </div>
+                      {:else if item.kind === 'language'}
+                        <div class="language-picker">
+                          <div class="set-row-text">
+                            <span class="set-row-label">{t(item.label)}</span>
+                            {#if item.hint}
+                              <span class="set-row-hint">{t(item.hint)}</span>
+                            {/if}
+                          </div>
+                          <div class="language-line">
+                            <select
+                              class="transfer-input language-select"
+                              aria-label={t('Language')}
+                              value={i18n.preference}
+                              onchange={(e) => chooseLanguage(e.currentTarget.value)}
+                            >
+                              <option value="system">{t('System default')}</option>
+                              {#each LOCALES as locale (locale.code)}
+                                <option value={locale.code}>{locale.name}</option>
+                              {/each}
+                            </select>
+                            <span class="language-current">{LOCALES.find((l) => l.code === i18n.code)?.name ?? 'English'}</span>
                           </div>
                         </div>
                       {:else}
                       <div class="set-row">
                         <div class="set-row-text">
-                          <span class="set-row-label">{item.label}</span>
+                          <span class="set-row-label">{t(item.label)}</span>
                           {#if item.hint}
-                            <span class="set-row-hint">{item.hint}</span>
+                            <span class="set-row-hint">{t(item.hint)}</span>
                           {/if}
                         </div>
                         <div class="set-row-control">
@@ -2365,7 +2683,7 @@
                             <input
                               class="set-range"
                               type="range"
-                              aria-label={item.label}
+                              aria-label={t(item.label)}
                               min={item.min}
                               max={item.max}
                               step={item.step}
@@ -2379,17 +2697,17 @@
                               class:on={toggleOn(item.id)}
                               role="switch"
                               aria-checked={toggleOn(item.id)}
-                              aria-label={item.label}
+                              aria-label={t(item.label)}
                               onclick={() => toggleSetting(item.id)}
                             >
                               <span class="toggle-knob"></span>
                             </button>
                           {:else if item.kind === 'status'}
-                            <span class="set-status" class:ok={item.tone === 'ok'}>{item.status}</span>
+                            <span class="set-status" class:ok={item.tone === 'ok'}>{t(item.status ?? '')}</span>
                           {:else if item.kind === 'action'}
-                            <button class="btn" onclick={resetUi}>Reset to defaults</button>
+                            <button class="btn" onclick={resetUi}>{t('Reset to defaults')}</button>
                           {:else if item.kind === 'keys'}
-                            <span class="keys">
+                            <span class="keys" dir="ltr">
                               {#each item.keys ?? [] as key (key)}
                                 <kbd class="key">{key}</kbd>
                               {/each}
@@ -2401,6 +2719,35 @@
                     {/each}
                   </div>
                 {/each}
+                {#if !searching && settingsTab === 'privacy'}
+                  <h3 class="set-group">{t('privacy.summaryTitle')}</h3>
+                  <div class="set-card privacy-card">
+                    {#if ephemeral}
+                      <p class="privacy-ephemeral" role="status">{t('privacy.ephemeralBanner')}</p>
+                    {/if}
+                    <p class="privacy-lead">{t('privacy.summaryLead')}</p>
+                    <div class="privacy-cols">
+                      <div>
+                        <h4>{t('What Bam does')}</h4>
+                        <ul>
+                          <li>{t('Shield blocks ads and trackers using bundled filter lists and your own rules.')}</li>
+                          <li>{t('Third-party cookies are blocked and tracking opt-out signals (DNT and Global Privacy Control) are sent with requests.')}</li>
+                          <li>{t('WebRTC is restricted to proxied/relay candidates so websites cannot read your local or public IP addresses.')}</li>
+                          <li>{t('Camera, microphone, geolocation and notification requests are denied by default.')}</li>
+                        </ul>
+                      </div>
+                      <div>
+                        <h4>{t('What Bam does not do')}</h4>
+                        <ul>
+                          <li>{t('No account, no telemetry, no crash reports and no cloud sync.')}</li>
+                          <li>{t('No remote favicons: bookmark icons are fetched once and cached locally.')}</li>
+                          <li>{t('Bam never uploads your history, bookmarks, downloads or filter rules anywhere.')}</li>
+                        </ul>
+                      </div>
+                    </div>
+                    <p class="privacy-limit">{t('DoH (DNS-over-HTTPS) is not available in the bundled Chromium/CEF engine.')}</p>
+                  </div>
+                {/if}
                 {/if}
               </div>
             </div>
@@ -2410,18 +2757,17 @@
         </div>
       {:else if panel === 'support'}
         <div class="settings-overlay" role="presentation" onpointerdown={onOverlayDown}>
-          <div class="settings-window support-window" role="dialog" aria-modal="true" aria-label="Support Bam">
+          <div class="settings-window support-window" role="dialog" aria-modal="true" aria-label={t('Support Bam')}>
             <div class="support-head">
               <span class="support-head-icon" aria-hidden="true">{@render supportHeartIcon()}</span>
-              <h2 class="support-title">Support Bam</h2>
-              <button class="panel-close" aria-label="Close" title="Close (Esc)" onclick={closePanel}>
+              <h2 class="support-title">{t('Support Bam')}</h2>
+              <button class="panel-close" aria-label={t('Close')} title={t('Close (Esc)')} onclick={closePanel}>
                 <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
               </button>
             </div>
             <div class="support-body">
               <p class="support-lead">
-                Bam is free and built with care. If you would like to support its development,
-                you can send Bitcoin or Ethereum to one of the addresses below.
+                {t('Bam is free and built with care. If you would like to support its development, you can send Bitcoin or Ethereum to one of the addresses below.')}
               </p>
               <div class="support-grid">
                 <div class="support-card">
@@ -2433,7 +2779,7 @@
                   <img
                     class="support-qr"
                     src="./support/bitcoin-qr.png"
-                    alt="Bitcoin address QR code"
+                    alt={t('Bitcoin address QR code')}
                     width="160"
                     height="160"
                     draggable="false"
@@ -2444,7 +2790,7 @@
                     class:copied={supportCopied === 'btc'}
                     onclick={() => copySupportAddress('btc')}
                   >
-                    {supportCopied === 'btc' ? 'Copied' : 'Copy address'}
+                    {supportCopied === 'btc' ? t('Copied') : t('Copy address')}
                   </button>
                 </div>
                 <div class="support-card">
@@ -2456,7 +2802,7 @@
                   <img
                     class="support-qr"
                     src="./support/ethereum-qr.png"
-                    alt="Ethereum address QR code"
+                    alt={t('Ethereum address QR code')}
                     width="160"
                     height="160"
                     draggable="false"
@@ -2467,38 +2813,38 @@
                     class:copied={supportCopied === 'eth'}
                     onclick={() => copySupportAddress('eth')}
                   >
-                    {supportCopied === 'eth' ? 'Copied' : 'Copy address'}
+                    {supportCopied === 'eth' ? t('Copied') : t('Copy address')}
                   </button>
                 </div>
               </div>
             </div>
             <div class="support-actions">
-              <button class="btn support-hide" onclick={hideSupportButton}>Hide support button</button>
-              <button class="btn primary" onclick={closePanel}>Close</button>
+              <button class="btn support-hide" onclick={hideSupportButton}>{t('Hide support button')}</button>
+              <button class="btn primary" onclick={closePanel}>{t('Close')}</button>
             </div>
           </div>
         </div>
       {:else if panel === 'history' || panel === 'downloads'}
         <div class="settings-overlay" role="presentation" onpointerdown={onOverlayDown}>
-          <div class="settings-window library-window" role="dialog" aria-modal="true" aria-label={panel}>
+          <div class="settings-window library-window" role="dialog" aria-modal="true" aria-label={t(panel === 'history' ? 'History' : 'Downloads')}>
             <div class="library-head">
               <h2 class="library-title">
-                {panel === 'history' ? 'History' : 'Downloads'}
+                {panel === 'history' ? t('History') : t('Downloads')}
               </h2>
-              <button class="panel-close" aria-label="Close" title="Close (Esc)" onclick={closePanel}>
+              <button class="panel-close" aria-label={t('Close')} title={t('Close (Esc)')} onclick={closePanel}>
                 <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
               </button>
             </div>
             <div class="library-scroll">
               {#if panel === 'history'}
                 <div class="library-bar">
-                  <input class="library-search" type="text" placeholder="Search history" aria-label="Search history" spellcheck="false" autocomplete="off" bind:value={historySearch} />
-                  <span class="library-count">{historyEntries.length} visits</span>
-                  <button class="btn" onclick={() => send({ type: 'clearHistory' })}>Clear all</button>
+                  <input class="library-search" type="text" placeholder={t('Search history')} aria-label={t('Search history')} spellcheck="false" autocomplete="off" bind:value={historySearch} />
+                  <span class="library-count">{t('Visits: {n}', { n: historyEntries.length })}</span>
+                  <button class="btn" onclick={() => send({ type: 'clearHistory' })}>{t('Clear all')}</button>
                 </div>
                 {#if groupedHistory.length === 0}
                   <div class="library-empty">
-                    <p>{historyEntries.length === 0 ? 'History is empty.' : 'Nothing matches your search.'}</p>
+                    <p>{historyEntries.length === 0 ? t('History is empty.') : t('Nothing matches your search.')}</p>
                   </div>
                 {:else}
                   {#each groupedHistory as group (group.day)}
@@ -2510,7 +2856,7 @@
                           <span class="lib-title">{entry.title}</span>
                           <span class="lib-url">{entry.url}</span>
                         </button>
-                        <button class="lib-btn danger" title="Remove from history" aria-label="Remove from history" onclick={() => send({ type: 'removeHistoryEntry', url: entry.url, visitedAt: entry.visitedAt })}>×</button>
+                        <button class="lib-btn danger" title={t('Remove from history')} aria-label={t('Remove from history')} onclick={() => send({ type: 'removeHistoryEntry', url: entry.url, visitedAt: entry.visitedAt })}>×</button>
                       </div>
                     {/each}
                   {/each}
@@ -2519,15 +2865,15 @@
                 <div class="library-bar">
                   <label class="transfer-check">
                     <input type="checkbox" checked={downloadsAsk} onchange={(e) => setDownloadsAsk(e.currentTarget.checked)} />
-                    Always ask where to save files
+                    {t('Always ask where to save files')}
                   </label>
                   <span class="library-grow"></span>
-                  <button class="btn" onclick={() => send({ type: 'clearFinishedDownloads' })}>Clear finished</button>
+                  <button class="btn" onclick={() => send({ type: 'clearFinishedDownloads' })}>{t('Clear finished')}</button>
                 </div>
                 {#if downloads.length === 0}
                   <div class="library-empty">
-                    <p>No downloads yet.</p>
-                    <p class="library-empty-sub">Files you download appear here with progress and quick actions.</p>
+                    <p>{t('No downloads yet.')}</p>
+                    <p class="library-empty-sub">{t('Files you download appear here with progress and quick actions.')}</p>
                   </div>
                 {:else}
                   {#each downloads as item (item.id)}
@@ -2549,21 +2895,21 @@
                       </div>
                       <div class="download-actions">
                         {#if item.state === 'progress'}
-                          <button class="lib-btn" title="Pause" aria-label="Pause download" onclick={() => send({ type: 'pauseDownload', id: item.id })}>⏸</button>
-                          <button class="lib-btn danger" title="Cancel" aria-label="Cancel download" onclick={() => send({ type: 'cancelDownload', id: item.id })}>×</button>
+                          <button class="lib-btn" title={t('Pause')} aria-label={t('Pause download')} onclick={() => send({ type: 'pauseDownload', id: item.id })}>⏸</button>
+                          <button class="lib-btn danger" title={t('Cancel')} aria-label={t('Cancel download')} onclick={() => send({ type: 'cancelDownload', id: item.id })}>×</button>
                         {:else if item.state === 'paused'}
-                          <button class="lib-btn" title="Resume" aria-label="Resume download" onclick={() => send({ type: 'resumeDownload', id: item.id })}>▶</button>
-                          <button class="lib-btn danger" title="Cancel" aria-label="Cancel download" onclick={() => send({ type: 'cancelDownload', id: item.id })}>×</button>
+                          <button class="lib-btn" title={t('Resume download')} aria-label={t('Resume download')} onclick={() => send({ type: 'resumeDownload', id: item.id })}>▶</button>
+                          <button class="lib-btn danger" title={t('Cancel')} aria-label={t('Cancel download')} onclick={() => send({ type: 'cancelDownload', id: item.id })}>×</button>
                         {:else}
                           {#if item.state === 'completed'}
-                            <button class="lib-btn primary" onclick={() => send({ type: 'openDownload', id: item.id })}>Open</button>
+                            <button class="lib-btn primary" onclick={() => send({ type: 'openDownload', id: item.id })}>{t('Open')}</button>
                           {:else}
-                            <button class="lib-btn" title="Retry" onclick={() => send({ type: 'retryDownload', id: item.id })}>Retry</button>
+                            <button class="lib-btn" title={t('Retry')} onclick={() => send({ type: 'retryDownload', id: item.id })}>{t('Retry')}</button>
                           {/if}
                           {#if item.path}
-                            <button class="lib-btn" title="Show in folder" aria-label="Show in folder" onclick={() => send({ type: 'showDownloadInFolder', id: item.id })}>Folder</button>
+                            <button class="lib-btn" title={t('Show in folder')} aria-label={t('Show in folder')} onclick={() => send({ type: 'showDownloadInFolder', id: item.id })}>{t('Folder')}</button>
                           {/if}
-                          <button class="lib-btn danger" title="Remove from list" aria-label="Remove from list" onclick={() => send({ type: 'removeDownload', id: item.id })}>×</button>
+                          <button class="lib-btn danger" title={t('Remove from list')} aria-label={t('Remove from list')} onclick={() => send({ type: 'removeDownload', id: item.id })}>×</button>
                         {/if}
                       </div>
                     </div>
@@ -2575,24 +2921,27 @@
         </div>
       {:else if panel === 'extensions'}
         <div class="settings-overlay" role="presentation" onpointerdown={onOverlayDown}>
-          <div class="settings-window library-window extensions-window" role="dialog" aria-modal="true" aria-label="Extensions">
+          <div class="settings-window library-window extensions-window" role="dialog" aria-modal="true" aria-label={t('Extensions')}>
             <div class="library-head">
-              <h2 class="library-title">Extensions</h2>
+              <h2 class="library-title">{t('Extensions')}</h2>
               <div class="ext-head-actions">
-                <button class="btn" onclick={() => send({ type: 'loadUnpackedExtension' })}>Load unpacked…</button>
-                <button class="btn" onclick={() => send({ type: 'installExtensionFile' })}>Install from file…</button>
+                <button class="btn" onclick={() => send({ type: 'loadUnpackedExtension' })}>{t('Load unpacked…')}</button>
+                <button class="btn" onclick={() => send({ type: 'installExtensionFile' })}>{t('Install from file…')}</button>
               </div>
-              <button class="panel-close" aria-label="Close" title="Close (Esc)" onclick={closePanel}>
+              <button class="panel-close" aria-label={t('Close')} title={t('Close (Esc)')} onclick={closePanel}>
                 <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
               </button>
+            </div>
+            <div class="ext-note">
+              <span>{t('Bam runs simple extensions with a built-in compatibility layer: content scripts, popups, background pages and storage. Heavy Chrome APIs are not available.')}</span>
+              <button class="btn" onclick={openHelp}>{t('Extensions & limitations')}</button>
             </div>
             <div class="library-scroll">
               {#if extensions.length === 0}
                 <div class="library-empty">
-                  <p>No extensions installed.</p>
+                  <p>{t('No extensions installed.')}</p>
                   <p class="library-empty-sub">
-                    Open chromewebstore.google.com and press “Install in Bam”, or load an unpacked
-                    folder / .crx / .zip file. Ad blocking is handled by the built-in Shield.
+                    {t('Open chromewebstore.google.com and press “Install in Bam”, or load an unpacked folder / .crx / .zip file. Ad blocking is handled by the built-in Shield.')}
                   </p>
                 </div>
               {:else}
@@ -2623,16 +2972,16 @@
                     </div>
                     <div class="download-actions">
                       {#if ext.popup && ext.enabled}
-                        <button class="lib-btn" onclick={() => openExtensionPopupFromPage(ext)}>Open</button>
+                        <button class="lib-btn" onclick={() => openExtensionPopupFromPage(ext)}>{t('Open')}</button>
                       {/if}
-                      <button class="lib-btn" title="Reload" aria-label="Reload extension" onclick={() => send({ type: 'reloadExtension', id: ext.id })}>⟳</button>
-                      <button class="lib-btn danger" title="Remove" aria-label="Remove extension" onclick={() => send({ type: 'removeExtension', id: ext.id })}>×</button>
+                      <button class="lib-btn" title={t('Reload')} aria-label={t('Reload extension')} onclick={() => send({ type: 'reloadExtension', id: ext.id })}>⟳</button>
+                      <button class="lib-btn danger" title={t('Remove')} aria-label={t('Remove extension')} onclick={() => send({ type: 'removeExtension', id: ext.id })}>×</button>
                       <button
                         class="toggle"
                         class:on={ext.enabled}
                         role="switch"
                         aria-checked={ext.enabled}
-                        aria-label={`Enable ${ext.name}`}
+                        aria-label={t('Enable {name}', { name: ext.name })}
                         onclick={() => send({ type: 'setExtensionEnabled', id: ext.id, enabled: !ext.enabled })}
                       >
                         <span class="toggle-knob"></span>
@@ -2649,7 +2998,7 @@
           <div class="backdrop-inner">
             <img class="backdrop-icon" src="./bam-icon.png" alt="" draggable="false" />
             <h1 class="backdrop-title">Bam</h1>
-            <p class="backdrop-tagline">a quiet browser</p>
+            <p class="backdrop-tagline">{t('a quiet browser')}</p>
           </div>
           <div class="backdrop-foot">CEF 156 · Svelte 5 · Rust shell</div>
         </div>
@@ -2664,12 +3013,12 @@
           class:closing={splitCancel}
           role="separator"
           aria-orientation="vertical"
-          aria-label="Resize split panes"
+          aria-label={t('Resize split panes')}
           aria-valuemin={15}
           aria-valuemax={85}
           aria-valuenow={Math.round(splitRatio)}
           style={`left: calc((100% - 6px) * ${splitRatio / 100})`}
-          title="Drag to resize — double-click for 50/50, drag to the edge to close"
+          title={t('Drag to resize — double-click for 50/50, drag to the edge to close')}
           onpointerdown={onSplitDown}
           ondblclick={resetSplitRatio}
         >
@@ -2691,7 +3040,7 @@
 
   {#if installPrompt}
     <div class="install-overlay" role="presentation" onpointerdown={(e) => e.target === e.currentTarget && cancelInstall()}>
-      <div class="install-modal" role="dialog" aria-modal="true" aria-label={installPrompt.id ? 'Install extension' : 'Extension error'}>
+      <div class="install-modal" role="dialog" aria-modal="true" aria-label={installPrompt.id ? t('Install extension') : t('Extension error')}>
         {#if installPrompt.id}
           <div class="install-head">
             {#if installPrompt.icon}
@@ -2709,7 +3058,7 @@
           {/if}
           {#if installPrompt.permissions.length || installPrompt.hosts.length}
             <div class="install-perms">
-              <span class="install-perms-title">Permissions</span>
+              <span class="install-perms-title">{t('Permissions')}</span>
               <div class="install-chips">
                 {#each installPrompt.permissions as perm, index (`${perm}:${index}`)}
                   <span class="install-chip">{perm}</span>
@@ -2720,23 +3069,22 @@
               </div>
             </div>
             <p class="install-note">
-              Bam runs simple extensions with a built-in compatibility layer: content scripts,
-              popups, background pages and storage. Heavy Chrome APIs are not available.
+              {t('Bam runs simple extensions with a built-in compatibility layer: content scripts, popups, background pages and storage. Heavy Chrome APIs are not available.')}
             </p>
           {/if}
           <div class="install-actions">
-            <button class="btn" onclick={cancelInstall}>Cancel</button>
-            <button class="btn primary" onclick={confirmInstall}>Add extension</button>
+            <button class="btn" onclick={cancelInstall}>{t('Cancel')}</button>
+            <button class="btn primary" onclick={confirmInstall}>{t('Add extension')}</button>
           </div>
         {:else}
           <div class="install-head">
             <div class="install-head-text">
-              <span class="install-title">{installPrompt.name || 'Cannot load extension'}</span>
+              <span class="install-title">{installPrompt.name || t('Cannot load extension')}</span>
             </div>
           </div>
-          <p class="install-desc">{installPrompt.description}</p>
+          <p class="install-desc">{localizeBackendMessage(installPrompt.description)}</p>
           <div class="install-actions">
-            <button class="btn primary" onclick={cancelInstall}>Close</button>
+            <button class="btn primary" onclick={cancelInstall}>{t('Close')}</button>
           </div>
         {/if}
       </div>
@@ -2744,17 +3092,58 @@
   {/if}
 
   <div class="window-controls" role="presentation" onpointerdown={startDrag} ondblclick={() => control('maximizeToggle')}>
-    <button class="win-btn" aria-label="Minimize" title="Minimize" onclick={() => control('minimize')}>
+    <button class="win-btn" aria-label={t('Minimize')} title={t('Minimize')} onclick={() => control('minimize')}>
       <svg viewBox="0 0 12 12" width="12" height="12"><path d="M2 6h8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" /></svg>
     </button>
-    <button class="win-btn" aria-label="Maximize" title="Maximize" onclick={() => control('maximizeToggle')}>
+    <button class="win-btn" aria-label={t('Maximize')} title={t('Maximize')} onclick={() => control('maximizeToggle')}>
       <svg viewBox="0 0 12 12" width="12" height="12"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.3" /></svg>
     </button>
-    <button class="win-btn close" aria-label="Close" title="Close" onclick={() => control('close')}>
+    <button class="win-btn close" aria-label={t('Close')} title={t('Close')} onclick={() => control('close')}>
       <svg viewBox="0 0 12 12" width="12" height="12"><path d="M2.6 2.6l6.8 6.8M9.4 2.6L2.6 9.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" /></svg>
     </button>
   </div>
 </div>
+
+{#if welcomeOpen}
+  <div class="welcome-overlay">
+    <div class="welcome-card" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
+      <div class="welcome-hero">
+        <div class="welcome-glow" aria-hidden="true"></div>
+        <img class="welcome-logo" src="./bam-logo.png" alt="Bam" draggable="false" />
+      </div>
+      <h1 class="welcome-title" id="welcome-title">{t('Welcome to Bam')}</h1>
+      <p class="welcome-lead">{t('Bam is a quiet, fast browser with privacy on by default: no account, no telemetry and no cloud sync.')}</p>
+      <div class="welcome-features">
+        <div class="welcome-feature">
+          <span class="welcome-feature-icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" width="17" height="17"><path d="M8 1.6l5 1.9v4.3c0 3-2.1 5.2-5 6.6-2.9-1.4-5-3.6-5-6.6V3.5l5-1.9z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></svg>
+          </span>
+          <strong>{t('Built-in Shield')}</strong>
+          <span>{t('Blocks ads and trackers with bundled filter lists and your own rules.')}</span>
+        </div>
+        <div class="welcome-feature">
+          <span class="welcome-feature-icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" width="17" height="17"><rect x="3.4" y="7" width="9.2" height="6.6" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M5.4 7V5.2a2.6 2.6 0 0 1 5.2 0V7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg>
+          </span>
+          <strong>{t('Private by default')}</strong>
+          <span>{t('Third-party cookies are blocked, opt-out signals are sent and permissions are denied by default.')}</span>
+        </div>
+        <div class="welcome-feature">
+          <span class="welcome-feature-icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" width="17" height="17"><path d="M8 2.2c1.2 1.5 1.8 3 1.8 4.6 0 1.1-.4 1.9-1.1 2.6.4-.9.4-1.9-.1-2.9C7.4 8.3 6.4 10 6.4 12c0 .9.3 1.7.8 2.3-2.4-.4-4.2-2.4-4.2-4.9 0-2.9 2.2-5.4 5-7.2z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></svg>
+          </span>
+          <strong>{t('Quiet design')}</strong>
+          <span>{t('Zen-style sidebar, split view, soft themes and 30 languages.')}</span>
+        </div>
+      </div>
+      <p class="welcome-note">{t('This is a pre-release build. Some browser features are intentionally limited.')}</p>
+      <div class="welcome-actions">
+        <button class="btn" type="button" onclick={openHelp}>{t('Open Help & Guide')}</button>
+        <button class="btn primary" type="button" bind:this={welcomeBtnEl} onclick={closeWelcome}>{t('Get started')}</button>
+      </div>
+    </div>
+  </div>
+{/if}
 
 <style>
   .shell {
@@ -3093,6 +3482,7 @@
     display: flex;
     align-items: center;
     gap: 9px;
+    min-width: 0;
   }
 
   .brand-icon {
@@ -3972,15 +4362,6 @@
     color: var(--muted);
   }
 
-  .transfer-note code {
-    padding: 1px 5px;
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--text) 6%, transparent);
-    font-family: inherit;
-    font-size: 11.5px;
-    color: var(--text-soft);
-  }
-
   .btn.primary {
     background: var(--accent);
     border-color: var(--accent);
@@ -4569,7 +4950,7 @@
     border-radius: 12px;
     color: var(--text-soft);
     font-size: 13px;
-    text-align: left;
+    text-align: start;
     transition: background 120ms ease, color 120ms ease;
   }
 
@@ -5922,5 +6303,462 @@
     background: var(--surface-active);
     color: var(--accent-text);
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent);
+  }
+
+  /* ── Ephemeral badge ─────────────────────────────────────────────── */
+  .ephemeral-pill {
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* ── Settings: About / Help / Privacy / Language ─────────────────── */
+  .about-hero {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    padding: 18px;
+    margin-bottom: 14px;
+    border-radius: 18px;
+    border: 1px solid var(--border);
+    background:
+      radial-gradient(520px 260px at 12% 0%, color-mix(in srgb, var(--accent) 18%, transparent) 0%, transparent 72%),
+      var(--surface);
+  }
+
+  .about-logo {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 150px;
+    height: 82px;
+    padding: 8px 14px;
+    border-radius: 16px;
+    background: linear-gradient(145deg, #2a2340 0%, #1b1830 55%, #141322 100%);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1), 0 10px 26px rgba(0, 0, 0, 0.28);
+  }
+
+  .about-logo img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    pointer-events: none;
+  }
+
+  .about-hero-text h3 {
+    margin: 0 0 3px;
+    font-size: 20px;
+    font-weight: 700;
+  }
+
+  .about-hero-text p {
+    margin: 7px 0 0;
+    color: var(--muted);
+    font-size: 12.5px;
+    line-height: 1.45;
+  }
+
+  .about-version {
+    color: var(--accent-text);
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .about-inline-actions,
+  .about-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .about-actions {
+    margin: 12px 0 18px;
+  }
+
+  .about-credits-card p {
+    margin: 0;
+    color: var(--text-soft);
+    font-size: 12.5px;
+    line-height: 1.55;
+  }
+
+  .help-intro {
+    margin: 0 0 12px;
+    color: var(--text-soft);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
+  .help-index {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px;
+    margin-bottom: 8px;
+  }
+
+  .help-chip {
+    padding: 5px 11px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-soft);
+    font-size: 11.5px;
+    transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+  }
+
+  .help-chip:hover,
+  .help-chip:focus-visible {
+    background: var(--accent-soft);
+    border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+    color: var(--accent-text);
+    outline: none;
+  }
+
+  .help-section {
+    scroll-margin-top: 10px;
+  }
+
+  .help-card {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    padding: 14px 16px;
+  }
+
+  .help-card p {
+    margin: 0;
+    color: var(--text-soft);
+    font-size: 12.5px;
+    line-height: 1.55;
+  }
+
+  .help-card h4 {
+    margin: 6px 0 0;
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 650;
+  }
+
+  .help-card ul {
+    margin: 0;
+    padding-inline-start: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    color: var(--text-soft);
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+
+  .help-note {
+    padding: 9px 11px;
+    border-radius: 11px;
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+    color: var(--text) !important;
+  }
+
+  .privacy-card {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px 16px;
+  }
+
+  .privacy-lead {
+    margin: 0;
+    color: var(--text);
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+
+  .privacy-cols {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  .privacy-cols h4 {
+    margin: 0 0 6px;
+    font-size: 12px;
+    font-weight: 650;
+    color: var(--text);
+  }
+
+  .privacy-cols ul {
+    margin: 0;
+    padding-inline-start: 17px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    color: var(--text-soft);
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
+  .privacy-limit {
+    margin: 0;
+    color: var(--muted);
+    font-size: 11.5px;
+    line-height: 1.45;
+  }
+
+  .privacy-ephemeral {
+    margin: 0;
+    padding: 9px 11px;
+    border-radius: 11px;
+    border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    font-size: 12px;
+    line-height: 1.45;
+  }
+
+  .language-picker {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px 16px;
+  }
+
+  .language-line {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .language-select {
+    min-width: 240px;
+    max-width: 100%;
+    cursor: pointer;
+  }
+
+  .language-current {
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  .ext-note {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 0 16px 10px;
+    padding: 9px 11px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-soft);
+    font-size: 11.5px;
+    line-height: 1.45;
+  }
+
+  .ext-note .btn {
+    flex: none;
+  }
+
+  /* ── Welcome overlay ─────────────────────────────────────────────── */
+  .welcome-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+    display: grid;
+    place-items: center;
+    padding: 22px;
+    background: var(--backdrop-grad);
+    overflow: auto;
+  }
+
+  .welcome-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: min(680px, 100%);
+    max-height: calc(100vh - 44px);
+    overflow: auto;
+    padding: 26px 30px 24px;
+    border-radius: 24px;
+    border: 1px solid var(--window-border);
+    background: var(--panel-grad);
+    box-shadow: var(--shadow-strong);
+    text-align: center;
+    animation: welcome-pop 220ms ease;
+  }
+
+  @keyframes welcome-pop {
+    from {
+      opacity: 0;
+      transform: translateY(10px) scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+
+  .welcome-hero {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: min(430px, 100%);
+    height: 152px;
+    margin-bottom: 16px;
+    border-radius: 22px;
+    overflow: hidden;
+    background:
+      radial-gradient(circle at 50% 42%, rgba(255, 140, 156, 0.24) 0%, transparent 64%),
+      linear-gradient(145deg, #2c2444 0%, #1c1832 56%, #141322 100%);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1), 0 16px 40px rgba(0, 0, 0, 0.26);
+  }
+
+  .welcome-glow {
+    position: absolute;
+    width: 300px;
+    height: 300px;
+    border-radius: 50%;
+    background: radial-gradient(
+      circle,
+      color-mix(in srgb, var(--accent) 30%, transparent) 0%,
+      color-mix(in srgb, var(--accent) 8%, transparent) 46%,
+      transparent 72%
+    );
+    filter: blur(6px);
+    pointer-events: none;
+  }
+
+  .welcome-logo {
+    position: relative;
+    width: min(340px, 80%);
+    max-height: 112px;
+    object-fit: contain;
+    pointer-events: none;
+  }
+
+  .welcome-title {
+    margin: 0;
+    font-size: 25px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+
+  .welcome-lead {
+    margin: 8px 0 16px;
+    max-width: 540px;
+    color: var(--text-soft);
+    font-size: 13.5px;
+    line-height: 1.55;
+  }
+
+  .welcome-features {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+    width: 100%;
+    margin-bottom: 14px;
+  }
+
+  .welcome-feature {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 13px;
+    border-radius: 16px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    text-align: start;
+  }
+
+  .welcome-feature-icon {
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 10px;
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+
+  .welcome-feature strong {
+    font-size: 12.5px;
+    font-weight: 650;
+  }
+
+  .welcome-feature span:last-child {
+    color: var(--muted);
+    font-size: 11.5px;
+    line-height: 1.45;
+  }
+
+  .welcome-note {
+    margin: 0 0 16px;
+    color: var(--muted);
+    font-size: 11.5px;
+  }
+
+  .welcome-actions {
+    display: flex;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 9px;
+  }
+
+  @media (max-width: 620px) {
+    .welcome-features,
+    .privacy-cols {
+      grid-template-columns: 1fr;
+    }
+
+    .about-hero {
+      flex-direction: column;
+      align-items: flex-start;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .welcome-card {
+      animation: none;
+    }
+  }
+
+  /* ── RTL layout mirrors ─────────────────────────────────────────── */
+  :global([dir='rtl']) .shell.side-left .brand-row {
+    padding-right: 142px;
+    padding-left: 14px;
+  }
+
+  :global([dir='rtl']) .shell.side-right .brand-row {
+    padding-right: 14px;
+    padding-left: 14px;
+  }
+
+  /* In RTL the side layouts swap sides, so the window buttons sit over the
+     left sidebar instead of the right one: reserve their space in whichever
+     bar is actually under them. */
+  :global([dir='rtl']) .shell.side-left .toolbar {
+    padding-right: 8px;
+  }
+
+  :global([dir='rtl']) .shell.side-right .toolbar {
+    padding-right: 142px;
+  }
+
+  :global([dir='rtl']) .shell:not(.side-right) .sidebar-resizer {
+    left: auto;
+    right: calc(var(--sidebar-w) - 8px);
+  }
+
+  :global([dir='rtl']) .shell.side-right .sidebar-resizer {
+    right: auto;
+    left: calc(var(--sidebar-w) - 8px);
   }
 </style>

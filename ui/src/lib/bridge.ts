@@ -178,6 +178,8 @@ export type ShellEvent =
       downloadsAsk: boolean
       thirdPartyCookies: boolean
       sendDnt: boolean
+      language: string
+      ephemeral: boolean
     }
   | { type: 'bookmarksChanged'; bookmarks: BookmarkInfo[] }
   | { type: 'historyChanged'; entries: HistoryEntryInfo[] }
@@ -201,6 +203,7 @@ export type MenuAction =
   | 'downloads'
   | 'extensions'
   | 'settings'
+  | 'help'
   | 'widgets'
   | 'about'
   | 'exit'
@@ -220,6 +223,9 @@ export type UiCommand =
   | { type: 'setPrivacy'; thirdPartyCookies: boolean; sendDnt: boolean }
   | { type: 'updateUi'; ui: UiState }
   | { type: 'setSearchEngine'; engine: SearchEngine }
+  | { type: 'setLanguage'; language: string }
+  | { type: 'openProfileFolder' }
+  | { type: 'openLogsFolder' }
   | { type: 'setOverlay'; visible: boolean }
   | { type: 'windowControl'; action: WindowAction }
   | { type: 'toggleMenu'; anchor: MenuAnchor }

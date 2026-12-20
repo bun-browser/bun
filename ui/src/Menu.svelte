@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import { send, type MenuAction } from './lib/bridge'
   import { applyThemeFromParams } from './lib/theme'
+  import { t } from './lib/i18n.svelte'
 
   type MenuEntry = { action: MenuAction; label: string; shortcut?: string; icon: string }
 
@@ -18,6 +19,7 @@
     [
       { action: 'widgets', label: 'Widgets', icon: 'widgets' },
       { action: 'settings', label: 'Settings', shortcut: 'Ctrl+,', icon: 'settings' },
+      { action: 'help', label: 'Help & Guide', icon: 'help' },
       { action: 'about', label: 'About Bam', icon: 'about' },
     ],
     [{ action: 'exit', label: 'Exit', shortcut: 'Alt+F4', icon: 'exit' }],
@@ -123,16 +125,18 @@
     <svg viewBox="0 0 16 16" width="16" height="16"><circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg>
   {:else if name === 'about'}
     <svg viewBox="0 0 16 16" width="16" height="16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M8 7.4v3.4M8 5.2h.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
+  {:else if name === 'help'}
+    <svg viewBox="0 0 16 16" width="16" height="16"><path d="M3 2.8h7.4A2.6 2.6 0 0 1 13 5.4v7.8H5.2A2.2 2.2 0 0 0 3 15.4V2.8z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" /><path d="M5.2 13.2H13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg>
   {:else if name === 'exit'}
     <svg viewBox="0 0 16 16" width="16" height="16"><path d="M3.6 3.6l8.8 8.8M12.4 3.6l-8.8 8.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
   {/if}
 {/snippet}
 
-<div class="menu" bind:this={menuEl} role="menu" aria-label="Browser menu">
+<div class="menu" bind:this={menuEl} role="menu" aria-label={t('Browser menu')}>
   <div class="menu-head">
     <img class="menu-avatar" src="./bam-icon.png" alt="" draggable="false" />
     <span class="menu-name">Bam</span>
-    <span class="menu-version">a quiet browser</span>
+    <span class="menu-version">{t('a quiet browser')}</span>
   </div>
   <div class="menu-sep" role="separator"></div>
 
@@ -143,9 +147,9 @@
     {#each section as item (item.label)}
       <button type="button" class="menu-item" role="menuitem" onclick={() => choose(item.action)}>
         <span class="menu-icon" aria-hidden="true">{@render menuIcon(item.icon)}</span>
-        <span class="menu-label">{item.label}</span>
+        <span class="menu-label">{t(item.label)}</span>
         {#if item.shortcut}
-          <span class="menu-shortcut">{item.shortcut}</span>
+          <span class="menu-shortcut" dir="ltr">{item.shortcut}</span>
         {/if}
       </button>
     {/each}
@@ -206,7 +210,7 @@
     border-radius: 11px;
     color: var(--text);
     font-size: 13px;
-    text-align: left;
+    text-align: start;
     outline: none;
     transition: background 100ms ease;
   }
@@ -235,6 +239,8 @@
     flex: 1;
     min-width: 0;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .menu-shortcut {
@@ -242,5 +248,7 @@
     font-size: 11.5px;
     color: var(--muted);
     letter-spacing: 0.01em;
+    direction: ltr;
+    unicode-bidi: isolate;
   }
 </style>
