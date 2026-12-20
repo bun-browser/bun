@@ -438,7 +438,7 @@
   Transfer & Backup, поисковики, оформление и новая вкладка, поддержка,
   языки/RTL, полный список горячих клавиш, FAQ/известные ограничения,
   сообщение о проблеме. Settings → **About** расширен: hero с логотипом,
-  версия/движок/интерфейс, кнопки **Open profile folder** / **Open logs
+  версия/движок, кнопки **Open profile folder** / **Open logs
   folder** (`OpenProfileFolder`/`OpenLogsFolder`), **Copy diagnostics**
   (версия, движок, язык, ephemeral, состояние Shield, список расширений, ОС/UA —
   без URL, паролей и адресов), ссылки на Help/Language и блок Credits &

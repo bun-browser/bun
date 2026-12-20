@@ -663,16 +663,6 @@
       tone: 'muted',
       keywords: 'chromium',
     },
-    {
-      cat: 'about',
-      group: 'About',
-      kind: 'status',
-      label: 'Interface',
-      hint: 'Svelte 5 · Rust shell · adblock-rust',
-      status: 'Native',
-      tone: 'muted',
-      keywords: 'ui rust',
-    },
   ]
 
   const LAYOUT_OPTIONS: { id: Side; label: string }[] = [
@@ -2321,13 +2311,6 @@
                         <span class="set-row-hint">{t('Chromium 156 via CEF 156.7.0')}</span>
                       </div>
                       <span class="set-status">CEF 156</span>
-                    </div>
-                    <div class="set-row">
-                      <div class="set-row-text">
-                        <span class="set-row-label">{t('Interface')}</span>
-                        <span class="set-row-hint">{t('Svelte 5 · Rust shell · adblock-rust')}</span>
-                      </div>
-                      <span class="set-status">{t('Native')}</span>
                     </div>
                     <div class="set-row">
                       <div class="set-row-text">
