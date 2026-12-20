@@ -90,7 +90,19 @@ def main():
     out = bg.convert("RGBA")
     out.save(os.path.join(OUT, "bam-wizard.png"))
 
-    small = Image.open(os.path.join(PUBLIC, "bam-icon-256.png")).convert("RGBA")
+    # The bunny glyph is visually left-heavy (big round head on the left, ears
+    # upper-right), so in the top-right corner slot it reads as shifted left.
+    # Scale it slightly and nudge it right inside the transparent canvas.
+    source = Image.open(os.path.join(PUBLIC, "bam-icon-256.png")).convert("RGBA")
+    size = round(256 * 0.86)
+    scaled = source.resize((size, size), Image.LANCZOS)
+    sx0, sy0, sx1, sy1 = scaled.getchannel("A").getbbox()
+    glyph_w, glyph_h = sx1 - sx0, sy1 - sy0
+    right_margin = 12
+    gx = 256 - right_margin - glyph_w
+    gy = (256 - glyph_h) // 2
+    small = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+    small.alpha_composite(scaled, (gx - sx0, gy - sy0))
     small.save(os.path.join(OUT, "bam-wizard-small.png"))
 
     print("generated:", os.path.join(OUT, "bam-wizard.png"))

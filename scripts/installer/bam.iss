@@ -32,6 +32,7 @@ SolidCompression=yes
 WizardStyle=modern dark hidebevels includetitlebar
 WizardBackColor={#BamDark}
 WizardImageBackColor={#BamDark}
+WizardSmallImageBackColor={#BamDark}
 WizardImageFile=bam-wizard.png
 WizardSmallImageFile=bam-wizard-small.png
 WizardImageStretch=yes
