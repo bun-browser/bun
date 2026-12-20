@@ -257,6 +257,91 @@ impl UiState {
     }
 }
 
+/// DNS-over-HTTPS provider preset. `Custom` uses [`NetworkSettings::doh_url`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum DohProvider {
+    /// Quad9 (9.9.9.9) — privacy/security oriented resolver with malware filtering.
+    #[default]
+    Quad9,
+    /// Cloudflare (1.1.1.1) — fast, unfiltered resolver.
+    Cloudflare,
+    /// Google Public DNS (dns.google).
+    Google,
+    /// User-provided HTTPS DoH endpoint.
+    Custom,
+}
+
+impl DohProvider {
+    /// Stable identifier used in logs and UI status.
+    pub const fn id(&self) -> &'static str {
+        match self {
+            DohProvider::Quad9 => "quad9",
+            DohProvider::Cloudflare => "cloudflare",
+            DohProvider::Google => "google",
+            DohProvider::Custom => "custom",
+        }
+    }
+}
+
+/// Validates and normalises a custom DoH endpoint. Only `https://` URLs with
+/// a host are accepted; anything else returns an empty string.
+pub fn normalize_doh_url(input: &str) -> String {
+    let text = input.trim();
+    if text.is_empty() || text.len() > 512 {
+        return String::new();
+    }
+    if text.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return String::new();
+    }
+    let Some(rest) = text.strip_prefix("https://") else {
+        return String::new();
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() || host.starts_with(':') || host.contains('@') {
+        return String::new();
+    }
+    text.to_string()
+}
+
+/// Network / DNS privacy preferences (DNS-over-HTTPS via Bam's local router).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NetworkSettings {
+    /// Resolve site hostnames through DNS-over-HTTPS instead of the system DNS.
+    pub doh_enabled: bool,
+    /// Selected DoH provider (Quad9 by default).
+    pub doh_provider: DohProvider,
+    /// Custom `https://` DoH endpoint (only for `DohProvider::Custom`).
+    pub doh_url: String,
+    /// Never fall back to system DNS when DoH fails/returns an error.
+    pub doh_strict: bool,
+}
+
+impl Default for NetworkSettings {
+    fn default() -> Self {
+        Self {
+            // DoH via Quad9 is enabled by default (with a marked fallback to
+            // system DNS if the resolver is unreachable).
+            doh_enabled: true,
+            doh_provider: DohProvider::Quad9,
+            doh_url: String::new(),
+            doh_strict: false,
+        }
+    }
+}
+
+impl NetworkSettings {
+    /// Normalises persisted values and drops an unusable custom endpoint.
+    pub fn sanitized(mut self) -> Self {
+        self.doh_url = normalize_doh_url(&self.doh_url);
+        if self.doh_provider == DohProvider::Custom && self.doh_url.is_empty() {
+            self.doh_provider = DohProvider::Quad9;
+        }
+        self
+    }
+}
+
 /// One user-provided remote filter list (Shield → Custom lists).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -304,6 +389,8 @@ pub struct Settings {
     /// UI and documentation language: `system` or one of
     /// [`SUPPORTED_LANGUAGES`].
     pub language: String,
+    /// DNS-over-HTTPS / network privacy settings.
+    pub network: NetworkSettings,
 }
 
 impl Default for Settings {
@@ -320,6 +407,7 @@ impl Default for Settings {
             search_engine: SearchEngine::Google,
             downloads_ask: true,
             language: DEFAULT_LANGUAGE.to_string(),
+            network: NetworkSettings::default(),
         }
     }
 }
@@ -333,6 +421,7 @@ impl Settings {
             .map(|settings: Settings| Settings {
                 ui: settings.ui.sanitized(),
                 language: normalize_language(&settings.language),
+                network: settings.network.sanitized(),
                 ..settings
             })
             .unwrap_or_default()
@@ -409,6 +498,22 @@ mod tests {
         assert_eq!(normalize_language("tl"), "fil");
         assert_eq!(normalize_language("klingon"), "system");
         assert_eq!(normalize_language(""), "system");
+        assert!(s.network.doh_enabled);
+        assert_eq!(s.network.doh_provider, DohProvider::Quad9);
+        assert!(!s.network.doh_strict);
+        assert!(s.network.doh_url.is_empty());
+        assert_eq!(normalize_doh_url("https://dns.example/dns-query"), "https://dns.example/dns-query");
+        assert_eq!(normalize_doh_url("http://dns.example/dns-query"), "");
+        assert_eq!(normalize_doh_url(" https://dns.example/q "), "https://dns.example/q");
+        assert_eq!(normalize_doh_url("https://"), "");
+        let custom = NetworkSettings {
+            doh_provider: DohProvider::Custom,
+            doh_url: "http://bad".into(),
+            ..NetworkSettings::default()
+        }
+        .sanitized();
+        assert_eq!(custom.doh_provider, DohProvider::Quad9);
+        assert!(custom.doh_url.is_empty());
         assert!(s.disabled_lists.is_empty());
         assert!(s.custom_filters.is_empty());
         assert!(s.custom_lists.is_empty());
@@ -449,6 +554,8 @@ mod tests {
         s.ui.sidebar_width = 300;
         s.ui.sidebar_shield_widget = true;
         s.language = "ja".into();
+        s.network.doh_provider = DohProvider::Cloudflare;
+        s.network.doh_strict = true;
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
         assert!(!path.with_extension("json.tmp").exists());

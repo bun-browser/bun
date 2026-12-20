@@ -168,9 +168,25 @@ wrap_app! {
                 Some(&CefString::from(
                     "Translate,MediaRouter,OptimizationHints,\
                      AutofillServerCommunication,InterestFeedContentSuggestions,\
-                     SpareRendererForSitePerProcess",
+                     SpareRendererForSitePerProcess,NetworkPrediction,\
+                     PreconnectToSearch,PreconnectToSearchWithProxy,UseDnsHttpsSvcb",
                 )),
             );
+            // Network privacy: all browser traffic goes through Bam's local
+            // SOCKS5 router (DoH resolution, no UDP bypass).
+            if let Some((socks_port, _)) = super::net_router::ports() {
+                let proxy = format!("socks5://127.0.0.1:{socks_port}");
+                cmd.append_switch_with_value(
+                    Some(&CefString::from("proxy-server")),
+                    Some(&CefString::from(proxy.as_str())),
+                );
+                cmd.append_switch_with_value(
+                    Some(&CefString::from("proxy-bypass-list")),
+                    Some(&CefString::from("localhost;127.0.0.1;[::1]")),
+                );
+            }
+            cmd.append_switch(Some(&CefString::from("disable-quic")));
+            cmd.append_switch(Some(&CefString::from("dns-prefetch-disable")));
             // Privacy (M3): keep WebRTC from leaking local/public IPs over
             // non-proxied UDP (only relay/proxied candidates may be used).
             cmd.append_switch_with_value(
@@ -197,6 +213,19 @@ wrap_browser_process_handler! {
                     Some(&CefString::from("webrtc-ip-handling-policy")),
                     Some(&CefString::from("disable_non_proxied_udp")),
                 );
+                if let Some((socks_port, _)) = super::net_router::ports() {
+                    let proxy = format!("socks5://127.0.0.1:{socks_port}");
+                    cmd.append_switch_with_value(
+                        Some(&CefString::from("proxy-server")),
+                        Some(&CefString::from(proxy.as_str())),
+                    );
+                    cmd.append_switch_with_value(
+                        Some(&CefString::from("proxy-bypass-list")),
+                        Some(&CefString::from("localhost;127.0.0.1;[::1]")),
+                    );
+                }
+                cmd.append_switch(Some(&CefString::from("disable-quic")));
+                cmd.append_switch(Some(&CefString::from("dns-prefetch-disable")));
             }
         }
 
@@ -1102,6 +1131,23 @@ wrap_life_span_handler! {
 }
 
 // ── Registry & lifecycle ────────────────────────────────────────────────
+
+// Re-broadcasts the live network/DoH status on the CEF UI thread when the
+// background resolver changes state (DoH active / fallback / error).
+wrap_task! {
+    struct EmitNetworkStateTask;
+
+    impl Task {
+        fn execute(&self) {
+            tabs::emit_network_state();
+        }
+    }
+}
+
+pub fn schedule_network_state_emit() {
+    let mut task = EmitNetworkStateTask::new();
+    post_task(ThreadId::UI, Some(&mut task));
+}
 
 // Posted right after a UI browser is created so the initial state and the
 // `--url=` target are handled outside of `on_after_created`.

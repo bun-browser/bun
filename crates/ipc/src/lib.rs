@@ -12,7 +12,26 @@ use serde::{Deserialize, Serialize};
 
 /// Layout preferences shared with the UI (defined in `bam-core` together
 /// with their persistence).
-pub use bam_core::settings::{SearchEngine, SidebarSide, UiState};
+pub use bam_core::settings::{
+    DohProvider, NetworkSettings, SearchEngine, SidebarSide, UiState,
+};
+
+/// Live status of Bam's local DNS / proxy router, shown in Privacy settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkStatus {
+    /// `doh` (DoH working), `fallback` (system DNS fallback was used),
+    /// `system` (DoH disabled) or `error`.
+    pub mode: String,
+    /// Active DoH provider id (`quad9`, `cloudflare`, `google`, `custom`).
+    pub provider: String,
+    /// Last error / fallback detail (empty when healthy).
+    pub detail: String,
+    /// Total successful DoH lookups since start.
+    pub queries: u64,
+    /// Number of system-DNS fallbacks since start.
+    pub fallbacks: u64,
+}
 
 /// Stable identifier of a tab, assigned by the shell.
 pub type TabId = u32;
@@ -213,6 +232,9 @@ pub enum UiCommand {
     /// Choose the UI/documentation language (`system` or a locale code;
     /// persisted in `settings.json`).
     SetLanguage { language: String },
+    /// Update DNS-over-HTTPS / network privacy preferences (persisted in
+    /// `settings.json` and applied to the local resolver immediately).
+    SetNetwork { network: NetworkSettings },
     /// Open the active profile folder in the system file manager.
     OpenProfileFolder,
     /// Open the profile logs folder in the system file manager.
@@ -461,6 +483,11 @@ pub enum ShellEvent {
     ExtensionsChanged { extensions: Vec<ExtensionInfo> },
     /// Ask the user to confirm installing an extension.
     ExtensionInstallPrompt { prompt: ExtensionInstallPrompt },
+    /// Current network / DoH settings and live router status.
+    NetworkChanged {
+        network: NetworkSettings,
+        status: NetworkStatus,
+    },
     /// A `.bam` file was picked and parsed; show its preview / password prompt.
     TransferPreview { preview: TransferPreview },
     /// Result of a transfer operation (export/import success or an error).
@@ -805,6 +832,9 @@ mod tests {
             },
             UiCommand::SetLanguage {
                 language: "de".into(),
+            },
+            UiCommand::SetNetwork {
+                network: NetworkSettings::default(),
             },
             UiCommand::OpenProfileFolder,
             UiCommand::OpenLogsFolder,

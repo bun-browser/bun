@@ -66,6 +66,30 @@ export const UI_LIMITS = {
   tabHeight: { min: 28, max: 48 },
 } as const
 
+export type DohProvider = 'quad9' | 'cloudflare' | 'google' | 'custom'
+
+export type NetworkSettings = {
+  dohEnabled: boolean
+  dohProvider: DohProvider
+  dohUrl: string
+  dohStrict: boolean
+}
+
+export const DEFAULT_NETWORK: NetworkSettings = {
+  dohEnabled: true,
+  dohProvider: 'quad9',
+  dohUrl: '',
+  dohStrict: false,
+}
+
+export type NetworkStatus = {
+  mode: 'doh' | 'fallback' | 'system' | 'error' | string
+  provider: string
+  detail: string
+  queries: number
+  fallbacks: number
+}
+
 export type TransferCounts = {
   tabs: number
   pausedSites: number
@@ -189,6 +213,7 @@ export type ShellEvent =
   | { type: 'extensionInstallPrompt'; prompt: ExtensionInstallPrompt }
   | { type: 'transferPreview'; preview: TransferPreview }
   | { type: 'transferStatus'; status: TransferStatus }
+  | { type: 'networkChanged'; network: NetworkSettings; status: NetworkStatus }
 
 export type WindowAction = 'minimize' | 'maximizeToggle' | 'close' | 'dragStart'
 
@@ -224,6 +249,7 @@ export type UiCommand =
   | { type: 'updateUi'; ui: UiState }
   | { type: 'setSearchEngine'; engine: SearchEngine }
   | { type: 'setLanguage'; language: string }
+  | { type: 'setNetwork'; network: NetworkSettings }
   | { type: 'openProfileFolder' }
   | { type: 'openLogsFolder' }
   | { type: 'setOverlay'; visible: boolean }

@@ -299,11 +299,13 @@ pub(crate) fn host_is_local_or_private(host: &str) -> bool {
     if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
         return is_private_ip(ip);
     }
-    use std::net::ToSocketAddrs;
-    if let Ok(addrs) = (bare.as_str(), 0u16).to_socket_addrs() {
-        return addrs.into_iter().any(|addr| is_private_ip(addr.ip()));
+    // Resolve through Bam's active resolver (DoH / system) instead of the
+    // system DNS directly: a `to_socket_addrs()` here would leak the queried
+    // hostname into the OS resolver even when DoH is enabled.
+    match super::net_router::resolve_host(&bare) {
+        Some(Ok(ips)) => ips.into_iter().any(is_private_ip),
+        _ => false,
     }
-    false
 }
 
 /// A page may point its favicon to a third-party CDN, but a public site must

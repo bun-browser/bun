@@ -165,10 +165,20 @@
     `%TEMP%\bam-ephemeral-<pid>-<random>`, постоянный профиль не читается и не
     пишется; после shutdown временный каталог удаляется, а при старте
     подчищаются `bam-ephemeral-*` старше недели (от упавших запусков);
-  - **DNS-over-HTTPS:** в CEF 156 нет ни свитчей, ни API для DoH
-    (chrome-свитчи `dns-over-https-*` отсутствуют в `libcef.dll`, DoH
-    настраивается prefs chrome-слоя) — поэтому DoH не заявляется, см.
-    «Известные ограничения».
+  - **DNS-over-HTTPS (DoH):** имя хоста резолвится локальным роутером Bam
+    (`DohResolver`, RFC 8484 поверх WinHTTP с HTTP/2 — Quad9 требует HTTP/2):
+    CEF-браузеры ходят через локальный SOCKS5-прокси
+    (`--proxy-server=socks5://127.0.0.1:<port>`), а внутренние WinHTTP-клиенты
+    (favicon/фильтры/расширения) — через локальный HTTP CONNECT-прокси; оба
+    резолвят через общий `DohResolver`. По умолчанию Quad9 (`9.9.9.9`), пресеты
+    Cloudflare (`1.1.1.1`), Google (`dns.google`) и Custom URL; в строгом
+    режиме (strict) fallback на системный DNS запрещён, иначе при недоступности
+    резолвера происходит fallback с предупреждением. Закрыты DNS/QUIC/WebRTC
+    утечки: `--disable-quic`, `--dns-prefetch-disable`, `--proxy-bypass-list`
+    (только loopback), расширенный `--disable-features` (NetworkPrediction,
+    PreconnectToSearch, UseDnsHttpsSvcb); WinHTTP-клиенты — через
+    `WINHTTP_ACCESS_TYPE_NAMED_PROXY` (без обхода системного DNS). Внешний
+    upstream через Tor SOCKS5 — следующий этап.
 - **Кастомизация и UI — готово:**
   - **классическая раскладка по умолчанию:** горизонтальная полоса вкладок
     сверху (`sidebarSide: "top"`), под ней тулбар; контент начинается под ними.
@@ -446,8 +456,9 @@
   (версия, движок, язык, ephemeral, состояние Shield, список расширений, ОС/UA —
   без URL, паролей и адресов), ссылки на Help/Language и блок Credits &
   licenses. В Privacy & Security добавлена пояснительная карточка «What Bam
-  does / What Bam does not do», включая честное примечание про недоступность
-  DoH; в `--ephemeral` в шапке сайдбара показывается бейдж **Ephemeral**, а в
+  does / What Bam does not do», включая примечание, что DoH защищает
+  DNS-запросы, но не скрывает IP-адрес; в `--ephemeral` в шапке сайдбара
+  показывается бейдж **Ephemeral**, а в
   Privacy — баннер. В Extensions — постоянная плашка о поддерживаемом
   подмножестве API со ссылкой на Help; пустые состояния History/Downloads/
   Bookmarks/Extensions объясняют, что здесь появится. В Shortcuts перечислены
@@ -772,18 +783,17 @@ Bam Extensions (match-паттерны, SHA-256/base64, id, парсинг ма�
 импортируемых настроек (scriptlet-правила) и URL вкладок, redaction
 shell-логов, проверка заголовка Host, отказ HTTPS→HTTP-редиректов, CSPRNG
 токены; вспомогательные функции иконок закладок (sniff/data URL, origin, кэш
-pageIcon).
-Всего 49 + 10 + 13 + 17 + 19 = 108 тестов (bam lib запускается дважды как
+pageIcon); DoH-резолвер (сборка/разбор DNS-запроса и ответа RFC 8484, отказ
+на compression-циклы, URL провайдеров и кэш).
+Всего 49 + 10 + 13 + 17 + 22 = 111 тестов (bam lib запускается дважды как
 lib и bin-таргет с одинаковым набором).
 
 ## Известные ограничения
 
-- **DNS-over-HTTPS не настроен:** в CEF 156 нет API/свитчей для DoH
-  (`dns-over-https-mode` / `dns-over-https-templates` — свитчи chrome-слоя,
-  в `libcef.dll` их нет; DoH включается prefs `dns_over_https.*`, недоступными
-  в CEF). Используется системный резолвер ОС; в Privacy-панели и Help прямо
-  указано, что DoH в текущем движке недоступен. Если CEF добавит API —
-  включить secure DoH (Quad9) и обновить документацию.
+- **DNS-over-HTTPS:** реализован через локальный роутер Bam (Quad9 по
+  умолчанию, пресеты Cloudflare/Google/Custom, строгий режим без fallback).
+  DoH защищает DNS-запросы, но не скрывает IP-адрес; внешний upstream через
+  Tor SOCKS5 пока не реализован (только локальный loopback-роутер).
 - **Блокировка сторонних cookies** сравнивает упрощённый ключ сайта
   (`bam_core::url::site_key_from_host`: registrable-домен, для IP — сам IP).
   Это надмножество «third-party» по eTLD+1, но не Public Suffix List целиком;

@@ -1,16 +1,20 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import {
+    DEFAULT_NETWORK,
     DEFAULT_SEARCH_ENGINE,
     DEFAULT_UI,
     NEWTAB_URL,
     UI_LIMITS,
     send,
     type BookmarkInfo,
+    type DohProvider,
     type DownloadInfo,
     type ExtensionInfo,
     type ExtensionInstallPrompt,
     type HistoryEntryInfo,
+    type NetworkSettings,
+    type NetworkStatus,
     type SearchEngine,
     type ShellEvent,
     type ShieldConfig,
@@ -58,6 +62,10 @@
   let supportCopiedTimer: ReturnType<typeof setTimeout> | undefined
   let historySearch = $state('')
   let ephemeral = $state(false)
+  let network = $state<NetworkSettings>({ ...DEFAULT_NETWORK })
+  let networkStatus = $state<NetworkStatus | null>(null)
+  let networkError = $state('')
+  let dohUrlDraft = $state('')
   let diagnosticsCopied = $state(false)
   let diagnosticsTimer: ReturnType<typeof setTimeout> | undefined
   const welcomeParam = new URLSearchParams(location.search).get('welcome') === '1'
@@ -241,6 +249,7 @@
       | 'search'
       | 'shieldConfig'
       | 'language'
+      | 'network'
     label: string
     hint?: string
     keywords?: string
@@ -473,6 +482,14 @@
       status: '--ephemeral',
       tone: 'muted',
       keywords: 'private incognito temporary clean',
+    },
+    {
+      cat: 'privacy',
+      group: 'Network & DNS',
+      kind: 'network',
+      label: 'Secure DNS (DoH)',
+      hint: "Resolve hostnames over HTTPS (DNS-over-HTTPS) through Bam's local router. Protects DNS queries from your network provider; it does not hide your IP address.",
+      keywords: 'doh dns https quad9 cloudflare google secure dns network resolver privacy',
     },
     {
       cat: 'shortcuts',
@@ -960,6 +977,63 @@
     void send({ type: 'setLanguage', language: value })
   }
 
+  const DOH_PROVIDER_NAMES: Record<DohProvider, string> = {
+    quad9: 'Quad9',
+    cloudflare: 'Cloudflare',
+    google: 'Google',
+    custom: 'Custom URL',
+  }
+
+  function isValidDohUrl(value: string): boolean {
+    const text = value.trim()
+    if (!text.startsWith('https://') || text.length > 512 || /\s/.test(text)) return false
+    const rest = text.slice('https://'.length)
+    const host = rest.split(/[/?#]/)[0] || ''
+    return host.length > 0 && !host.startsWith(':') && !host.includes('@')
+  }
+
+  function dohProviderLabel(id: string): string {
+    if (id === 'custom') return t('Custom URL')
+    return DOH_PROVIDER_NAMES[id as DohProvider] ?? id
+  }
+
+  function updateNetwork(patch: Partial<NetworkSettings>) {
+    const next: NetworkSettings = { ...network, ...patch }
+    if (next.dohEnabled && next.dohProvider === 'custom' && !isValidDohUrl(next.dohUrl)) {
+      network = next
+      networkError = next.dohUrl ? t('Enter a valid https:// DoH URL') : ''
+      return
+    }
+    networkError = ''
+    network = next
+    void send({ type: 'setNetwork', network: next })
+  }
+
+  function commitDohUrl() {
+    const value = dohUrlDraft.trim()
+    if (value && !isValidDohUrl(value)) {
+      networkError = t('Enter a valid https:// DoH URL')
+      return
+    }
+    if (value !== network.dohUrl) updateNetwork({ dohUrl: value })
+    else networkError = ''
+  }
+
+  function networkStatusText(): string {
+    if (!network.dohEnabled) return t('System DNS (no DoH)')
+    const status = networkStatus
+    if (!status) return t('DoH starting…')
+    if (status.mode === 'fallback') {
+      return t('Fallback to system DNS: {detail}', { detail: status.detail || '' })
+    }
+    if (status.mode === 'error') {
+      return t('DoH error: {detail}', { detail: status.detail || '' })
+    }
+    return t('DoH active: {provider}', {
+      provider: dohProviderLabel(status.provider || network.dohProvider),
+    })
+  }
+
   function openProfileFolder() {
     void send({ type: 'openProfileFolder' })
   }
@@ -1242,6 +1316,15 @@
     }
     if (event.type === 'extensionInstallPrompt') {
       installPrompt = event.prompt
+      return
+    }
+    if (event.type === 'networkChanged') {
+      network = event.network
+      networkStatus = event.status
+      networkError = ''
+      if (document.activeElement?.getAttribute('data-doh-url') !== 'true') {
+        dohUrlDraft = event.network.dohUrl
+      }
       return
     }
     if (event.type !== 'tabsChanged') return
@@ -2627,6 +2710,75 @@
                             <button class="btn" onclick={pickElement}>{t('Block element…')}</button>
                           </div>
                         </div>
+                      {:else if item.kind === 'network'}
+                        <div class="network-card">
+                          <div class="network-head">
+                            <div class="set-row-text">
+                              <span class="set-row-label">{t(item.label)}</span>
+                              {#if item.hint}
+                                <span class="set-row-hint">{t(item.hint)}</span>
+                              {/if}
+                            </div>
+                            <button
+                              class="toggle"
+                              class:on={network.dohEnabled}
+                              role="switch"
+                              aria-checked={network.dohEnabled}
+                              aria-label={t(item.label)}
+                              onclick={() => updateNetwork({ dohEnabled: !network.dohEnabled })}
+                            >
+                              <span class="toggle-knob"></span>
+                            </button>
+                          </div>
+                          <div class="network-grid">
+                            <label class="network-field">
+                              <span class="network-caption">{t('DNS-over-HTTPS provider')}</span>
+                              <select
+                                class="transfer-input network-select"
+                                aria-label={t('DNS-over-HTTPS provider')}
+                                value={network.dohProvider}
+                                disabled={!network.dohEnabled}
+                                onchange={(e) => updateNetwork({ dohProvider: e.currentTarget.value as DohProvider })}
+                              >
+                                <option value="quad9">Quad9</option>
+                                <option value="cloudflare">Cloudflare</option>
+                                <option value="google">Google</option>
+                                <option value="custom">{t('Custom URL')}</option>
+                              </select>
+                            </label>
+                            {#if network.dohEnabled && network.dohProvider === 'custom'}
+                              <label class="network-field network-field-wide">
+                                <span class="network-caption">{t('Custom DoH URL')}</span>
+                                <input
+                                  class="transfer-input"
+                                  type="url"
+                                  data-doh-url="true"
+                                  placeholder="https://dns.example/dns-query"
+                                  aria-label={t('Custom DoH URL')}
+                                  spellcheck="false"
+                                  autocomplete="off"
+                                  bind:value={dohUrlDraft}
+                                  onchange={commitDohUrl}
+                                  onblur={commitDohUrl}
+                                  onkeydown={(e) => e.key === 'Enter' && commitDohUrl()}
+                                />
+                              </label>
+                            {/if}
+                          </div>
+                          {#if network.dohEnabled}
+                            <label class="transfer-check network-strict">
+                              <input type="checkbox" checked={network.dohStrict} onchange={(e) => updateNetwork({ dohStrict: e.currentTarget.checked })} />
+                              {t('Strict mode (never fall back to system DNS)')}
+                            </label>
+                          {/if}
+                          {#if networkError}
+                            <span class="network-error" role="alert">{networkError}</span>
+                          {/if}
+                          <div class="network-status" class:ok={network.dohEnabled && networkStatus?.mode === 'doh'} class:bad={networkError !== '' || networkStatus?.mode === 'error'} class:warn={networkStatus?.mode === 'fallback'} role="status">
+                            <span class="network-dot" aria-hidden="true"></span>
+                            {networkStatusText()}
+                          </div>
+                        </div>
                       {:else if item.kind === 'language'}
                         <div class="language-picker">
                           <div class="set-row-text">
@@ -2725,7 +2877,7 @@
                         </ul>
                       </div>
                     </div>
-                    <p class="privacy-limit">{t('DoH (DNS-over-HTTPS) is not available in the bundled Chromium/CEF engine.')}</p>
+                    <p class="privacy-limit">{t("DNS-over-HTTPS is handled by Bam's local router (Quad9 by default). It protects DNS queries but does not hide your IP address.")}</p>
                   </div>
                 {/if}
                 {/if}
@@ -6501,6 +6653,113 @@
     color: var(--accent-text);
     font-size: 12px;
     line-height: 1.45;
+  }
+
+  .network-card {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px 16px;
+  }
+
+  .network-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+  }
+
+  .network-grid {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 10px;
+  }
+
+  .network-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 190px;
+    flex: 0 1 220px;
+  }
+
+  .network-field-wide {
+    flex: 1 1 280px;
+  }
+
+  .network-caption {
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+
+  .network-select {
+    cursor: pointer;
+  }
+
+  .network-strict {
+    margin: 0;
+    font-size: 12px;
+  }
+
+  .network-error {
+    color: var(--danger);
+    font-size: 12px;
+  }
+
+  .network-status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 11px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-soft);
+    font-size: 12px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .network-dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--muted);
+  }
+
+  .network-status.ok {
+    border-color: color-mix(in srgb, var(--success) 35%, transparent);
+    background: color-mix(in srgb, var(--success) 9%, transparent);
+    color: var(--text);
+  }
+
+  .network-status.ok .network-dot {
+    background: var(--success);
+    box-shadow: 0 0 8px color-mix(in srgb, var(--success) 55%, transparent);
+  }
+
+  .network-status.warn {
+    border-color: color-mix(in srgb, #ffcb6b 38%, transparent);
+    background: color-mix(in srgb, #ffcb6b 9%, transparent);
+    color: var(--text);
+  }
+
+  .network-status.warn .network-dot {
+    background: #ffcb6b;
+  }
+
+  .network-status.bad {
+    border-color: color-mix(in srgb, var(--danger) 38%, transparent);
+    background: color-mix(in srgb, var(--danger) 9%, transparent);
+    color: var(--text);
+  }
+
+  .network-status.bad .network-dot {
+    background: var(--danger);
   }
 
   .language-picker {

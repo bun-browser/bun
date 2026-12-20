@@ -23,7 +23,7 @@ use std::time::Instant;
 
 use cef::*;
 use bam_core::session::{Session, SessionTab, SessionWindow, WindowState};
-use bam_core::settings::{Settings, UiState};
+use bam_core::settings::{NetworkSettings, Settings, UiState};
 use bam_ipc::{
     CustomListInfo, MenuAction, SearchEngine, ShellEvent, ShieldConfig, ShieldListInfo, SplitInfo,
     SplitSide, TabId, TabInfo, UiCommand, WindowAction,
@@ -404,6 +404,40 @@ pub fn emit_ui_state() {
         language: snapshot.6,
         ephemeral: host::is_ephemeral(),
     });
+}
+
+/// Broadcasts the current network / DoH settings and live router status.
+pub fn emit_network_state() {
+    let network = REGISTRY
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|reg| reg.settings.network.clone()))
+        .unwrap_or_default()
+        .sanitized();
+    let status = super::net_router::status(&network);
+    bridge::broadcast(ShellEvent::NetworkChanged { network, status });
+}
+
+/// Saves new network / DoH preferences and applies them to the local router
+/// immediately (clearing its DNS cache).
+pub fn set_network(network: NetworkSettings) -> Result<(), String> {
+    let sanitized = network.sanitized();
+    let settings = {
+        let mut guard = REGISTRY.lock().map_err(|_| "tabs state poisoned")?;
+        let reg = guard.as_mut().ok_or("tabs not initialized")?;
+        reg.settings.network = sanitized.clone();
+        reg.settings.clone()
+    };
+    host::host_log(&format!(
+        "network updated: doh={} provider={} strict={}",
+        sanitized.doh_enabled,
+        sanitized.doh_provider.id(),
+        sanitized.doh_strict
+    ));
+    super::net_router::update_config(sanitized);
+    save_settings_to_disk(&settings);
+    emit_network_state();
+    Ok(())
 }
 
 /// Current language preference (`system` or a supported locale code).
@@ -1076,6 +1110,7 @@ pub fn handle_command(window: WindowId, cmd: UiCommand) -> Result<(), String> {
         UiCommand::Sync => {
             emit_tabs(window);
             emit_ui_state();
+            emit_network_state();
             super::transfer::emit_last_status();
             super::library::emit_bookmarks();
             emit_shield_config();
@@ -1111,6 +1146,7 @@ pub fn handle_command(window: WindowId, cmd: UiCommand) -> Result<(), String> {
         UiCommand::UpdateUi { ui } => update_ui(ui),
         UiCommand::SetSearchEngine { engine } => set_search_engine(engine),
         UiCommand::SetLanguage { language } => set_language(language),
+        UiCommand::SetNetwork { network } => set_network(network),
         UiCommand::OpenProfileFolder => {
             let profile = bam_core::ProfilePaths::active();
             open_folder(profile.root.clone())

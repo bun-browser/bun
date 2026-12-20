@@ -7,11 +7,13 @@ use cef::*;
 
 pub mod adblock;
 pub mod bridge;
+pub mod doh;
 pub mod extensions;
 pub mod findbar;
 pub mod host;
 pub mod http;
 pub mod library;
+pub mod net_router;
 pub mod tabs;
 pub mod transfer;
 pub mod ui_server;
@@ -206,6 +208,20 @@ pub fn run_main(main_args: &MainArgs, cmd_line: &CommandLine, sandbox_info: *mut
     host::set_ephemeral(ephemeral);
     if let Err(err) = profile.ensure() {
         eprintln!("[bam] failed to create profile directories: {err}");
+    }
+
+    // Local SOCKS5/HTTP router for CEF, DoH resolution and Bam's internal
+    // HTTP clients. Started before CEF initialises so the proxy switches in
+    // on_before_command_line_processing already know the loopback port.
+    let boot_settings = bam_core::settings::Settings::load(&profile.settings_file());
+    match net_router::start(boot_settings.network.clone()) {
+        Ok((socks_port, http_port)) => host::host_log(&format!(
+            "network router: socks=127.0.0.1:{socks_port} http=127.0.0.1:{http_port} doh={} provider={} strict={}",
+            boot_settings.network.doh_enabled,
+            boot_settings.network.doh_provider.id(),
+            boot_settings.network.doh_strict
+        )),
+        Err(err) => host::host_log(&format!("network router failed to start: {err}")),
     }
 
     let mut settings = Settings {

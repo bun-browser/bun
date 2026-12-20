@@ -13,7 +13,8 @@ mod imp {
     use windows_sys::Win32::Networking::WinHttp::{
         WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
         WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-        WinHttpSetOption, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
+        WinHttpSetOption, WINHTTP_ACCESS_TYPE_NAMED_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY,
+        WINHTTP_FLAG_SECURE,
         WINHTTP_OPTION_CONNECT_TIMEOUT, WINHTTP_OPTION_RECEIVE_TIMEOUT, WINHTTP_QUERY_FLAG_NUMBER,
         WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
     };
@@ -102,13 +103,17 @@ mod imp {
     fn shared_session() -> Result<*mut core::ffi::c_void, String> {
         let raw = *SESSION.get_or_init(|| unsafe {
             let agent = wide("Bam/0.1");
-            let session = WinHttpOpen(
-                agent.as_ptr(),
-                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                std::ptr::null(),
-                std::ptr::null(),
-                0,
-            );
+            // Internal fetches (favicons, filter lists, extension downloads)
+            // must use Bam's local HTTP proxy so they resolve through DoH /
+            // Tor and never bypass the browser's network privacy mode via
+            // WinHTTP's automatic proxy / system DNS.
+            let proxy = crate::shared::net_router::http_proxy_url();
+            let proxy_w = proxy.as_deref().map(wide);
+            let (access, proxy_ptr) = match proxy_w.as_ref() {
+                Some(p) => (WINHTTP_ACCESS_TYPE_NAMED_PROXY, p.as_ptr()),
+                None => (WINHTTP_ACCESS_TYPE_NO_PROXY, std::ptr::null()),
+            };
+            let session = WinHttpOpen(agent.as_ptr(), access, proxy_ptr, std::ptr::null(), 0);
             if session.is_null() {
                 return 0;
             }
