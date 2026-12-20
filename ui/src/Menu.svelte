@@ -182,6 +182,10 @@
     pointer-events: none;
   }
 
+  :root[data-surface='pastel'][data-pastel='light'] .menu-avatar {
+    filter: brightness(0) saturate(100%) opacity(0.82);
+  }
+
   .menu-name {
     font-size: 13px;
     font-weight: 600;

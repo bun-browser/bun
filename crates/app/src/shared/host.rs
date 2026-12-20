@@ -2411,6 +2411,10 @@ fn layout_browsers(window: WindowId, width: i32, height: i32) {
             window::set_child_round_region(child, rect.w, rect.h, radius);
         }
     }
+    // Keep the resize borders of the main window reachable through the CEF
+    // child windows that cover the client area (also picks up newly created
+    // nested CEF windows).
+    window::forward_resize_hit_tests(tabs::window_hwnd(window));
 }
 
 /// Closes one content browser by destroying its child window. CEF then fires

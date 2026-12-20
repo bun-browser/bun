@@ -27,6 +27,8 @@ OutputDir=Output
 OutputBaseFilename=BamSetup-{#AppVersion}
 Compression=lzma2/ultra64
 SolidCompression=yes
+; Let Restart Manager close a running Bam so an upgrade replaces bam.exe.
+CloseApplications=yes
 ; Dark modern wizard matching Bam's matte theme, with dark title bar and no
 ; bevel lines; page background = Bam's #14161f.
 WizardStyle=modern dark hidebevels includetitlebar
@@ -61,8 +63,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "..\..\target\bundle\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\ui\bam.ico"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\ui\bam.ico"; Tasks: desktopicon
+; Match the AppUserModelID the browser process sets, so the taskbar and Task
+; Manager group the shortcut with the running Bam window.
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\ui\bam.ico"; AppUserModelID: "Bam.Browser"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\ui\bam.ico"; AppUserModelID: "Bam.Browser"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent

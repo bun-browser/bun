@@ -2420,8 +2420,6 @@
                     <button class="btn" onclick={copyDiagnostics}>{diagnosticsCopied ? t('Diagnostics copied') : t('Copy diagnostics')}</button>
                     <button class="btn" onclick={() => pickSettingsTab('help')}>{t('Help & Guide')}</button>
                     <button class="btn" onclick={() => pickSettingsTab('general')}>{t('Language')}</button>
-                  </div>
-                  <div class="set-card about-credits-card">
                     <button class="btn" onclick={openLicenses}>{t('Open-source licenses')}</button>
                   </div>
                 {:else if !searching && settingsTab === 'help'}
@@ -3132,6 +3130,7 @@
       {:else if isNewTab}
         <div class="backdrop">
           <div class="backdrop-inner">
+            <div class="backdrop-halo" aria-hidden="true"></div>
             <img class="backdrop-icon" src="./bam-icon.png" alt="" draggable="false" />
             <h1 class="backdrop-title">Bam</h1>
             <p class="backdrop-tagline">{t('a quiet browser')}</p>
@@ -4128,7 +4127,7 @@
     inset: 0;
     display: grid;
     place-items: center;
-    background: var(--backdrop-grad);
+    background: var(--bg);
   }
 
   .backdrop-inner {
@@ -4139,7 +4138,28 @@
     gap: 4px;
   }
 
+  /* One soft glow centred on the bunny instead of the corner light spots. */
+  .backdrop-halo {
+    position: absolute;
+    top: 60px;
+    left: 50%;
+    width: 340px;
+    height: 340px;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    background: radial-gradient(
+      circle,
+      color-mix(in srgb, var(--accent) 30%, transparent) 0%,
+      color-mix(in srgb, var(--accent) 11%, transparent) 36%,
+      transparent 68%
+    );
+    filter: blur(12px);
+    pointer-events: none;
+  }
+
   .backdrop-icon {
+    position: relative;
+    z-index: 1;
     width: 118px;
     height: 118px;
     margin-bottom: 4px;
@@ -4148,6 +4168,8 @@
   }
 
   .backdrop-title {
+    position: relative;
+    z-index: 1;
     margin: 0;
     font-size: 38px;
     font-weight: 600;
@@ -4156,10 +4178,19 @@
   }
 
   .backdrop-tagline {
+    position: relative;
+    z-index: 1;
     margin: 6px 0 0;
     font-size: 13px;
     letter-spacing: 0.08em;
     color: var(--muted);
+  }
+
+  /* The bunny marks are white PNGs; on light pastel they would vanish into
+     the cream surfaces, so render them as dark silhouettes there. */
+  :root[data-surface='pastel'][data-pastel='light'] .backdrop-icon,
+  :root[data-surface='pastel'][data-pastel='light'] .brand-icon {
+    filter: brightness(0) saturate(100%) opacity(0.82);
   }
 
   .backdrop-foot {
@@ -6559,7 +6590,7 @@
   }
 
   .about-actions {
-    margin: 12px 0 18px;
+    margin: 12px 0 4px;
   }
 
 

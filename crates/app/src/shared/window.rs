@@ -32,29 +32,30 @@ mod imp {
     use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Shell::{
-        SetCurrentProcessExplicitAppUserModelID, SHAppBarMessage, SHBrowseForFolderW,
-        SHGetPathFromIDListW, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAREX,
-        ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS,
-        BROWSEINFOW,
+        DefSubclassProc, RemoveWindowSubclass, SetCurrentProcessExplicitAppUserModelID,
+        SetWindowSubclass, SHAppBarMessage, SHBrowseForFolderW, SHGetPathFromIDListW, ABE_BOTTOM,
+        ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAREX, ABM_GETSTATE, ABS_AUTOHIDE,
+        APPBARDATA, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW,
     };
     use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetSystemMetrics,
-        GetWindowLongW, GetWindowRect, IsZoomed, LoadCursorW, LoadImageW, PostMessageW,
-        PostQuitMessage, RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowPos,
-        SetWindowTextW, ShowWindow, SystemParametersInfoW, CS_HREDRAW, CS_VREDRAW, GWL_STYLE,
-        HTCAPTION, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
-        HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOP, ICON_BIG, ICON_SMALL, IDC_ARROW,
-        IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE, MINMAXINFO, NCCALCSIZE_PARAMS,
-        SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-        SPI_GETWORKAREA, SPI_SETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-        SW_SHOWMAXIMIZED, SW_SHOWNA, WNDCLASSEXW, WM_ACTIVATE, WM_CLOSE, WM_DISPLAYCHANGE,
-        WM_GETMINMAXINFO, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SETICON,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, EnumChildWindows, GetAncestor,
+        GetClientRect, GetSystemMetrics, GetWindowLongW, GetWindowRect, IsZoomed, LoadCursorW,
+        LoadImageW, PostMessageW, PostQuitMessage, RegisterClassExW, SendMessageW,
+        SetClassLongPtrW, SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow,
+        SystemParametersInfoW, CS_HREDRAW, CS_VREDRAW, GA_ROOT, GCL_HICON, GCL_HICONSM,
+        GWL_STYLE, HTCAPTION, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT,
+        HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOP, ICON_BIG,
+        ICON_SMALL, ICON_SMALL2, IDC_ARROW, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE,
+        MINMAXINFO, NCCALCSIZE_PARAMS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SPI_SETWORKAREA,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+        SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNA,
+        WNDCLASSEXW, WM_ACTIVATE, WM_CLOSE, WM_CREATE, WM_DISPLAYCHANGE, WM_GETMINMAXINFO,
+        WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCDESTROY, WM_PARENTNOTIFY, WM_SETICON,
         WM_SETTINGCHANGE, WM_SIZE, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW,
-        WS_MAXIMIZE,
-        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+        WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
 
     use bam_shell::Rect;
@@ -243,15 +244,12 @@ mod imp {
         }
     }
 
-    /// `WM_NCHITTEST` for the frameless window: the client area covers the
-    /// whole window, so resize borders are detected here by cursor position.
-    unsafe fn hit_test(hwnd: HWND, lparam: LPARAM) -> LRESULT {
-        let default = DefWindowProcW(hwnd, WM_NCHITTEST, 0, lparam);
-        if default != HTCLIENT as LRESULT
-            || IsZoomed(hwnd) != 0
-            || FULLSCREEN_HWND.load(Ordering::SeqCst) == hwnd as isize
-        {
-            return default;
+    /// Resize-border hit code for screen point encoded in a `WM_NCHITTEST`
+    /// lparam, or 0 when the point is not on a resizable border (or the
+    /// window is maximized / fullscreen).
+    unsafe fn resize_hit_code(hwnd: HWND, lparam: LPARAM) -> u32 {
+        if IsZoomed(hwnd) != 0 || FULLSCREEN_HWND.load(Ordering::SeqCst) == hwnd as isize {
+            return 0;
         }
 
         let mut rect = RECT {
@@ -271,7 +269,7 @@ mod imp {
         let top = y < rect.top + grip;
         let bottom = y >= rect.bottom - grip;
 
-        let hit = match (left, right, top, bottom) {
+        match (left, right, top, bottom) {
             (true, _, true, _) => HTTOPLEFT,
             (_, true, true, _) => HTTOPRIGHT,
             (true, _, _, true) => HTBOTTOMLEFT,
@@ -280,9 +278,83 @@ mod imp {
             (_, true, _, _) => HTRIGHT,
             (_, _, true, _) => HTTOP,
             (_, _, _, true) => HTBOTTOM,
-            _ => return default,
-        };
-        hit as LRESULT
+            _ => 0,
+        }
+    }
+
+    /// `WM_NCHITTEST` for the frameless window: the client area covers the
+    /// whole window, so resize borders are detected here by cursor position.
+    unsafe fn hit_test(hwnd: HWND, lparam: LPARAM) -> LRESULT {
+        let default = DefWindowProcW(hwnd, WM_NCHITTEST, 0, lparam);
+        if default != HTCLIENT as LRESULT {
+            return default;
+        }
+        let hit = resize_hit_code(hwnd, lparam);
+        if hit != 0 {
+            hit as LRESULT
+        } else {
+            default
+        }
+    }
+
+    /// Subclass id for CEF child windows forwarding border hit-tests.
+    const RESIZE_SUBCLASS_ID: usize = 0x4241_4D01;
+
+    /// CEF renders into child HWNDs that cover the whole client area, so the
+    /// parent window's `WM_NCHITTEST` never sees the cursor near the edges.
+    /// Returning `HTTRANSPARENT` in the resize-border zone makes Windows
+    /// re-run hit-testing on the top-level window, whose `hit_test` returns
+    /// the resize code and starts the native resize loop.
+    unsafe extern "system" fn child_resize_subclass(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        _data: usize,
+    ) -> LRESULT {
+        match msg {
+            WM_NCHITTEST => {
+                let root = GetAncestor(hwnd, GA_ROOT);
+                if !root.is_null() && resize_hit_code(root, lparam) != 0 {
+                    return HTTRANSPARENT as LRESULT;
+                }
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            WM_PARENTNOTIFY => {
+                let result = DefSubclassProc(hwnd, msg, wparam, lparam);
+                if (wparam & 0xFFFF) as u32 == WM_CREATE {
+                    let root = GetAncestor(hwnd, GA_ROOT);
+                    if !root.is_null() {
+                        forward_resize_hit_tests(root as isize);
+                    }
+                }
+                result
+            }
+            WM_NCDESTROY => {
+                RemoveWindowSubclass(hwnd, Some(child_resize_subclass), RESIZE_SUBCLASS_ID);
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    unsafe extern "system" fn subclass_child_proc(child: HWND, _lparam: LPARAM) -> i32 {
+        RemoveWindowSubclass(child, Some(child_resize_subclass), RESIZE_SUBCLASS_ID);
+        SetWindowSubclass(child, Some(child_resize_subclass), RESIZE_SUBCLASS_ID, 0);
+        1
+    }
+
+    /// Installs the resize hit-test forwarder on every descendant window of
+    /// `main` (called when CEF browsers are created or laid out; idempotent).
+    pub fn forward_resize_hit_tests(main: isize) {
+        let raw = main as HWND;
+        if raw.is_null() {
+            return;
+        }
+        unsafe {
+            EnumChildWindows(raw, Some(subclass_child_proc), 0);
+        }
     }
 
     unsafe extern "system" fn wnd_proc(
@@ -347,6 +419,13 @@ mod imp {
                 0
             }
             WM_NCHITTEST => hit_test(hwnd, lparam),
+            WM_PARENTNOTIFY => {
+                let result = DefWindowProcW(hwnd, msg, wparam, lparam);
+                if (wparam & 0xFFFF) as u32 == WM_CREATE {
+                    forward_resize_hit_tests(hwnd as isize);
+                }
+                result
+            }
             WM_SIZE => {
                 let width = (lparam & 0xFFFF) as u16 as i32;
                 let height = ((lparam >> 16) & 0xFFFF) as u16 as i32;
@@ -540,9 +619,9 @@ mod imp {
     }
 
     /// Loads the application icon from an `.ico` file and assigns it to the
-    /// window: `WM_SETICON` drives the taskbar button and Alt+Tab icon.
-    /// The window class itself has no icon resource because the executable is
-    /// CEF's generic `bootstrap.exe` (its resources cannot carry our icon).
+    /// window and its class: `WM_SETICON` drives the taskbar button, Alt+Tab
+    /// and Task Manager, while the class icons cover queries that read the
+    /// window class directly.
     pub fn set_window_icon(hwnd: isize, ico_path: &std::path::Path) {
         let Some(path) = ico_path.to_str() else {
             return;
@@ -567,9 +646,12 @@ mod imp {
             );
             if !big.is_null() {
                 SendMessageW(hwnd as HWND, WM_SETICON, ICON_BIG as WPARAM, big as LPARAM);
+                SetClassLongPtrW(hwnd as HWND, GCL_HICON, big as isize);
             }
             if !small.is_null() {
                 SendMessageW(hwnd as HWND, WM_SETICON, ICON_SMALL as WPARAM, small as LPARAM);
+                SendMessageW(hwnd as HWND, WM_SETICON, ICON_SMALL2 as WPARAM, small as LPARAM);
+                SetClassLongPtrW(hwnd as HWND, GCL_HICONSM, small as isize);
             }
         }
     }
