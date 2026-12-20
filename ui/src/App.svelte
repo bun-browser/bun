@@ -93,6 +93,7 @@
   } | null>(null)
   let stripDrop = $state(false)
   let tabMenu = $state<{ tabId: number; x: number; y: number } | null>(null)
+  let newTabMenu = $state<{ x: number; y: number } | null>(null)
 
   // ── Shield configuration (filter lists, My filters, custom lists) ──────
   let shieldConfig = $state<ShieldConfig>({ lists: [], customFilters: '', customLists: [] })
@@ -933,9 +934,10 @@
       }
       return
     }
-    if (e.key === 'Escape' && tabMenu) {
+    if (e.key === 'Escape' && (tabMenu || newTabMenu)) {
       e.preventDefault()
       tabMenu = null
+      newTabMenu = null
       return
     }
     if (e.key !== 'Escape' || panel === 'none') return
@@ -1358,6 +1360,21 @@
     tabMenu = { tabId, x: Math.round(e.clientX), y: Math.round(e.clientY) }
   }
 
+  function onNewTabContextMenu(e: MouseEvent) {
+    e.preventDefault()
+    newTabMenu = { x: Math.round(e.clientX), y: Math.round(e.clientY) }
+  }
+
+  function setNewTabBottom(bottom: boolean) {
+    newTabMenu = null
+    updateUi({ newTabButtonBottom: bottom })
+  }
+
+  function toggleShowNewTabButton() {
+    newTabMenu = null
+    updateUi({ showNewTabButton: !ui.showNewTabButton })
+  }
+
   function tabMenuItems(tabId: number): { label: string; action: () => void }[] {
     const items: { label: string; action: () => void }[] = []
     if (split && (tabId === split.second || tabId === activeId)) {
@@ -1532,9 +1549,12 @@
   }
 
   function onWindowPointerDown(e: PointerEvent) {
-    if (!tabMenu) return
+    if (!tabMenu && !newTabMenu) return
     const target = e.target as HTMLElement | null
-    if (!target?.closest('.tab-menu')) tabMenu = null
+    if (!target?.closest('.tab-menu')) {
+      tabMenu = null
+      newTabMenu = null
+    }
   }
 
   function control(action: WindowAction) {
@@ -1852,7 +1872,7 @@
     </div>
 
     {#if ui.showNewTabButton && (tabsOnTop || !ui.newTabButtonBottom)}
-      <button class="new-tab" onclick={addTab} title={t('New tab (Ctrl+T)')} aria-label={t('New tab')}>
+      <button class="new-tab" onclick={addTab} oncontextmenu={onNewTabContextMenu} title={t('New tab (Ctrl+T)')} aria-label={t('New tab')}>
         <svg viewBox="0 0 16 16" width="14" height="14"><path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
         <span>{t('New tab')}</span>
         <kbd dir="ltr">Ctrl T</kbd>
@@ -1917,7 +1937,7 @@
     <div class="sidebar-spacer" onpointerdown={startDrag} role="presentation"></div>
 
     {#if ui.showNewTabButton && !tabsOnTop && ui.newTabButtonBottom}
-      <button class="new-tab new-tab-bottom" onclick={addTab} title={t('New tab (Ctrl+T)')} aria-label={t('New tab')}>
+      <button class="new-tab new-tab-bottom" onclick={addTab} oncontextmenu={onNewTabContextMenu} title={t('New tab (Ctrl+T)')} aria-label={t('New tab')}>
         <svg viewBox="0 0 16 16" width="14" height="14"><path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
         <span>{t('New tab')}</span>
         <kbd dir="ltr">Ctrl T</kbd>
@@ -3159,6 +3179,33 @@
           {item.label}
         </button>
       {/each}
+    </div>
+  {/if}
+
+  {#if newTabMenu}
+    <div class="tab-menu" role="menu" style={`left:${newTabMenu.x}px; top:${newTabMenu.y}px`}>
+      {#if !tabsOnTop}
+        <button
+          type="button"
+          class="tab-menu-item"
+          role="menuitemcheckbox"
+          aria-checked={ui.newTabButtonBottom}
+          onclick={() => setNewTabBottom(!ui.newTabButtonBottom)}
+        >
+          <span class="tab-menu-check" aria-hidden="true">{ui.newTabButtonBottom ? '✓' : ''}</span>
+          {t('New tab button at the bottom')}
+        </button>
+      {/if}
+      <button
+        type="button"
+        class="tab-menu-item"
+        role="menuitemcheckbox"
+        aria-checked={ui.showNewTabButton}
+        onclick={toggleShowNewTabButton}
+      >
+        <span class="tab-menu-check" aria-hidden="true">{ui.showNewTabButton ? '✓' : ''}</span>
+        {t('Show new tab button')}
+      </button>
     </div>
   {/if}
 
@@ -5765,6 +5812,15 @@
 
   .tab-menu-item:hover {
     background: var(--surface-hover);
+  }
+
+  .tab-menu-check {
+    display: inline-block;
+    width: 16px;
+    margin-right: 2px;
+    text-align: center;
+    flex: none;
+    color: var(--accent-text);
   }
 
   /* ── Optional bookmarks bar (under the toolbar) ───────────────────── */
