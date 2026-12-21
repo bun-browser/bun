@@ -29,6 +29,18 @@
   <sub><b>Windows 10/11</b> · no admin rights &nbsp;•&nbsp; <b>Linux x64</b> · one command, no root &nbsp;•&nbsp; <b>Free &amp; open source</b></sub>
 </p>
 
+<p align="center">
+  <a href="https://bun-browser.bun-browser.workers.dev/"><b>Website</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/bun-browser/bun/releases/latest"><b>Download</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/bun-browser/bun/releases"><b>Release Notes</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/bun-browser/bun/issues"><b>Issues</b></a>
+  &nbsp;·&nbsp;
+  <a href="SECURITY.md"><b>Security</b></a>
+</p>
+
 <div align="center">
   <img src="docs/assets/hero.png" alt="Bun browser — new tab with a glass sidebar" width="100%">
 </div>
