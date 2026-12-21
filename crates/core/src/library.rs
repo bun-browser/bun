@@ -25,9 +25,8 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .unwrap_or_else(|| "store".to_string());
     let tmp = path.with_file_name(format!("{name}.tmp"));
     fs::write(&tmp, bytes)?;
-    fs::rename(&tmp, path).map_err(|err| {
+    fs::rename(&tmp, path).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
-        err
     })
 }
 

@@ -32,7 +32,7 @@ where
 }
 
 pub async fn stdio(commands: Commands) -> Result<()> {
-    serve_io(commands, rmcp::transport::stdio()).await
+    serve_io(commands, rmcp::transport::stdio_pipes()).await
 }
 
 #[derive(Clone)]

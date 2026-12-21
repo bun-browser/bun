@@ -1,0 +1,128 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+use anyhow::{bail, ensure, Context, Result};
+use bun_automation::{channel, web_url};
+use bun_browser::ui;
+use std::path::PathBuf;
+
+const HELP: &str = "bun-browser [--ephemeral | --profile-dir DIR] [--mcp stdio | --mcp http [--port PORT]] [--] [URL]";
+
+#[derive(Default)]
+struct Options {
+    profile: Option<PathBuf>,
+    ephemeral: bool,
+    transport: Option<String>,
+    port: Option<u16>,
+    url: Option<String>,
+}
+
+fn options() -> Result<Options> {
+    let mut args = std::env::args().skip(1);
+    let mut options = Options::default();
+    let mut positional = false;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--" if !positional => positional = true,
+            "--help" | "-h" if !positional => {
+                println!("{HELP}");
+                std::process::exit(0);
+            }
+            "--version" if !positional => {
+                println!("Bun Browser {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
+            "--profile-dir" if !positional => {
+                options.profile = Some(args.next().context("missing profile directory")?.into());
+            }
+            "--ephemeral" if !positional => options.ephemeral = true,
+            "--mcp" if !positional => {
+                ensure!(options.transport.is_none(), "choose one MCP transport");
+                let mode = args.next().context("missing transport")?;
+                ensure!(
+                    matches!(mode.as_str(), "stdio" | "http"),
+                    "expected stdio or http"
+                );
+                options.transport = Some(mode);
+            }
+            "--port" if !positional => {
+                options.port = Some(args.next().context("missing port")?.parse()?)
+            }
+            _ if options.url.is_none() => options.url = Some(web_url(&arg).context(HELP)?),
+            _ => bail!(HELP),
+        }
+    }
+    ensure!(
+        options.port.is_none() || options.transport.as_deref() == Some("http"),
+        "--port requires --mcp http"
+    );
+    ensure!(
+        !(options.ephemeral && options.profile.is_some()),
+        "choose a temporary or a persistent profile"
+    );
+    if options.transport.is_some() {
+        ensure!(
+            cfg!(feature = "MCP-server"),
+            "rebuild with --features MCP-server"
+        );
+        options.ephemeral = options.profile.is_none();
+    }
+    Ok(options)
+}
+
+fn run() -> Result<()> {
+    let options = options()?;
+    let temp = if options.ephemeral {
+        Some(tempfile::Builder::new().prefix("bun-private-").tempdir()?)
+    } else {
+        None
+    };
+    let root = match (&temp, options.profile) {
+        (Some(tmp), _) => tmp.path().to_owned(),
+        (_, Some(path)) => std::path::absolute(path)?,
+        _ => dirs::data_local_dir()
+            .context("no local data directory")?
+            .join("Bun/profiles/default"),
+    };
+    std::fs::create_dir_all(&root)?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .thread_name("bun-io")
+        .build()?;
+    let _guard = runtime.enter();
+    let (commands, inbox) = channel();
+    let automation = options.transport.is_some();
+    #[cfg(feature = "MCP-server")]
+    if let Some(mode) = options.transport {
+        use bun_automation::mcp;
+        if mode == "stdio" {
+            runtime.spawn(async move {
+                if let Err(e) = mcp::stdio(commands).await {
+                    eprintln!("MCP stdio: {e:#}");
+                }
+            });
+        } else {
+            let server = runtime.block_on(mcp::HttpServer::bind(
+                options.port.unwrap_or(39847),
+                commands,
+            ))?;
+            eprintln!("MCP http://{}/mcp", server.address()?);
+            runtime.spawn(async move {
+                if let Err(e) = server.run().await {
+                    eprintln!("MCP HTTP: {e}");
+                }
+            });
+        }
+    }
+    #[cfg(not(feature = "MCP-server"))]
+    drop(commands);
+    ui::launch(root, temp, options.url, automation.then_some(inbox))
+}
+
+fn main() -> std::process::ExitCode {
+    if let Err(e) = run() {
+        eprintln!("Bun Browser: {e:#}");
+        return std::process::ExitCode::FAILURE;
+    }
+    std::process::ExitCode::SUCCESS
+}

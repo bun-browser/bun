@@ -30,23 +30,13 @@ pub struct WindowState {
 }
 
 /// One saved browser window.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SessionWindow {
     pub window: Option<WindowState>,
     /// Index into `tabs` of the tab that was active.
     pub active: usize,
     pub tabs: Vec<SessionTab>,
-}
-
-impl Default for SessionWindow {
-    fn default() -> Self {
-        Self {
-            window: None,
-            active: 0,
-            tabs: Vec::new(),
-        }
-    }
 }
 
 impl SessionWindow {

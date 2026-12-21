@@ -1,0 +1,463 @@
+//! A single window owns the tab order, native pages, split and navigation waiters.
+//! All changes, including commands from MCP, run on the GUI thread.
+use crate::engine::{Page, Renderer, ViewId};
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use bun_automation::{web_url, Action, Navigation, Output, Reply, Request, Tab, TabId};
+use bun_core::{
+    session::{SessionTab, SessionWindow},
+    url::{DONATE_URL, NEWTAB_URL},
+};
+use bun_shell::Rect;
+use serde_json::{json, Value};
+use std::time::{Duration, Instant};
+
+struct Live {
+    view: ViewId,
+    page: Box<dyn Page>,
+    last_bounds: Option<Rect>,
+}
+
+struct Entry {
+    info: Tab,
+    live: Option<Live>,
+    pending: Option<Reply>,
+    last_used: Instant,
+}
+
+impl Entry {
+    fn new(id: TabId, url: String, title: String) -> Self {
+        Self {
+            info: Tab {
+                id,
+                active: false,
+                suspended: !internal(&url),
+                url,
+                title,
+                loading: false,
+            },
+            live: None,
+            pending: None,
+            last_used: Instant::now(),
+        }
+    }
+
+    fn page(&self) -> Result<&dyn Page> {
+        self.live
+            .as_ref()
+            .map(|live| live.page.as_ref())
+            .context("no loaded web page in this tab; select the tab or open an HTTP(S) URL")
+    }
+
+    fn complete(&mut self, result: Result<()>) {
+        self.info.loading = false;
+        if let Some(reply) = self.pending.take() {
+            let _ = reply.send(result.map(|()| Output::Json(json!(self.info))));
+        }
+    }
+}
+
+pub fn internal(url: &str) -> bool {
+    matches!(url, NEWTAB_URL | DONATE_URL)
+}
+
+enum Response {
+    Now(Value),
+    AfterLoad(TabId),
+}
+
+pub struct Tabs {
+    // Drop pages before the renderer and its shared browser context.
+    entries: Vec<Entry>,
+    renderer: Box<dyn Renderer>,
+    active: TabId,
+    next: TabId,
+    generation: u64,
+    area: Rect,
+    hidden: bool,
+    pub split: Option<TabId>,
+    pub ratio: u8,
+}
+
+impl Tabs {
+    pub fn new(renderer: Box<dyn Renderer>, area: Rect) -> Self {
+        let mut first = Entry::new(1, NEWTAB_URL.into(), "New tab".into());
+        first.info.active = true;
+        Self {
+            entries: vec![first],
+            renderer,
+            active: 1,
+            next: 2,
+            generation: 1,
+            area,
+            hidden: false,
+            split: None,
+            ratio: 50,
+        }
+    }
+
+    pub fn all(&self) -> impl Iterator<Item = &Tab> {
+        self.entries.iter().map(|entry| &entry.info)
+    }
+
+    pub fn active(&self) -> &Tab {
+        &self
+            .entries
+            .iter()
+            .find(|e| e.info.id == self.active)
+            .expect("one active tab")
+            .info
+    }
+
+    fn index(&self, id: TabId) -> Result<usize> {
+        self.entries
+            .iter()
+            .position(|e| e.info.id == id)
+            .context("unknown tab ID")
+    }
+
+    pub fn session(&self) -> SessionWindow {
+        SessionWindow {
+            window: None,
+            active: self.index(self.active).unwrap_or_default(),
+            tabs: self
+                .all()
+                .map(|t| SessionTab {
+                    title: t.title.clone(),
+                    url: t.url.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    pub fn restore(
+        &mut self,
+        session: &SessionWindow,
+        replace: bool,
+        load_active: bool,
+    ) -> Result<()> {
+        let mut restored = Vec::new();
+        for saved in session.tabs.iter().take(500) {
+            if internal(&saved.url) || web_url(&saved.url).is_ok() {
+                restored.push(Entry::new(
+                    self.next,
+                    saved.url.clone(),
+                    saved.title.clone(),
+                ));
+                self.next += 1;
+            }
+        }
+        if restored.is_empty() {
+            return Ok(());
+        }
+        let id = restored[session.active.min(restored.len() - 1)].info.id;
+        if replace {
+            self.entries.clear();
+            self.split = None;
+        }
+        self.entries.extend(restored);
+        self.mark_active(id);
+        if load_active {
+            self.wake(id)?;
+        }
+        self.layout()
+    }
+
+    fn mark_active(&mut self, id: TabId) {
+        self.active = id;
+        for entry in &mut self.entries {
+            entry.info.active = entry.info.id == id;
+            if entry.info.active {
+                entry.last_used = Instant::now();
+            }
+        }
+    }
+
+    fn wake(&mut self, id: TabId) -> Result<()> {
+        let index = self.index(id)?;
+        if self.entries[index].info.suspended {
+            self.load(id, self.entries[index].info.url.clone())?;
+        }
+        Ok(())
+    }
+
+    fn load(&mut self, id: TabId, url: String) -> Result<()> {
+        let index = self.index(id)?;
+        let entry = &mut self.entries[index];
+        ensure!(
+            entry.pending.as_ref().is_none_or(Reply::is_closed),
+            "a navigation is pending on this tab; stop it first"
+        );
+        if internal(&url) {
+            entry.live = None;
+            entry.info.title = if url == NEWTAB_URL {
+                "New tab"
+            } else {
+                "Support Bun"
+            }
+            .into();
+            entry.info.loading = false;
+        } else {
+            let url = web_url(&url)?;
+            if let Some(live) = &entry.live {
+                live.page.load(&url)?;
+            } else {
+                let view = ViewId {
+                    tab: id,
+                    generation: self.generation,
+                };
+                self.generation += 1;
+                let page = self.renderer.create(view, &url, self.area)?;
+                entry.live = Some(Live {
+                    view,
+                    page,
+                    last_bounds: Some(self.area),
+                });
+            }
+            entry.info.title.clone_from(&url);
+            entry.info.loading = true;
+        }
+        entry.info.url = url;
+        entry.info.suspended = false;
+        entry.last_used = Instant::now();
+        if internal(&entry.info.url) && (id == self.active || self.split == Some(id)) {
+            self.split = None;
+        }
+        self.layout()
+    }
+
+    pub fn set_viewport(&mut self, area: Rect, hidden: bool) -> Result<()> {
+        self.area = area;
+        self.hidden = hidden;
+        self.layout()
+    }
+
+    fn layout(&mut self) -> Result<()> {
+        let area = self.area;
+        let split = self.split;
+        let divider = area.w.saturating_mul(i32::from(self.ratio.clamp(20, 80))) / 100;
+        for entry in &mut self.entries {
+            let Some(live) = &mut entry.live else {
+                continue;
+            };
+            let bounds = if self.hidden || area.is_empty() {
+                None
+            } else if split == Some(entry.info.id) {
+                Some(Rect::new(
+                    area.x + divider + 3,
+                    area.y,
+                    area.w - divider - 3,
+                    area.h,
+                ))
+            } else if entry.info.active {
+                Some(Rect {
+                    w: if split.is_some() { divider - 3 } else { area.w },
+                    ..area
+                })
+            } else {
+                None
+            };
+            if live.last_bounds != bounds {
+                live.page.place(bounds)?;
+                live.last_bounds = bounds;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn split_with(&mut self, left: TabId, right: TabId) -> Result<()> {
+        ensure!(left != right, "cannot split a tab with itself");
+        for id in [left, right] {
+            ensure!(
+                !internal(&self.entries[self.index(id)?].info.url),
+                "split view needs two web pages"
+            );
+            self.wake(id)?;
+        }
+        self.mark_active(left);
+        self.split = Some(right);
+        self.layout()
+    }
+
+    pub fn move_tab(&mut self, id: TabId, destination: usize) -> Result<()> {
+        let index = self.index(id)?;
+        let entry = self.entries.remove(index);
+        self.entries
+            .insert(destination.min(self.entries.len()), entry);
+        Ok(())
+    }
+
+    pub fn suspend_inactive(&mut self, idle: Duration) {
+        for entry in &mut self.entries {
+            if !entry.info.active
+                && self.split != Some(entry.info.id)
+                && !entry.info.loading
+                && entry.live.is_some()
+                && entry.last_used.elapsed() >= idle
+            {
+                entry.live = None;
+                entry.info.suspended = true;
+            }
+        }
+    }
+
+    pub fn apply(&mut self, action: Action) -> Result<()> {
+        self.change(self.active, action).map(|_| ())
+    }
+
+    fn change(&mut self, id: TabId, action: Action) -> Result<Response> {
+        let selected = match action {
+            Action::List => return Ok(Response::Now(json!(self.all().collect::<Vec<_>>()))),
+            Action::NewTab(location) => {
+                ensure!(self.entries.len() < 500, "tab limit reached");
+                let id = self.next;
+                self.next += 1;
+                let url = location.unwrap_or_else(|| NEWTAB_URL.into());
+                self.entries
+                    .push(Entry::new(id, NEWTAB_URL.into(), String::new()));
+                if let Err(e) = self.load(id, url) {
+                    self.entries.pop();
+                    return Err(e);
+                }
+                self.split = None;
+                self.mark_active(id);
+                self.layout()?;
+                id
+            }
+            Action::Open(url) => {
+                self.load(id, url)?;
+                id
+            }
+            Action::Activate(id) => {
+                self.wake(id)?;
+                if id != self.active {
+                    self.split = None;
+                }
+                self.mark_active(id);
+                self.layout()?;
+                id
+            }
+            Action::Close(id) => {
+                let index = self.index(id)?;
+                let mut removed = self.entries.remove(index);
+                removed.complete(Err(anyhow!("tab closed")));
+                if self.entries.is_empty() {
+                    let mut blank = Entry::new(self.next, NEWTAB_URL.into(), "New tab".into());
+                    blank.info.active = true;
+                    self.entries.push(blank);
+                    self.next += 1;
+                }
+                if id == self.active {
+                    self.mark_active(
+                        self.split
+                            .unwrap_or(self.entries[index.min(self.entries.len() - 1)].info.id),
+                    );
+                    self.split = None;
+                    self.wake(self.active)?;
+                } else if self.split == Some(id) {
+                    self.split = None;
+                }
+                self.layout()?;
+                return Ok(Response::Now(json!({"closed":id,"active":self.active})));
+            }
+            Action::Navigate(nav) => {
+                let index = self.index(id)?;
+                let entry = &mut self.entries[index];
+                if nav != Navigation::Stop {
+                    ensure!(
+                        entry.pending.as_ref().is_none_or(Reply::is_closed),
+                        "navigation already pending"
+                    );
+                }
+                entry.page()?.navigate(nav)?;
+                if nav == Navigation::Stop {
+                    entry.complete(Err(anyhow!("navigation stopped")));
+                } else {
+                    entry.info.loading = true;
+                }
+                id
+            }
+            Action::Evaluate(_) | Action::Screenshot => bail!("a reply channel is required"),
+        };
+        let entry = &self.entries[self.index(selected)?];
+        if entry.info.loading && entry.pending.as_ref().is_none_or(Reply::is_closed) {
+            Ok(Response::AfterLoad(selected))
+        } else {
+            Ok(Response::Now(json!(entry.info)))
+        }
+    }
+
+    pub fn handle(&mut self, request: Request) {
+        let Request { tab, action, reply } = request;
+        if reply.is_closed() {
+            return;
+        }
+        let id = tab.unwrap_or(self.active);
+        let result = match action {
+            Action::Evaluate(_) | Action::Screenshot => {
+                match self.index(id).and_then(|i| self.entries[i].page()) {
+                    Ok(page) => {
+                        if let Action::Evaluate(expression) = action {
+                            page.evaluate(&expression, reply);
+                        } else if !self.hidden && (self.active == id || self.split == Some(id)) {
+                            page.screenshot(reply);
+                        } else {
+                            let _ = reply.send(Err(anyhow!(
+                                "select the tab and close overlays before capture"
+                            )));
+                        }
+                        return;
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            other => self.change(id, other),
+        };
+        match result {
+            Ok(Response::Now(value)) => {
+                let _ = reply.send(Ok(Output::Json(value)));
+            }
+            Ok(Response::AfterLoad(id)) => {
+                if let Ok(index) = self.index(id) {
+                    self.entries[index].pending = Some(reply);
+                }
+            }
+            Err(error) => {
+                let _ = reply.send(Err(error));
+            }
+        }
+    }
+
+    fn source(&mut self, view: ViewId) -> Option<&mut Entry> {
+        self.entries
+            .iter_mut()
+            .find(|entry| entry.live.as_ref().is_some_and(|p| p.view == view))
+    }
+
+    pub fn started(&mut self, view: ViewId, url: String) {
+        if let Some(entry) = self.source(view) {
+            entry.info.url = url;
+            entry.info.loading = true;
+        }
+    }
+
+    pub fn loaded(&mut self, view: ViewId, url: String) -> Option<&Tab> {
+        let entry = self.source(view)?;
+        entry.info.url = url;
+        entry.complete(Ok(()));
+        Some(&entry.info)
+    }
+
+    pub fn failed(&mut self, view: ViewId, message: String) {
+        if let Some(entry) = self.source(view) {
+            entry.complete(Err(anyhow!(message)));
+        }
+    }
+
+    pub fn title(&mut self, view: ViewId, title: String) {
+        if let Some(entry) = self.source(view) {
+            if !title.trim().is_empty() {
+                entry.info.title = title;
+            }
+        }
+    }
+}

@@ -1,0 +1,276 @@
+//! Dioxus owns only the trusted browser chrome. External documents have separate
+//! WebViews, independent navigation policies and no route to this virtual DOM.
+use crate::{
+    engine::{Event, SystemRenderer, WEBVIEW_ARGS},
+    tabs::Tabs,
+};
+use anyhow::Result;
+use bun_automation::{Action, Inbox, Navigation};
+use bun_core::settings::{Settings, SidebarSide, UiState};
+use bun_shell::{Layout, Rect, SidebarPlacement, CONTENT_GAP};
+use dioxus::prelude::*;
+use dioxus_desktop::{
+    tao::event::{Event as WindowEvent, WindowEvent as WindowAction},
+    Config, DesktopContext, LogicalSize, WindowBuilder,
+};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Duration,
+};
+use tokio::sync::mpsc;
+
+struct Launch {
+    root: PathBuf,
+    ephemeral: bool,
+    url: Option<String>,
+    inbox: RefCell<Option<Inbox>>,
+}
+
+fn config(root: &Path) -> Config {
+    let icon =
+        dioxus_desktop::icon_from_memory(include_bytes!("../../../../assets/bun-icon-256.png"))
+            .ok();
+    let window = WindowBuilder::new()
+        .with_title("Bun")
+        .with_decorations(false)
+        .with_window_icon(icon)
+        .with_inner_size(LogicalSize::new(1200., 800.))
+        .with_min_inner_size(LogicalSize::new(720., 480.));
+    Config::new()
+        .with_window(window)
+        .with_menu(None)
+        .with_disable_context_menu(true)
+        .with_disable_drag_drop_handler(true)
+        .with_background_color((18, 19, 26, 255))
+        .with_data_directory(root.join("chrome"))
+        .with_windows_browser_args(WEBVIEW_ARGS)
+        .with_navigation_handler(|_| false)
+}
+
+pub fn launch(
+    root: PathBuf,
+    mut temp: Option<tempfile::TempDir>,
+    url: Option<String>,
+    inbox: Option<Inbox>,
+) -> ! {
+    let ctx = Rc::new(Launch {
+        root: root.clone(),
+        ephemeral: temp.is_some(),
+        url,
+        inbox: RefCell::new(inbox),
+    });
+    let dom = VirtualDom::new(app).with_root_context(ctx);
+    let cfg = config(&root).with_custom_event_handler(move |event, _| {
+        if matches!(event, WindowEvent::LoopDestroyed) {
+            if let Some(dir) = temp.take() {
+                remove_private_profile(dir);
+            }
+        }
+    });
+    dioxus_desktop::launch::launch_virtual_dom_blocking(dom, cfg)
+}
+
+fn remove_private_profile(dir: tempfile::TempDir) {
+    // WebView2's browser process can outlive Controller::Close briefly. Only
+    // retry removal of the directory allocated by this process, after the last
+    // window has closed. Nothing here accepts a user-supplied path.
+    let path = dir.keep();
+    for delay in [0, 25, 50, 100, 200, 400, 800, 1600] {
+        std::thread::sleep(Duration::from_millis(delay));
+        match std::fs::remove_dir_all(&path) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) if delay == 1600 => {
+                eprintln!("temporary profile cleanup at {}: {e}", path.display())
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+fn area(window: &DesktopContext, ui: &UiState) -> Rect {
+    let size = window.inner_size();
+    let scale = window.scale_factor() as f32;
+    let side = match ui.sidebar_side {
+        SidebarSide::Top => SidebarPlacement::Top,
+        SidebarSide::Left => SidebarPlacement::Left,
+        SidebarSide::Right => SidebarPlacement::Right,
+    };
+    let layout = Layout::for_window(
+        size.width as i32,
+        size.height as i32,
+        scale,
+        ui.sidebar_width.into(),
+        ui.toolbar_height.into(),
+        ui.tab_height.into(),
+        side,
+    );
+    if side == SidebarPlacement::Top {
+        layout.content
+    } else {
+        layout
+            .inset_content((CONTENT_GAP as f32 * scale).round() as i32)
+            .content
+    }
+}
+
+struct State {
+    window: DesktopContext,
+    tabs: Tabs,
+    settings: Settings,
+    error: String,
+}
+
+impl State {
+    fn new(
+        ctx: &Launch,
+        window: DesktopContext,
+        events: mpsc::UnboundedSender<Event>,
+    ) -> Result<Self> {
+        let settings = Settings::default();
+        let renderer = SystemRenderer::new(&window, ctx.root.join("web"), ctx.ephemeral, events)?;
+        let mut tabs = Tabs::new(Box::new(renderer), area(&window, &settings.ui));
+        if let Some(url) = &ctx.url {
+            tabs.apply(Action::Open(url.clone()))?;
+        }
+        Ok(Self {
+            window,
+            tabs,
+            settings,
+            error: String::new(),
+        })
+    }
+
+    fn resize(&mut self) {
+        if let Err(e) = self
+            .tabs
+            .set_viewport(area(&self.window, &self.settings.ui), false)
+        {
+            self.error = e.to_string();
+        }
+    }
+
+    fn act(&mut self, action: Action) {
+        self.error.clear();
+        if let Err(e) = self.tabs.apply(action) {
+            self.error = e.to_string();
+        }
+    }
+
+    fn event(&mut self, event: Event) {
+        match event {
+            Event::Started(id, url) => self.tabs.started(id, url),
+            Event::Loaded(id, url) => {
+                self.tabs.loaded(id, url);
+            }
+            Event::Failed(id, error) => {
+                self.error.clone_from(&error);
+                self.tabs.failed(id, error);
+            }
+            Event::Title(id, title) => self.tabs.title(id, title),
+            Event::Open(url) => self.act(Action::NewTab(Some(url))),
+            Event::Download(url, _) => self.error = format!("Download requested: {url}"),
+        }
+    }
+}
+
+fn app() -> Element {
+    let ctx = use_context::<Rc<Launch>>();
+    let window = dioxus_desktop::use_window();
+    let window_id = window.id();
+    let init = use_hook(move || -> Result<Signal<State>, String> {
+        let (sender, mut events) = mpsc::unbounded_channel();
+        let mut state =
+            Signal::new(State::new(&ctx, window.clone(), sender).map_err(|e| e.to_string())?);
+        if let Some(mut inbox) = ctx.inbox.borrow_mut().take() {
+            spawn(async move {
+                while let Some(request) = inbox.recv().await {
+                    state.write().tabs.handle(request);
+                }
+                window.close();
+            });
+        }
+        spawn(async move {
+            while let Some(event) = events.recv().await {
+                state.write().event(event);
+            }
+        });
+        spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                state
+                    .write()
+                    .tabs
+                    .suspend_inactive(Duration::from_secs(900));
+            }
+        });
+        Ok(state)
+    });
+    let mut state = match init {
+        Ok(state) => state,
+        Err(e) => return rsx! {p { color:"white",role:"alert","Bun: {e}"}},
+    };
+    use_context_provider(|| state);
+    dioxus_desktop::use_wry_event_handler(move |event, _| {
+        if let WindowEvent::WindowEvent {
+            window_id: id,
+            event: WindowAction::Resized(_) | WindowAction::ScaleFactorChanged { .. },
+            ..
+        } = event
+        {
+            if *id == window_id {
+                if let Ok(mut state) = state.try_write() {
+                    state.resize();
+                }
+            }
+        }
+    });
+    rsx! { Shell {} }
+}
+
+#[component]
+fn Shell() -> Element {
+    let mut state = use_context::<Signal<State>>();
+    let mut draft = use_signal(|| None::<String>);
+    let ui = state.read();
+    let url = &ui.tabs.active().url;
+    let value = draft.read().clone().unwrap_or_else(|| {
+        if crate::tabs::internal(url) {
+            String::new()
+        } else {
+            url.clone()
+        }
+    });
+    rsx! {
+        main { position:"fixed",top:"0",left:"0",bottom:"0",right:"0",background:"#12131a",color:"#e8eaf2",
+            div { display:"flex",height:"36px",
+                for tab in ui.tabs.all() {
+                    {let id=tab.id;rsx! {
+                        button { key:"{id}",onclick:move |_|state.write().act(Action::Activate(id)), "{tab.title}" }
+                        button { onclick:move |_|state.write().act(Action::Close(id)), "×" }
+                    }}
+                }
+                button {onclick:move |_|state.write().act(Action::NewTab(None)), "+"}
+                div { flex:"1", onmousedown:move |_|state.read().window.drag() }
+                button {onclick:move |_|state.read().window.close(), "×"}
+            }
+            div { display:"flex",height:"44px",
+                button {onclick:move |_|state.write().act(Action::Navigate(Navigation::Back)), "‹"}
+                button {onclick:move |_|state.write().act(Action::Navigate(Navigation::Forward)), "›"}
+                button {onclick:move |_|state.write().act(Action::Navigate(Navigation::Reload)), "↻"}
+                input { value, flex:"1", placeholder:"Search or enter address",
+                    oninput:move |e|draft.set(Some(e.value())),
+                    onkeydown:move |e| if e.key()==Key::Enter {
+                        if let Some(input)=draft.take() {
+                            let engine=state.read().settings.search_engine;
+                            if let Some(url)=bun_core::url::normalize_input_with(&input,engine) {state.write().act(Action::Open(url));}
+                        }
+                    }
+                }
+            }
+            if !ui.error.is_empty() { p {role:"alert","{ui.error}"} }
+        }
+    }
+}

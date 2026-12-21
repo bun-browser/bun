@@ -49,7 +49,7 @@ pub const DEFAULT_ACCENT_COLOR: &str = "#9db8ff";
 pub const DEFAULT_LANGUAGE: &str = "system";
 
 /// The 30 supported UI/documentation locales (the 30 most widely used
-/// languages of the world, matching `ui/src/lib/i18n.svelte.ts`).
+/// languages of the world, matching `assets/locales`).
 pub const SUPPORTED_LANGUAGES: [&str; 30] = [
     "en",
     "zh-CN",
@@ -368,20 +368,12 @@ pub fn normalize_update_url(input: &str) -> String {
 }
 
 /// In-browser updater preferences.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UpdateSettings {
     /// `https://` URL of the platform update manifest. Empty means the
     /// built-in release feed compiled into the browser.
     pub feed_url: String,
-}
-
-impl Default for UpdateSettings {
-    fn default() -> Self {
-        Self {
-            feed_url: String::new(),
-        }
-    }
 }
 
 impl UpdateSettings {
@@ -738,7 +730,7 @@ mod tests {
     #[test]
     fn locale_catalogs_cover_all_supported_languages() {
         use std::collections::BTreeSet;
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/src/i18n/locales");
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/locales");
         let en: serde_json::Map<String, serde_json::Value> =
             serde_json::from_slice(&std::fs::read(dir.join("en.json")).unwrap()).unwrap();
         assert_eq!(SUPPORTED_LANGUAGES.len(), 30);
