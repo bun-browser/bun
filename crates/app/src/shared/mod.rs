@@ -239,6 +239,11 @@ pub fn run_main(main_args: &MainArgs, cmd_line: &CommandLine, sandbox_info: *mut
         no_sandbox: !cfg!(feature = "sandbox") as _,
         ..Default::default()
     };
+    // On Linux we run our own X11 + CEF pump loop (`window::run_event_loop`).
+    #[cfg(target_os = "linux")]
+    {
+        settings.external_message_pump = 1;
+    }
     sanitize_environment();
     settings.cache_path = CefString::from(profile.cache.to_string_lossy().as_ref());
     // CEF requires cache_path to live below root_cache_path; the profile root
@@ -260,6 +265,11 @@ pub fn run_main(main_args: &MainArgs, cmd_line: &CommandLine, sandbox_info: *mut
         "cef_initialize failed"
     );
 
+    #[cfg(target_os = "windows")]
+    run_message_loop();
+    #[cfg(target_os = "linux")]
+    window::run_event_loop();
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     run_message_loop();
     host::host_log("message loop exited");
     tor::shutdown();

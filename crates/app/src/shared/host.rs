@@ -50,6 +50,19 @@ static UI_SERVER: OnceLock<ui_server::UiServer> = OnceLock::new();
 /// Path of the window icon (`bam.ico` in the UI bundle) used for every window.
 static WINDOW_ICON: OnceLock<std::path::PathBuf> = OnceLock::new();
 
+/// Requests the main message loop to stop (CEF loop on Windows, our X11 +
+/// CEF pump loop on Linux).
+fn quit_loop() {
+    #[cfg(target_os = "windows")]
+    {
+        quit_message_loop();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        window::quit_main_loop();
+    }
+}
+
 /// What a hosted browser is used for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Role {
@@ -274,7 +287,7 @@ fn on_context_initialized() {
         }
         Err(err) => {
             host_log(&format!("cannot start UI server: {err}"));
-            quit_message_loop();
+            quit_loop();
             return;
         }
     };
@@ -298,7 +311,7 @@ fn on_context_initialized() {
             Err(err) => {
                 host_log(&format!("cannot create browser window: {err}"));
                 if first {
-                    quit_message_loop();
+                    quit_loop();
                     return;
                 }
             }
@@ -1470,7 +1483,7 @@ fn on_browser_closed(browser: &mut Browser) {
         _ => {}
     }
     if remaining == 0 {
-        quit_message_loop();
+        quit_loop();
     }
 }
 
@@ -2467,7 +2480,7 @@ pub fn on_close_requested(hwnd: isize) {
 pub fn close_all_windows() {
     let hwnds = tabs::all_hwnds();
     if hwnds.is_empty() {
-        quit_message_loop();
+        quit_loop();
         return;
     }
     tabs::save_session();

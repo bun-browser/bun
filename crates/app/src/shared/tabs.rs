@@ -540,7 +540,10 @@ pub fn open_folder(path: std::path::PathBuf) -> Result<(), String> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = path;
+        std::process::Command::new("xdg-open")
+            .arg(&path)
+            .spawn()
+            .map_err(|err| format!("cannot open folder: {err}"))?;
     }
     Ok(())
 }
@@ -560,7 +563,10 @@ pub fn open_file(path: std::path::PathBuf) -> Result<(), String> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = path;
+        std::process::Command::new("xdg-open")
+            .arg(&path)
+            .spawn()
+            .map_err(|err| format!("cannot open file: {err}"))?;
     }
     Ok(())
 }

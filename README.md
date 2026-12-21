@@ -869,3 +869,19 @@ lib и bin-таргет с одинаковым набором).
 
 - **Tor mode** (Settings -> Privacy & Security -> Network & DNS -> "Hide my IP with Tor") routes all browser and internal HTTP traffic through the bundled Tor Expert Bundle. The runtime is fetched and verified by `scripts/fetch-tor.ps1` into `vendor/tor` (gitignored) and copied to `target/bundle/tor` by `xtask bundle`. Tor runs as a separate, lazily started helper process; while it is disabled nothing Tor-related runs. While enabled the local router only tunnels through Tor's loopback SOCKS5 port (kill switch: no direct fallback) and existing tunnels are closed when the mode is toggled.
 - **Updates**: Settings -> About -> Updates checks a JSON manifest (`latest.json`: `version`, `url`, `sha256`, optional `size`, `notes`), downloads the installer to `%LOCALAPPDATA%\\Bam\\profiles\\<profile>\\updates`, verifies SHA-256, then runs the per-user Inno Setup installer silently; Restart Manager closes Bam, saves the session and relaunches it after installation. The built-in feed URL is a placeholder (`BUILTIN_UPDATE_FEED` in `crates/app/src/shared/updater.rs`); override it per profile with `settings.json` -> `{"updates":{"feedUrl":"https://..."}}`. `BAM_UPDATE_FEED` is honoured only in development/test runs (`--remote-debugging-port` or debug build).
+
+## Linux build and installers
+
+Linux support uses an X11/XWayland window backend (frameless EWMH window, override-redirect resize grips, CEF Alloy child browsers, initial pointer-based CEF pump loop) and a reqwest/rustls HTTP + DoH stack routed through the same local SOCKS5/HTTP router (with Tor mode support). Build on a Linux machine (Ubuntu 22.04+ recommended) with the packages listed at the top of `scripts/build-linux.sh`:
+
+``
+bash scripts/build-linux.sh
+``
+
+Artifacts are written to `dist/linux`:
+- `BamSetup-<ver>-linux-x86_64.run` — per-user self-extracting installer (no root): extracts to `~/.local/opt/bam`, creates `~/.local/bin/bam`, desktop entry and icon; `--uninstall [--purge]`; used for in-browser updates on Linux;
+- `bam_<ver>_amd64.deb` — Debian/Ubuntu/Mint package (installs to `/opt/bam`; requires `dpkg-deb`);
+- `bam-<ver>-1.x86_64.rpm` — Fedora/RHEL package (requires `rpmbuild`);
+- `Bam-<ver>-x86_64.AppImage` — universal single file when `appimagetool` is available (`APPIMAGETOOL=/path/to/appimagetool`).
+
+Linux builds use CEF's `linux-x11` feature and no Windows sandbox bootstrap (CEF runs with `--no-sandbox` on Linux via the app's `no_sandbox` setting); the bundled Tor Expert Bundle for Linux is fetched by `scripts/fetch-tor.sh` (pinned SHA-256) into `vendor/tor-linux`.

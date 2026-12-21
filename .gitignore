@@ -5,6 +5,11 @@ node_modules/
 *.pdb
 *.lib
 .DS_Store
+__pycache__/
+
+# Site build artifacts: the installer is copied here by site-deploy/prepare-site.ps1
+/site/downloads/
+/site-designs/*/downloads/
 
 # Local research/notes: never ship or accidentally commit
 /docs
@@ -27,6 +32,8 @@ node_modules/
 
 # Installer build output
 scripts/installer/Output/
+/dist/
 
-# Tor Expert Bundle runtime (fetched by scripts/fetch-tor.ps1)
+# Tor Expert Bundle runtime (fetched by scripts/fetch-tor.ps1 / fetch-tor.sh)
 /vendor/tor/
+/vendor/tor-linux/

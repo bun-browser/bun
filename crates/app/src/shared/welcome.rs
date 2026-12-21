@@ -93,18 +93,38 @@ mod imp {
     }
 }
 
+/// On Linux/Unix the "already shown" marker lives in the per-user config
+/// directory (`$XDG_CONFIG_HOME/Bam/welcome-<version>`), outside the browser
+/// profile, so clearing/importing a profile never brings the welcome back.
 #[cfg(not(target_os = "windows"))]
 mod imp {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use super::CURRENT_VERSION;
+    use std::path::PathBuf;
 
-    static SHOWN: AtomicBool = AtomicBool::new(false);
+    fn marker_path() -> PathBuf {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|h| PathBuf::from(h).join(".config"))
+            })
+            .unwrap_or_else(|| PathBuf::from("."));
+        base.join("Bam")
+            .join(format!("welcome-{CURRENT_VERSION}"))
+    }
 
     pub(super) fn pending() -> bool {
-        !SHOWN.load(Ordering::Relaxed)
+        !marker_path().exists()
     }
 
     pub(super) fn mark_shown() {
-        SHOWN.store(true, Ordering::Relaxed);
+        let path = marker_path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, b"shown\n");
     }
 }
 

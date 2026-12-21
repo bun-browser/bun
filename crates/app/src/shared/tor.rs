@@ -79,19 +79,24 @@ pub fn socks_port() -> Option<u16> {
     (port != 0).then_some(port as u16)
 }
 
+#[cfg(target_os = "windows")]
+const TOR_BIN: &str = "tor.exe";
+#[cfg(not(target_os = "windows"))]
+const TOR_BIN: &str = "tor";
+
 /// Directory containing the bundled Tor helper (`<exe dir>/tor`).
 fn tor_dir() -> Option<PathBuf> {
     if super::dev_hooks_enabled() {
         if let Some(dir) = std::env::var_os("BAM_TOR_DIR") {
             let path = PathBuf::from(dir);
-            if path.join("tor.exe").is_file() {
+            if path.join(TOR_BIN).is_file() {
                 return Some(path);
             }
         }
     }
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?.join("tor");
-    dir.join("tor.exe").is_file().then_some(dir)
+    dir.join(TOR_BIN).is_file().then_some(dir)
 }
 
 fn work_dir() -> PathBuf {
@@ -120,7 +125,8 @@ fn copy_if_needed(src: &std::path::Path, dst: &std::path::Path) -> Result<(), St
 }
 
 fn spawn_tor(gen: u64, port: u16) -> Result<Child, String> {
-    let dir = tor_dir().ok_or_else(|| "Tor runtime is not bundled (tor/tor.exe missing)".to_string())?;
+    let dir = tor_dir()
+        .ok_or_else(|| format!("Tor runtime is not bundled (tor/{TOR_BIN} missing)"))?;
     let work = work_dir();
     std::fs::create_dir_all(&work).map_err(|e| format!("create tor dir: {e}"))?;
     copy_if_needed(&dir.join("geoip"), &work.join("geoip"))?;
@@ -141,13 +147,25 @@ fn spawn_tor(gen: u64, port: u16) -> Result<Child, String> {
     );
     std::fs::write(work.join("torrc"), torrc).map_err(|e| format!("write torrc: {e}"))?;
 
-    let mut cmd = Command::new(dir.join("tor.exe"));
+    let mut cmd = Command::new(dir.join(TOR_BIN));
     cmd.arg("-f")
         .arg("torrc")
         .current_dir(&work)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // The Linux Expert Bundle ships libssl/libcrypto/libevent next to the
+    // tor binary; make sure the dynamic loader finds them there.
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut parts: Vec<PathBuf> = vec![dir.clone()];
+        if let Some(existing) = std::env::var_os("LD_LIBRARY_PATH") {
+            parts.extend(std::env::split_paths(&existing));
+        }
+        if let Ok(joined) = std::env::join_paths(parts) {
+            cmd.env("LD_LIBRARY_PATH", joined);
+        }
+    }
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;

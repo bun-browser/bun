@@ -9,8 +9,6 @@ publish.workspace = true
 name = "xtask"
 path = "src/main.rs"
 
-[dependencies]
-cef = { workspace = true }
-
 [target.'cfg(target_os = "windows")'.dependencies]
+cef = { workspace = true }
 windows-sys = { workspace = true }

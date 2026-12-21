@@ -534,33 +534,163 @@ mod imp {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
+mod imp {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+
+    use reqwest::blocking::Client;
+    use reqwest::redirect::Policy;
+
+    fn client() -> Result<Client, String> {
+        let mut builder = Client::builder()
+            .redirect(Policy::none())
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(60))
+            .user_agent("Bam/0.1");
+        match crate::shared::net_router::http_proxy_url() {
+            Some(proxy) => {
+                let proxy = reqwest::Proxy::all(&proxy)
+                    .map_err(|err| format!("proxy config failed: {err}"))?;
+                builder = builder.proxy(proxy);
+            }
+            None => {
+                builder = builder.no_proxy();
+            }
+        }
+        builder
+            .build()
+            .map_err(|err| format!("HTTP client init failed: {err}"))
+    }
+
+    fn resolve_next(current: &str, location: &str) -> Result<String, String> {
+        let base = reqwest::Url::parse(current).map_err(|err| format!("bad URL: {err}"))?;
+        let next = base
+            .join(location)
+            .map_err(|err| format!("bad redirect location: {err}"))?;
+        if base.scheme() == "https" && next.scheme() != "https" {
+            return Err("insecure redirect (https -> http) rejected".into());
+        }
+        Ok(next.to_string())
+    }
+
+    pub fn get_checked<F: Fn(&str) -> bool>(
+        url: &str,
+        max_bytes: usize,
+        allow: F,
+    ) -> Result<Vec<u8>, String> {
+        let client = client()?;
+        let mut current = url.trim().to_string();
+        if !allow(&current) {
+            return Err("URL blocked by fetch policy".into());
+        }
+        for _ in 0..8 {
+            let resp = client
+                .get(&current)
+                .send()
+                .map_err(|err| format!("HTTP request failed: {err}"))?;
+            let status = resp.status();
+            if status.is_redirection() {
+                let location = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|value| value.to_str().ok())
+                    .ok_or_else(|| format!("HTTP {} without Location header", status.as_u16()))?;
+                let next = resolve_next(&current, location)?;
+                if !allow(&next) {
+                    return Err("redirect blocked by fetch policy".into());
+                }
+                current = next;
+                continue;
+            }
+            if !status.is_success() {
+                return Err(format!("HTTP {}", status.as_u16()));
+            }
+            let mut limited = resp.take(max_bytes as u64 + 1);
+            let mut body = Vec::new();
+            limited
+                .read_to_end(&mut body)
+                .map_err(|err| format!("HTTP read failed: {err}"))?;
+            if body.len() > max_bytes {
+                return Err(format!("response too large (limit {max_bytes} bytes)"));
+            }
+            return Ok(body);
+        }
+        Err("too many redirects".into())
+    }
+
+    pub fn get(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+        get_checked(url, max_bytes, |_| true)
+    }
+
+    pub fn download<F: Fn(&str) -> bool, P: FnMut(u64)>(
+        url: &str,
+        max_bytes: u64,
+        allow: F,
+        dest: &std::path::Path,
+        mut progress: P,
+    ) -> Result<u64, String> {
+        let client = client()?;
+        let mut current = url.trim().to_string();
+        if !allow(&current) {
+            return Err("URL blocked by fetch policy".into());
+        }
+        for _ in 0..8 {
+            let mut resp = client
+                .get(&current)
+                .send()
+                .map_err(|err| format!("HTTP request failed: {err}"))?;
+            let status = resp.status();
+            if status.is_redirection() {
+                let location = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|value| value.to_str().ok())
+                    .ok_or_else(|| format!("HTTP {} without Location header", status.as_u16()))?;
+                let next = resolve_next(&current, location)?;
+                if !allow(&next) {
+                    return Err("redirect blocked by fetch policy".into());
+                }
+                current = next;
+                continue;
+            }
+            if !status.is_success() {
+                return Err(format!("HTTP {}", status.as_u16()));
+            }
+            let mut file = std::fs::File::create(dest)
+                .map_err(|err| format!("cannot create {}: {err}", dest.display()))?;
+            let mut received: u64 = 0;
+            let mut buf = [0u8; 64 * 1024];
+            progress(0);
+            loop {
+                let read = resp
+                    .read(&mut buf)
+                    .map_err(|err| format!("download read failed: {err}"))?;
+                if read == 0 {
+                    break;
+                }
+                received += read as u64;
+                if received > max_bytes {
+                    let _ = std::fs::remove_file(dest);
+                    return Err(format!("download too large (limit {max_bytes} bytes)"));
+                }
+                if let Err(err) = file.write_all(&buf[..read]) {
+                    let _ = std::fs::remove_file(dest);
+                    return Err(format!("write failed: {err}"));
+                }
+                progress(received);
+            }
+            let _ = file.flush();
+            return Ok(received);
+        }
+        Err("too many redirects".into())
+    }
+}
+
 #[cfg(target_os = "windows")]
 pub use imp::{download, get, get_checked};
-
 #[cfg(not(target_os = "windows"))]
-pub fn download<F: Fn(&str) -> bool, P: FnMut(u64)>(
-    _url: &str,
-    _max_bytes: u64,
-    _allow: F,
-    _dest: &std::path::Path,
-    _progress: P,
-) -> Result<u64, String> {
-    Err("HTTP client is only implemented on Windows".into())
-}
-
-#[cfg(not(target_os = "windows"))]
-pub fn get(_url: &str, _max_bytes: usize) -> Result<Vec<u8>, String> {
-    Err("HTTP client is only implemented on Windows".into())
-}
-
-#[cfg(not(target_os = "windows"))]
-pub fn get_checked<F: Fn(&str) -> bool>(
-    _url: &str,
-    _max_bytes: usize,
-    _allow: F,
-) -> Result<Vec<u8>, String> {
-    Err("HTTP client is only implemented on Windows".into())
-}
+pub use imp::{download, get, get_checked};
 
 #[cfg(test)]
 mod tests {

@@ -652,6 +652,35 @@ pub fn emit_downloads() {
 }
 
 fn downloads_dir() -> PathBuf {
+    #[cfg(not(target_os = "windows"))]
+    {
+        // XDG user dirs: `user-dirs.dirs` maps XDG_DOWNLOAD_DIR to a path.
+        if let Ok(home) = std::env::var("HOME") {
+            let config = std::env::var("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| PathBuf::from(&home).join(".config"));
+            if let Ok(text) = std::fs::read_to_string(config.join("user-dirs.dirs")) {
+                for line in text.lines() {
+                    let line = line.trim();
+                    if let Some(rest) = line.strip_prefix("XDG_DOWNLOAD_DIR=") {
+                        let value = rest.trim().trim_matches('"');
+                        let path = value
+                            .strip_prefix("$HOME/")
+                            .map(|sub| PathBuf::from(&home).join(sub))
+                            .unwrap_or_else(|| PathBuf::from(value));
+                        if path.is_dir() {
+                            return path;
+                        }
+                    }
+                }
+            }
+            let dir = PathBuf::from(&home).join("Downloads");
+            if dir.is_dir() {
+                return dir;
+            }
+            return PathBuf::from(home);
+        }
+    }
     let home = std::env::var_os("USERPROFILE")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
@@ -855,12 +884,33 @@ pub fn retry_download(id: u64) {
 }
 
 fn explorer_open(arg: String) {
-    use std::os::windows::process::CommandExt;
-    let mut command = Command::new("explorer.exe");
-    command.arg(arg);
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    if let Err(err) = command.spawn() {
-        host::host_log(&format!("explorer failed: {err}"));
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut command = Command::new("explorer.exe");
+        command.arg(arg);
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        if let Err(err) = command.spawn() {
+            host::host_log(&format!("explorer failed: {err}"));
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        // `arg` is either a quoted path (open) or `/select,"path"` (reveal).
+        let reveal = arg.starts_with("/select,");
+        let path = arg
+            .trim_start_matches("/select,")
+            .trim_matches('"')
+            .to_string();
+        let target = if reveal {
+            Path::new(&path)
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from(&path))
+        } else {
+            PathBuf::from(&path)
+        };
+        let _ = Command::new("xdg-open").arg(target).spawn();
     }
 }
 

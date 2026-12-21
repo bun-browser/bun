@@ -1636,3 +1636,9 @@ mod imp {
 
 #[cfg(target_os = "windows")]
 pub use imp::*;
+
+#[cfg(target_os = "linux")]
+#[path = "window_linux.rs"]
+mod imp;
+#[cfg(target_os = "linux")]
+pub use imp::*;

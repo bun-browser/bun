@@ -293,9 +293,16 @@ pub fn install_update() {
                         status.latest_version = manifest.version.clone();
                         status.progress = 100;
                         set_status(status);
-                        // Inno Setup's Restart Manager integration closes Bam
+                        // Windows: Inno Setup's Restart Manager closes Bam
                         // gracefully (saving the session), replaces the files
                         // and relaunches Bam after the silent install.
+                        // Linux (.run): the installer waits for our PID, then
+                        // replaces the files and relaunches Bam.
+                        #[cfg(not(target_os = "windows"))]
+                        {
+                            let mut task = QuitForUpdateTask::new();
+                            post_task(ThreadId::UI, Some(&mut task));
+                        }
                     }
                     Err(err) => {
                         super::host::host_log(&format!("updater: launch failed: {err}"));
@@ -318,6 +325,34 @@ pub fn install_update() {
         .ok();
 }
 
+#[cfg(not(target_os = "windows"))]
+wrap_task! {
+    struct QuitForUpdateTask;
+
+    impl Task {
+        fn execute(&self) {
+            super::host::close_all_windows();
+        }
+    }
+}
+
+fn installer_extension(url: &str) -> &'static str {
+    let clean = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
+    if clean.ends_with(".run") {
+        "run"
+    } else if clean.ends_with(".deb") {
+        "deb"
+    } else if clean.ends_with(".rpm") {
+        "rpm"
+    } else if clean.ends_with(".appimage") {
+        "AppImage"
+    } else if cfg!(target_os = "windows") {
+        "exe"
+    } else {
+        "run"
+    }
+}
+
 fn run_download(manifest: &Manifest) -> Result<PathBuf, String> {
     let dir = bam_core::ProfilePaths::active().root.join("updates");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create updates dir: {e}"))?;
@@ -325,7 +360,10 @@ fn run_download(manifest: &Manifest) -> Result<PathBuf, String> {
     if safe_version.is_empty() {
         return Err("invalid update version".into());
     }
-    let setup = dir.join(format!("BamSetup-{safe_version}.exe"));
+    let setup = dir.join(format!(
+        "BamSetup-{safe_version}.{}",
+        installer_extension(&manifest.url)
+    ));
     let _ = std::fs::remove_file(&setup);
     let total = manifest.size;
     let mut last_percent = 255u8;
@@ -377,6 +415,7 @@ fn run_download(manifest: &Manifest) -> Result<PathBuf, String> {
     Ok(setup)
 }
 
+#[cfg(target_os = "windows")]
 fn launch_installer(setup: &std::path::Path) -> Result<(), String> {
     // Per-user Inno Setup installer: silent, no restart prompt. Because the
     // installer has CloseApplications/RestartApplications enabled, Restart
@@ -390,6 +429,53 @@ fn launch_installer(setup: &std::path::Path) -> Result<(), String> {
             "/CLOSEAPPLICATIONS",
         ])
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("cannot start installer: {e}"))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn launch_installer(setup: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let name = setup.to_string_lossy().to_ascii_lowercase();
+    if name.ends_with(".deb") || name.ends_with(".rpm") {
+        return Err(
+            "this update is a system package (.deb/.rpm): install it with your package manager"
+                .into(),
+        );
+    }
+    let mut perms = std::fs::metadata(setup)
+        .map_err(|e| format!("cannot stat update: {e}"))?
+        .permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(setup, perms).map_err(|e| format!("cannot chmod update: {e}"))?;
+
+    let current = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
+    let exe_dir = current.parent().map(std::path::Path::to_path_buf);
+    let system_install = current
+        .to_string_lossy()
+        .starts_with("/opt/bam/")
+        || current.to_string_lossy().starts_with("/usr/");
+    if system_install {
+        return Err(
+            "Bam is installed as a system package: update it via your package manager".into(),
+        );
+    }
+    let mut cmd = Command::new(setup);
+    cmd.arg("--silent")
+        .arg("--update")
+        .arg("--relaunch")
+        .arg("--wait-pid")
+        .arg(std::process::id().to_string());
+    if let Some(dir) = exe_dir {
+        if dir.is_dir() {
+            cmd.arg("--dir").arg(dir);
+        }
+    }
+    cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()

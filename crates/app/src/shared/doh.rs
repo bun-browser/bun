@@ -477,8 +477,56 @@ mod http_client {
 
 #[cfg(not(target_os = "windows"))]
 mod http_client {
-    pub fn post_dns(_url: &str, _wire: &[u8]) -> Result<Vec<u8>, String> {
-        Err("DoH is only implemented on Windows".into())
+    use std::io::Read;
+    use std::time::Duration;
+
+    use reqwest::blocking::Client;
+    use reqwest::redirect::Policy;
+
+    pub fn post_dns(url: &str, wire: &[u8]) -> Result<Vec<u8>, String> {
+        if !url.starts_with("https://")
+            && !(crate::shared::dev_hooks_enabled() && url.starts_with("http://"))
+        {
+            return Err("DoH URL must use https://".into());
+        }
+        let mut builder = Client::builder()
+            .redirect(Policy::none())
+            .connect_timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(6))
+            .user_agent("Bam/0.1");
+        match crate::shared::net_router::http_proxy_url() {
+            Some(proxy) => {
+                let proxy = reqwest::Proxy::all(&proxy)
+                    .map_err(|err| format!("proxy config failed: {err}"))?;
+                builder = builder.proxy(proxy);
+            }
+            None => {
+                builder = builder.no_proxy();
+            }
+        }
+        let client = builder
+            .build()
+            .map_err(|err| format!("DoH client init failed: {err}"))?;
+        let resp = client
+            .post(url)
+            .header("Content-Type", "application/dns-message")
+            .header("Accept", "application/dns-message")
+            .body(wire.to_vec())
+            .send()
+            .map_err(|err| format!("DoH request failed: {err}"))?;
+        let status = resp.status();
+        if status.as_u16() != 200 {
+            return Err(format!("DoH HTTP status {}", status.as_u16()));
+        }
+        let mut limited = resp.take(65537);
+        let mut body = Vec::new();
+        limited
+            .read_to_end(&mut body)
+            .map_err(|err| format!("DoH read failed: {err}"))?;
+        if body.len() > 65536 {
+            return Err("DoH response too large".into());
+        }
+        Ok(body)
     }
 }
 

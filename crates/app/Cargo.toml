@@ -28,6 +28,7 @@ path = "src/bin/bam_helper.rs"
 [features]
 default = ["sandbox"]
 sandbox = ["cef/sandbox"]
+linux-x11 = ["cef/linux-x11"]
 
 [package.metadata.cef.bundle]
 helper_name = "bam_helper"
@@ -47,3 +48,8 @@ ring = "0.17"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"
+png = "0.17"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "http2", "rustls-tls-webpki-roots"] }
