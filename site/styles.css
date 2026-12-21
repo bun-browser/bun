@@ -170,6 +170,7 @@ main { position: relative; z-index: 1; outline: none; }
 .icon-btn .ic { width: 1.2rem; height: 1.2rem; }
 .icon-btn--heart { border-color: rgba(255, 140, 156, .34); background: rgba(255, 140, 156, .1); color: var(--heart); }
 .icon-btn--heart:hover { border-color: rgba(255, 111, 132, .6); background: rgba(255, 111, 132, .18); color: var(--heart-strong); }
+.icon-btn--github:hover { border-color: rgba(157, 184, 255, .6); background: rgba(157, 184, 255, .12); color: var(--accent); }
 
 /* ---------- Шапка ---------- */
 .site-header {
