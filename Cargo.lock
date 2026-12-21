@@ -288,6 +288,7 @@ name = "bun-xtask"
 version = "1.0.0"
 dependencies = [
  "cef",
+ "serde_json",
  "windows-sys 0.61.2",
 ]
 

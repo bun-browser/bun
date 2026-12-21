@@ -888,6 +888,8 @@ Artifacts are written to `dist/linux`:
 - `bun-<ver>-1.x86_64.rpm` — Fedora/RHEL package (requires `rpmbuild`);
 - `Bun-<ver>-x86_64.AppImage` — universal single file when `appimagetool` is available (`APPIMAGETOOL=/path/to/appimagetool`).
 
+Run `bash scripts/linux/verify-packages.sh <ver>` with all four packages present. It checks the CEF runtime and library resolution in each package, then launches the per-user install under Xvfb with a temporary home directory. Install `rpm2cpio`, `cpio`, `xvfb`, `xauth` and `xdotool` first. When updating CEF, review `scripts/linux/cef-runtime.txt` against the new Linux distribution.
+
 Linux builds use CEF's `linux-x11` feature and no Windows sandbox bootstrap (CEF runs with `--no-sandbox` on Linux via the app's `no_sandbox` setting); the bundled Tor Expert Bundle for Linux is fetched by `scripts/fetch-tor.sh` (pinned SHA-256) into `vendor/tor-linux`.
 
 ## Download and install (GitHub Releases)

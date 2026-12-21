@@ -42,7 +42,8 @@ jobs:
             libxdamage-dev libxrandr-dev libxkbcommon-dev libgbm-dev libasound2-dev \
             libatk1.0-dev libatk-bridge2.0-dev libcups2-dev libpango1.0-dev \
             libcairo2-dev libdrm-dev libexpat1-dev libxfixes-dev libxext-dev \
-            libxshmfence-dev dpkg-dev rpm curl tar python3
+            libxshmfence-dev dpkg-dev rpm rpm2cpio cpio curl tar python3 \
+            xvfb xauth xdotool
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -78,13 +79,7 @@ jobs:
         run: bash scripts/build-linux.sh
 
       - name: Verify Linux artifacts
-        run: |
-          set -e
-          test -f "dist/linux/BunSetup-${VERSION}-linux-x86_64.run"
-          test -f "dist/linux/bun_${VERSION}_amd64.deb"
-          test -f "dist/linux/bun-${VERSION}-1.x86_64.rpm"
-          test -f "dist/linux/Bun-${VERSION}-x86_64.AppImage"
-          ls -lh dist/linux
+        run: bash scripts/linux/verify-packages.sh "$VERSION"
 
       - name: Upload Linux packages
         uses: actions/upload-artifact@v4
