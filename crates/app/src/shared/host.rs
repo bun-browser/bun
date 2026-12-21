@@ -963,6 +963,12 @@ const KEY_SHIFT: u32 = 0x2;
 const KEY_CTRL: u32 = 0x4;
 const KEY_ALT: u32 = 0x8;
 
+// Native OS event type: MSG on Windows, XEvent on Linux.
+#[cfg(target_os = "windows")]
+type NativeOsEvent = sys::MSG;
+#[cfg(target_os = "linux")]
+type NativeOsEvent = sys::XEvent;
+
 // Global browser shortcuts (work no matter which browser has focus).
 wrap_keyboard_handler! {
     struct BunKeyboardHandler;
@@ -972,7 +978,7 @@ wrap_keyboard_handler! {
             &self,
             browser: Option<&mut Browser>,
             event: Option<&KeyEvent>,
-            _os_event: Option<&mut sys::MSG>,
+            _os_event: Option<&mut NativeOsEvent>,
             _is_keyboard_shortcut: Option<&mut i32>,
         ) -> i32 {
             let Some(event) = event else {
