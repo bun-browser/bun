@@ -73,6 +73,7 @@ export type NetworkSettings = {
   dohProvider: DohProvider
   dohUrl: string
   dohStrict: boolean
+  torEnabled: boolean
 }
 
 export const DEFAULT_NETWORK: NetworkSettings = {
@@ -80,6 +81,7 @@ export const DEFAULT_NETWORK: NetworkSettings = {
   dohProvider: 'quad9',
   dohUrl: '',
   dohStrict: false,
+  torEnabled: false,
 }
 
 export type NetworkStatus = {
@@ -88,6 +90,18 @@ export type NetworkStatus = {
   detail: string
   queries: number
   fallbacks: number
+  torState: 'off' | 'starting' | 'ready' | 'error' | string
+  torProgress: number
+  torDetail: string
+}
+
+export type UpdateStatus = {
+  state: 'idle' | 'checking' | 'uptodate' | 'available' | 'downloading' | 'installing' | 'error' | string
+  currentVersion: string
+  latestVersion: string
+  notes: string
+  progress: number
+  error: string
 }
 
 export type TransferCounts = {
@@ -214,6 +228,7 @@ export type ShellEvent =
   | { type: 'transferPreview'; preview: TransferPreview }
   | { type: 'transferStatus'; status: TransferStatus }
   | { type: 'networkChanged'; network: NetworkSettings; status: NetworkStatus }
+  | { type: 'updateStatus'; status: UpdateStatus }
 
 export type WindowAction = 'minimize' | 'maximizeToggle' | 'close' | 'dragStart'
 
@@ -250,6 +265,9 @@ export type UiCommand =
   | { type: 'setSearchEngine'; engine: SearchEngine }
   | { type: 'setLanguage'; language: string }
   | { type: 'setNetwork'; network: NetworkSettings }
+  | { type: 'requestNetworkStatus' }
+  | { type: 'checkForUpdates' }
+  | { type: 'installUpdate' }
   | { type: 'openProfileFolder' }
   | { type: 'openLogsFolder' }
   | { type: 'openLicenses' }

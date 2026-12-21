@@ -303,6 +303,199 @@ mod imp {
         }
     }
 
+    enum DownloadOutcome {
+        Done(u64),
+        Redirect(u32, Option<String>),
+    }
+
+    /// One streaming GET: writes a 2xx body directly to `dest` (no buffering
+    /// of the whole file in memory) and reports bytes received.
+    fn download_once(
+        secure: bool,
+        host: &str,
+        port: u16,
+        path: &str,
+        max_bytes: u64,
+        dest: &std::path::Path,
+        progress: &mut dyn FnMut(u64),
+    ) -> Result<DownloadOutcome, String> {
+        use std::io::Write;
+        unsafe {
+            let session = shared_session()?;
+            let host_w = wide(host);
+            let connect = Handle::new(
+                WinHttpConnect(session, host_w.as_ptr(), port, 0),
+                "WinHttpConnect",
+            )?;
+            let verb = wide("GET");
+            let path_w = wide(path);
+            let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
+            let request = Handle::new(
+                WinHttpOpenRequest(
+                    connect.0,
+                    verb.as_ptr(),
+                    path_w.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    flags,
+                ),
+                "WinHttpOpenRequest",
+            )?;
+            if WinHttpSendRequest(
+                request.0,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+                0,
+                0,
+            ) == 0
+            {
+                return Err(format!(
+                    "WinHttpSendRequest failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            if WinHttpReceiveResponse(request.0, std::ptr::null_mut()) == 0 {
+                return Err(format!(
+                    "WinHttpReceiveResponse failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let mut status: u32 = 0;
+            let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
+            if WinHttpQueryHeaders(
+                request.0,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                std::ptr::null(),
+                &mut status as *mut u32 as *mut core::ffi::c_void,
+                &mut status_len,
+                std::ptr::null_mut(),
+            ) == 0
+            {
+                return Err(format!(
+                    "WinHttpQueryHeaders(status) failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                let mut location = None;
+                let mut buf = vec![0u16; 2048];
+                let mut len = (buf.len() * 2) as u32;
+                if WinHttpQueryHeaders(
+                    request.0,
+                    WINHTTP_QUERY_LOCATION,
+                    std::ptr::null(),
+                    buf.as_mut_ptr() as *mut core::ffi::c_void,
+                    &mut len,
+                    std::ptr::null_mut(),
+                ) != 0
+                {
+                    let chars = (len as usize / 2).min(buf.len());
+                    let text = String::from_utf16_lossy(&buf[..chars])
+                        .trim_end_matches('\0')
+                        .trim()
+                        .to_string();
+                    if !text.is_empty() {
+                        location = Some(text);
+                    }
+                }
+                return Ok(DownloadOutcome::Redirect(status, location));
+            }
+            if !(200..300).contains(&status) {
+                return Err(format!("HTTP {status}"));
+            }
+            let mut file = std::fs::File::create(dest)
+                .map_err(|err| format!("cannot create {}: {err}", dest.display()))?;
+            let mut received: u64 = 0;
+            progress(0);
+            loop {
+                let mut available: u32 = 0;
+                if WinHttpQueryDataAvailable(request.0, &mut available) == 0 {
+                    let _ = std::fs::remove_file(dest);
+                    return Err(format!(
+                        "WinHttpQueryDataAvailable failed: {}",
+                        std::io::Error::last_os_error()
+                    ));
+                }
+                if available == 0 {
+                    break;
+                }
+                let to_read = available.min(65_536);
+                let mut chunk = vec![0u8; to_read as usize];
+                let mut read: u32 = 0;
+                if WinHttpReadData(
+                    request.0,
+                    chunk.as_mut_ptr() as *mut core::ffi::c_void,
+                    to_read,
+                    &mut read,
+                ) == 0
+                {
+                    let _ = std::fs::remove_file(dest);
+                    return Err(format!(
+                        "WinHttpReadData failed: {}",
+                        std::io::Error::last_os_error()
+                    ));
+                }
+                if read == 0 {
+                    break;
+                }
+                received += read as u64;
+                if received > max_bytes {
+                    let _ = std::fs::remove_file(dest);
+                    return Err(format!("download too large (limit {max_bytes} bytes)"));
+                }
+                if let Err(err) = file.write_all(&chunk[..read as usize]) {
+                    let _ = std::fs::remove_file(dest);
+                    return Err(format!("write failed: {err}"));
+                }
+                progress(received);
+            }
+            let _ = file.flush();
+            Ok(DownloadOutcome::Done(received))
+        }
+    }
+
+    /// Streaming download with redirect handling and the same URL policy as
+    /// [`get_checked`]. Every URL must satisfy `allow`.
+    pub fn download<F: Fn(&str) -> bool, P: FnMut(u64)>(
+        url: &str,
+        max_bytes: u64,
+        allow: F,
+        dest: &std::path::Path,
+        mut progress: P,
+    ) -> Result<u64, String> {
+        let mut current = url.trim().to_string();
+        if !allow(&current) {
+            return Err("URL blocked by fetch policy".into());
+        }
+        for _ in 0..8 {
+            let (secure, host, port, path) = parse_url(&current)?;
+            match download_once(
+                secure,
+                &host,
+                port,
+                &path,
+                max_bytes,
+                dest,
+                &mut progress,
+            )? {
+                DownloadOutcome::Done(bytes) => return Ok(bytes),
+                DownloadOutcome::Redirect(status, location) => {
+                    let Some(loc) = location else {
+                        return Err(format!("HTTP {status} without Location header"));
+                    };
+                    current = resolve_redirect(secure, &host, port, &loc)?;
+                    if !allow(&current) {
+                        return Err("redirect blocked by fetch policy".into());
+                    }
+                }
+            }
+        }
+        Err("too many redirects".into())
+    }
+
     /// Fetches `url` with GET, following up to 8 redirects. Every URL
     /// (initial and redirected) must satisfy `allow`.
     pub fn get_checked<F: Fn(&str) -> bool>(
@@ -342,7 +535,18 @@ mod imp {
 }
 
 #[cfg(target_os = "windows")]
-pub use imp::{get, get_checked};
+pub use imp::{download, get, get_checked};
+
+#[cfg(not(target_os = "windows"))]
+pub fn download<F: Fn(&str) -> bool, P: FnMut(u64)>(
+    _url: &str,
+    _max_bytes: u64,
+    _allow: F,
+    _dest: &std::path::Path,
+    _progress: P,
+) -> Result<u64, String> {
+    Err("HTTP client is only implemented on Windows".into())
+}
 
 #[cfg(not(target_os = "windows"))]
 pub fn get(_url: &str, _max_bytes: usize) -> Result<Vec<u8>, String> {

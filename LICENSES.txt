@@ -84,3 +84,14 @@ licenses:
 
   uBlock Origin filter lists — https://github.com/uBlockOrigin/uAssets
     GNU General Public License v3.0.
+
+Tor (Expert Bundle)
+-------------------
+Bam's optional Tor mode launches the Tor Expert Bundle (tor.exe) as a separate
+helper process; Tor is distributed under the BSD 3-Clause License.
+
+  Tor - https://www.torproject.org - BSD 3-Clause License
+  Copyright (c) 2001-2024, The Tor Project, Inc.
+
+The full license texts for Tor, libevent, OpenSSL and zlib are bundled next to
+the helper in tor/licenses/.

@@ -13,6 +13,9 @@ Push-Location $root
 try {
   $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
 
+  & (Join-Path $PSScriptRoot 'fetch-tor.ps1')
+  if ($LASTEXITCODE -ne 0) { throw "Tor runtime fetch failed (exit $LASTEXITCODE)" }
+
   if (-not $SkipUi) {
     Push-Location (Join-Path $root 'ui')
     try {

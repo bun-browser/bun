@@ -316,6 +316,9 @@ pub struct NetworkSettings {
     pub doh_url: String,
     /// Never fall back to system DNS when DoH fails/returns an error.
     pub doh_strict: bool,
+    /// Route all browser and internal traffic through the bundled Tor helper
+    /// (IP hiding, kill switch: no direct connections while enabled).
+    pub tor_enabled: bool,
 }
 
 impl Default for NetworkSettings {
@@ -327,6 +330,7 @@ impl Default for NetworkSettings {
             doh_provider: DohProvider::Quad9,
             doh_url: String::new(),
             doh_strict: false,
+            tor_enabled: false,
         }
     }
 }
@@ -338,6 +342,50 @@ impl NetworkSettings {
         if self.doh_provider == DohProvider::Custom && self.doh_url.is_empty() {
             self.doh_provider = DohProvider::Quad9;
         }
+        self
+    }
+}
+
+/// Validates an update feed URL (`latest.json`). Only `https://` URLs with a
+/// host are accepted; anything else returns an empty string (use built-in).
+pub fn normalize_update_url(input: &str) -> String {
+    let text = input.trim();
+    if text.is_empty() || text.len() > 512 {
+        return String::new();
+    }
+    if text.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return String::new();
+    }
+    let Some(rest) = text.strip_prefix("https://") else {
+        return String::new();
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() || host.starts_with(':') || host.contains('@') {
+        return String::new();
+    }
+    text.to_string()
+}
+
+/// In-browser updater preferences.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UpdateSettings {
+    /// `https://` URL of the `latest.json` manifest. Empty means the built-in
+    /// release feed compiled into the browser.
+    pub feed_url: String,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self {
+            feed_url: String::new(),
+        }
+    }
+}
+
+impl UpdateSettings {
+    pub fn sanitized(mut self) -> Self {
+        self.feed_url = normalize_update_url(&self.feed_url);
         self
     }
 }
@@ -391,6 +439,8 @@ pub struct Settings {
     pub language: String,
     /// DNS-over-HTTPS / network privacy settings.
     pub network: NetworkSettings,
+    /// In-browser updater settings.
+    pub updates: UpdateSettings,
 }
 
 impl Default for Settings {
@@ -408,6 +458,7 @@ impl Default for Settings {
             downloads_ask: true,
             language: DEFAULT_LANGUAGE.to_string(),
             network: NetworkSettings::default(),
+            updates: UpdateSettings::default(),
         }
     }
 }
@@ -422,6 +473,7 @@ impl Settings {
                 ui: settings.ui.sanitized(),
                 language: normalize_language(&settings.language),
                 network: settings.network.sanitized(),
+                updates: settings.updates.sanitized(),
                 ..settings
             })
             .unwrap_or_default()

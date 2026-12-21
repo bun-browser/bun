@@ -27,8 +27,10 @@ OutputDir=Output
 OutputBaseFilename=BamSetup-{#AppVersion}
 Compression=lzma2/ultra64
 SolidCompression=yes
-; Let Restart Manager close a running Bam so an upgrade replaces bam.exe.
+; Let Restart Manager close a running Bam so an upgrade replaces bam.exe,
+; then reopen it after the update finishes.
 CloseApplications=yes
+RestartApplications=yes
 ; Dark modern wizard matching Bam's matte theme, with dark title bar and no
 ; bevel lines; page background = Bam's #14161f.
 WizardStyle=modern dark hidebevels includetitlebar

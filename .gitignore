@@ -27,3 +27,6 @@ node_modules/
 
 # Installer build output
 scripts/installer/Output/
+
+# Tor Expert Bundle runtime (fetched by scripts/fetch-tor.ps1)
+/vendor/tor/

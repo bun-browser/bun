@@ -15,7 +15,9 @@ pub mod http;
 pub mod library;
 pub mod net_router;
 pub mod tabs;
+pub mod tor;
 pub mod transfer;
+pub mod updater;
 pub mod ui_server;
 pub mod welcome;
 pub mod window;
@@ -228,6 +230,10 @@ pub fn run_main(main_args: &MainArgs, cmd_line: &CommandLine, sandbox_info: *mut
         )),
         Err(err) => host::host_log(&format!("network router failed to start: {err}")),
     }
+    if boot_settings.network.tor_enabled {
+        tor::start();
+        host::host_log("tor: enabled at startup");
+    }
 
     let mut settings = Settings {
         no_sandbox: !cfg!(feature = "sandbox") as _,
@@ -256,6 +262,7 @@ pub fn run_main(main_args: &MainArgs, cmd_line: &CommandLine, sandbox_info: *mut
 
     run_message_loop();
     host::host_log("message loop exited");
+    tor::shutdown();
 
     shutdown();
     host::host_log("cef shutdown done");

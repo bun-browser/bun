@@ -12,7 +12,7 @@ use cef::*;
 use bam_ipc::TabId;
 
 use super::tabs::WindowId;
-use super::{adblock, bridge, extensions, findbar, tabs, ui_server, window};
+use super::{adblock, bridge, extensions, findbar, tabs, tor, ui_server, window};
 
 /// The rest of the host passes native window handles as `isize`; CEF has its
 /// own handle types per platform, converted here.
@@ -239,6 +239,7 @@ fn on_context_initialized() {
     let cmd = command_line_get_global().expect("global command line");
 
     window::enable_dpi_awareness();
+    tor::mark_ui_ready();
     bridge::init_router();
     extensions::init();
     // Filter lists are parsed on a background thread; requests pass through

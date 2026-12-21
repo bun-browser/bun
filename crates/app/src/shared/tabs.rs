@@ -466,12 +466,16 @@ pub fn set_network(network: NetworkSettings) -> Result<(), String> {
         reg.settings.clone()
     };
     host::host_log(&format!(
-        "network updated: doh={} provider={} strict={}",
+        "network updated: doh={} provider={} strict={} tor={}",
         sanitized.doh_enabled,
         sanitized.doh_provider.id(),
-        sanitized.doh_strict
+        sanitized.doh_strict,
+        sanitized.tor_enabled
     ));
-    super::net_router::update_config(sanitized);
+    // Switch the router first (it closes established tunnels when Tor mode
+    // flips), then start/stop the Tor helper.
+    super::net_router::update_config(sanitized.clone());
+    super::tor::set_enabled(sanitized.tor_enabled);
     save_settings_to_disk(&settings);
     emit_network_state();
     Ok(())
@@ -488,6 +492,19 @@ pub fn language_preference() -> String {
             })
         })
         .unwrap_or_else(|| bam_core::settings::DEFAULT_LANGUAGE.to_string())
+}
+
+/// Configured update feed URL (empty string means the built-in feed).
+pub fn update_feed_url() -> String {
+    REGISTRY
+        .lock()
+        .ok()
+        .and_then(|guard| {
+            guard
+                .as_ref()
+                .map(|reg| reg.settings.updates.feed_url.clone())
+        })
+        .unwrap_or_default()
 }
 
 /// Chooses the UI/help language, persists it and broadcasts the change.
@@ -1173,6 +1190,7 @@ pub fn handle_command(window: WindowId, cmd: UiCommand) -> Result<(), String> {
             emit_tabs(window);
             emit_ui_state();
             emit_network_state();
+            super::updater::emit_status();
             super::transfer::emit_last_status();
             super::library::emit_bookmarks();
             emit_shield_config();
@@ -1209,6 +1227,18 @@ pub fn handle_command(window: WindowId, cmd: UiCommand) -> Result<(), String> {
         UiCommand::SetSearchEngine { engine } => set_search_engine(engine),
         UiCommand::SetLanguage { language } => set_language(language),
         UiCommand::SetNetwork { network } => set_network(network),
+        UiCommand::RequestNetworkStatus => {
+            emit_network_state();
+            Ok(())
+        }
+        UiCommand::CheckForUpdates => {
+            super::updater::check_for_updates();
+            Ok(())
+        }
+        UiCommand::InstallUpdate => {
+            super::updater::install_update();
+            Ok(())
+        }
         UiCommand::OpenProfileFolder => {
             let profile = bam_core::ProfilePaths::active();
             open_folder(profile.root.clone())

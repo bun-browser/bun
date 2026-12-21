@@ -31,6 +31,31 @@ pub struct NetworkStatus {
     pub queries: u64,
     /// Number of system-DNS fallbacks since start.
     pub fallbacks: u64,
+    /// Tor helper state: `off`, `starting`, `ready` or `error`.
+    pub tor_state: String,
+    /// Tor bootstrap progress 0..=100.
+    pub tor_progress: u8,
+    /// Tor error / status detail (empty when healthy).
+    pub tor_detail: String,
+}
+
+/// State of the in-browser updater.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateStatus {
+    /// `idle`, `checking`, `uptodate`, `available`, `downloading`, `ready`,
+    /// `installing` or `error`.
+    pub state: String,
+    /// Current application version.
+    pub current_version: String,
+    /// Latest version advertised by the feed (empty when unknown).
+    pub latest_version: String,
+    /// Release notes from the manifest.
+    pub notes: String,
+    /// Download progress 0..=100.
+    pub progress: u8,
+    /// Human-readable error (empty when none).
+    pub error: String,
 }
 
 /// Stable identifier of a tab, assigned by the shell.
@@ -235,6 +260,13 @@ pub enum UiCommand {
     /// Update DNS-over-HTTPS / network privacy preferences (persisted in
     /// `settings.json` and applied to the local resolver immediately).
     SetNetwork { network: NetworkSettings },
+    /// Ask the shell to re-emit the current network / Tor status (used while
+    /// Tor is bootstrapping).
+    RequestNetworkStatus,
+    /// Check the update feed for a newer Bam version.
+    CheckForUpdates,
+    /// Download and install the update found by `CheckForUpdates`.
+    InstallUpdate,
     /// Open the active profile folder in the system file manager.
     OpenProfileFolder,
     /// Open the profile logs folder in the system file manager.
@@ -490,6 +522,8 @@ pub enum ShellEvent {
         network: NetworkSettings,
         status: NetworkStatus,
     },
+    /// Progress / result of the in-browser updater.
+    UpdateStatus { status: UpdateStatus },
     /// A `.bam` file was picked and parsed; show its preview / password prompt.
     TransferPreview { preview: TransferPreview },
     /// Result of a transfer operation (export/import success or an error).

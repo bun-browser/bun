@@ -26,6 +26,7 @@
     type TransferPreview,
     type TransferStatus,
     type UiState,
+    type UpdateStatus,
     type WindowAction,
   } from './lib/bridge'
   import { applyTheme } from './lib/theme'
@@ -67,6 +68,7 @@
   let networkStatus = $state<NetworkStatus | null>(null)
   let networkError = $state('')
   let dohUrlDraft = $state('')
+  let updateStatus = $state<UpdateStatus | null>(null)
   let diagnosticsCopied = $state(false)
   let diagnosticsTimer: ReturnType<typeof setTimeout> | undefined
   const welcomeParam = new URLSearchParams(location.search).get('welcome') === '1'
@@ -1033,6 +1035,55 @@
     })
   }
 
+  function torStatusText(): string {
+    if (!network.torEnabled) return ''
+    const status = networkStatus
+    if (!status || status.torState === 'starting') {
+      return t('Connecting to the Tor network… {progress}%', {
+        progress: status?.torProgress ?? 0,
+      })
+    }
+    if (status.torState === 'error') {
+      return t('Tor error: {detail}', { detail: status.torDetail || '' })
+    }
+    if (status.torState === 'ready') {
+      return t('Tor active — your IP is hidden')
+    }
+    return t('Tor is starting…')
+  }
+
+  function updateBusy(): boolean {
+    const state = updateStatus?.state
+    return state === 'checking' || state === 'downloading' || state === 'installing'
+  }
+
+  function updateCanInstall(): boolean {
+    return updateStatus?.state === 'available'
+  }
+
+  function updateStatusText(): string {
+    const status = updateStatus
+    if (!status || status.state === 'idle') return t('Check for a newer version of Bam')
+    switch (status.state) {
+      case 'checking':
+        return t('Checking for updates…')
+      case 'uptodate':
+        return status.latestVersion
+          ? t('You have the latest version ({version})', { version: status.latestVersion })
+          : t('You have the latest version')
+      case 'available':
+        return t('Update {version} is available', { version: status.latestVersion })
+      case 'downloading':
+        return t('Downloading update… {progress}%', { progress: status.progress })
+      case 'installing':
+        return t('Installing update and restarting…')
+      case 'error':
+        return t('Update error: {detail}', { detail: status.error || '' })
+      default:
+        return ''
+    }
+  }
+
   function openProfileFolder() {
     void send({ type: 'openProfileFolder' })
   }
@@ -1332,6 +1383,10 @@
       if (document.activeElement?.getAttribute('data-doh-url') !== 'true') {
         dohUrlDraft = event.network.dohUrl
       }
+      return
+    }
+    if (event.type === 'updateStatus') {
+      updateStatus = event.status
       return
     }
     if (event.type !== 'tabsChanged') return
@@ -2422,6 +2477,24 @@
                     <button class="btn" onclick={() => pickSettingsTab('general')}>{t('Language')}</button>
                     <button class="btn" onclick={openLicenses}>{t('Open-source licenses')}</button>
                   </div>
+                  <div class="set-card about-updates">
+                    <div class="set-row">
+                      <div class="set-row-text">
+                        <span class="set-row-label">{t('Updates')}</span>
+                        <span class="set-row-hint">{updateStatusText()}</span>
+                      </div>
+                      <div class="about-inline-actions">
+                        {#if updateCanInstall()}
+                          <button class="btn primary" onclick={() => send({ type: 'installUpdate' })} disabled={updateBusy()}>{t('Download and install')}</button>
+                        {:else}
+                          <button class="btn" onclick={() => send({ type: 'checkForUpdates' })} disabled={updateBusy()}>{t('Check for updates')}</button>
+                        {/if}
+                      </div>
+                    </div>
+                    {#if updateCanInstall() && updateStatus?.notes}
+                      <p class="update-notes">{updateStatus.notes}</p>
+                    {/if}
+                  </div>
                 {:else if !searching && settingsTab === 'help'}
                   <p class="help-intro">{t('docs.intro')}</p>
                   <div class="help-index">
@@ -2789,6 +2862,28 @@
                             <span class="network-dot" aria-hidden="true"></span>
                             {networkStatusText()}
                           </div>
+                          <div class="tor-row">
+                            <div class="set-row-text">
+                              <span class="set-row-label">{t('Hide my IP with Tor')}</span>
+                              <span class="set-row-hint">{t('Route all browser traffic through the Tor network. Slower; sites see a Tor exit IP instead of yours.')}</span>
+                            </div>
+                            <button
+                              class="toggle"
+                              class:on={network.torEnabled}
+                              role="switch"
+                              aria-checked={network.torEnabled}
+                              aria-label={t('Hide my IP with Tor')}
+                              onclick={() => updateNetwork({ torEnabled: !network.torEnabled })}
+                            >
+                              <span class="toggle-knob"></span>
+                            </button>
+                          </div>
+                          {#if network.torEnabled}
+                            <div class="network-status" class:ok={networkStatus?.torState === 'ready'} class:bad={networkStatus?.torState === 'error'} class:warn={networkStatus?.torState === 'starting'} role="status">
+                              <span class="network-dot" aria-hidden="true"></span>
+                              {torStatusText()}
+                            </div>
+                          {/if}
                         </div>
                       {:else if item.kind === 'language'}
                         <div class="language-picker">
@@ -6591,6 +6686,28 @@
 
   .about-actions {
     margin: 12px 0 4px;
+  }
+
+  .about-updates {
+    margin-top: 8px;
+  }
+
+  .update-notes {
+    margin: 8px 0 0;
+    white-space: pre-wrap;
+    color: var(--text-soft);
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
+  .tor-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 10px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
   }
 
 

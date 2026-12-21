@@ -10,10 +10,11 @@
 //! enabled, otherwise system DNS), or passed as-is when the target is an IP
 //! literal.
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use bam_core::settings::NetworkSettings;
@@ -30,6 +31,10 @@ struct Router {
     socks_port: u16,
     http_port: u16,
     active: AtomicUsize,
+    /// Shutdown handles for live tunnels, so toggling Tor can drop every
+    /// established connection instead of letting it leak around the exit node.
+    tunnels: Mutex<HashMap<u64, (TcpStream, TcpStream)>>,
+    next_tunnel: AtomicU64,
 }
 
 static ROUTER: OnceLock<Arc<Router>> = OnceLock::new();
@@ -56,6 +61,8 @@ pub fn start(initial: NetworkSettings) -> Result<(u16, u16), String> {
         socks_port,
         http_port,
         active: AtomicUsize::new(0),
+        tunnels: Mutex::new(HashMap::new()),
+        next_tunnel: AtomicU64::new(1),
     });
     let socks_router = Arc::clone(&router);
     std::thread::Builder::new()
@@ -88,13 +95,35 @@ pub fn current_config() -> NetworkSettings {
         .unwrap_or_default()
 }
 
-/// Applies new network settings live and drops cached DNS records.
+/// Applies new network settings live and drops cached DNS records. When Tor
+/// mode is switched, all established tunnels are closed so keep-alive sockets
+/// cannot keep bypassing (or using) Tor.
 pub fn update_config(config: NetworkSettings) {
+    let sanitized = config.sanitized();
     if let Some(router) = ROUTER.get() {
+        let tor_changed = router
+            .config
+            .read()
+            .map(|guard| guard.tor_enabled != sanitized.tor_enabled)
+            .unwrap_or(false);
         if let Ok(mut guard) = router.config.write() {
-            *guard = config.sanitized();
+            *guard = sanitized;
         }
         router.resolver.clear_cache();
+        if tor_changed {
+            close_all_tunnels(router);
+        }
+    }
+}
+
+fn close_all_tunnels(router: &Router) {
+    let entries: Vec<(TcpStream, TcpStream)> = match router.tunnels.lock() {
+        Ok(mut guard) => guard.drain().map(|(_, pair)| pair).collect(),
+        Err(_) => Vec::new(),
+    };
+    for (a, b) in entries {
+        let _ = a.shutdown(Shutdown::Both);
+        let _ = b.shutdown(Shutdown::Both);
     }
 }
 
@@ -110,12 +139,16 @@ pub fn status(config: &NetworkSettings) -> NetworkStatus {
             }
         }
     };
+    let (tor_state, tor_progress, tor_detail) = super::tor::status();
     NetworkStatus {
         mode,
         provider: config.doh_provider.id().to_string(),
         detail,
         queries,
         fallbacks,
+        tor_state,
+        tor_progress,
+        tor_detail,
     }
 }
 
@@ -161,12 +194,98 @@ where
     }
 }
 
+/// Opens a TCP tunnel through a local SOCKS5 proxy (the bundled Tor helper).
+/// Destination hostnames are sent to the proxy as-is (`ATYP=3`) so no local
+/// DNS lookup is made for the target.
+fn connect_via_socks5(proxy_port: u16, host: &str, port: u16) -> Result<TcpStream, String> {
+    let proxy_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), proxy_port);
+    let mut stream = TcpStream::connect_timeout(&proxy_addr, CONNECT_TIMEOUT)
+        .map_err(|err| format!("tor socks connect: {err}"))?;
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(CONNECT_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(CONNECT_TIMEOUT));
+
+    // Greeting: SOCKS5, one method, "no authentication".
+    stream
+        .write_all(&[5, 1, 0])
+        .map_err(|err| format!("tor socks greeting: {err}"))?;
+    let mut reply = [0u8; 2];
+    stream
+        .read_exact(&mut reply)
+        .map_err(|err| format!("tor socks greeting reply: {err}"))?;
+    if reply[0] != 5 || reply[1] != 0 {
+        return Err(format!("tor socks rejected auth method: {}", reply[1]));
+    }
+
+    // CONNECT request.
+    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
+    let mut req = vec![5u8, 1, 0];
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        match ip {
+            IpAddr::V4(v4) => {
+                req.push(1);
+                req.extend_from_slice(&v4.octets());
+            }
+            IpAddr::V6(v6) => {
+                req.push(4);
+                req.extend_from_slice(&v6.octets());
+            }
+        }
+    } else {
+        if trimmed.is_empty() || trimmed.len() > 255 {
+            return Err("invalid destination host for Tor".into());
+        }
+        req.push(3);
+        req.push(trimmed.len() as u8);
+        req.extend_from_slice(trimmed.as_bytes());
+    }
+    req.extend_from_slice(&port.to_be_bytes());
+    stream
+        .write_all(&req)
+        .map_err(|err| format!("tor socks request: {err}"))?;
+
+    let mut head = [0u8; 4];
+    stream
+        .read_exact(&mut head)
+        .map_err(|err| format!("tor socks reply: {err}"))?;
+    if head[0] != 5 || head[1] != 0 {
+        return Err(format!("tor socks connect failed (code {})", head[1]));
+    }
+    let addr_len = match head[3] {
+        1 => 4,
+        4 => 16,
+        3 => {
+            let mut len = [0u8; 1];
+            stream
+                .read_exact(&mut len)
+                .map_err(|err| format!("tor socks bound addr: {err}"))?;
+            len[0] as usize
+        }
+        other => return Err(format!("tor socks bad address type {other}")),
+    };
+    let mut skip = vec![0u8; addr_len + 2];
+    stream
+        .read_exact(&mut skip)
+        .map_err(|err| format!("tor socks bound endpoint: {err}"))?;
+    let _ = stream.set_read_timeout(None);
+    let _ = stream.set_write_timeout(None);
+    Ok(stream)
+}
+
 fn connect_target(router: &Router, host: &str, port: u16) -> Result<TcpStream, String> {
     let cfg = router
         .config
         .read()
         .map(|c| c.clone())
         .unwrap_or_default();
+    if cfg.tor_enabled {
+        // Kill switch: never fall back to a direct connection while Tor mode
+        // is enabled; fail closed if the helper is not running.
+        let Some(proxy_port) = super::tor::socks_port() else {
+            return Err("Tor is not ready (kill switch active)".into());
+        };
+        return connect_via_socks5(proxy_port, host, port);
+    }
     let ips: Vec<IpAddr> = if let Ok(ip) = host
         .trim()
         .trim_start_matches('[')
@@ -191,7 +310,7 @@ fn connect_target(router: &Router, host: &str, port: u16) -> Result<TcpStream, S
     Err(last_err)
 }
 
-fn tunnel(a: TcpStream, b: TcpStream) {
+fn tunnel(router: &Router, a: TcpStream, b: TcpStream) {
     let _ = a.set_read_timeout(None);
     let _ = b.set_read_timeout(None);
     let (a_read, a_write) = match (a.try_clone(), a.try_clone()) {
@@ -202,6 +321,12 @@ fn tunnel(a: TcpStream, b: TcpStream) {
         (Ok(r), Ok(w)) => (r, w),
         _ => return,
     };
+    let id = router.next_tunnel.fetch_add(1, Ordering::SeqCst);
+    if let (Ok(reg_a), Ok(reg_b)) = (a.try_clone(), b.try_clone()) {
+        if let Ok(mut guard) = router.tunnels.lock() {
+            guard.insert(id, (reg_a, reg_b));
+        }
+    }
     let forward = std::thread::Builder::new()
         .name("bam-proxy-fwd".into())
         .spawn(move || {
@@ -216,6 +341,9 @@ fn tunnel(a: TcpStream, b: TcpStream) {
     let _ = a_write.shutdown(Shutdown::Write);
     if let Ok(handle) = forward {
         let _ = handle.join();
+    }
+    if let Ok(mut guard) = router.tunnels.lock() {
+        guard.remove(&id);
     }
 }
 
@@ -297,7 +425,7 @@ fn handle_socks(router: Arc<Router>, mut stream: TcpStream) {
             if stream.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).is_err() {
                 return;
             }
-            tunnel(stream, upstream);
+            tunnel(router.as_ref(), stream, upstream);
         }
         Err(_) => {
             // 0x04 = host unreachable, 0x05 = connection refused (generic 4 is
@@ -416,7 +544,7 @@ fn handle_http(router: Arc<Router>, mut stream: TcpStream) {
                     }
                     rest.clear();
                 }
-                tunnel(stream, upstream);
+                tunnel(router.as_ref(), stream, upstream);
             }
             Err(_) => {
                 http_error(&mut stream, "502 Bad Gateway", "upstream connect failed");

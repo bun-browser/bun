@@ -121,6 +121,49 @@ fn bundle(release: bool) {
         eprintln!("warning: {} not found, bundling without filter lists", lists_src.display());
     }
 
+    // Built-in Tor mode: bundle tor.exe + geoip databases + licenses fetched
+    // by scripts/fetch-tor.ps1 (vendor/tor, gitignored). Tor runs as a
+    // separate lazily started helper process; nothing Tor-related is linked
+    // into bam.exe/bam.dll.
+    let tor_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("vendor")
+        .join("tor");
+    let tor_dst = out.join("tor");
+    if tor_src.join("tor.exe").is_file() {
+        let _ = std::fs::remove_dir_all(&tor_dst);
+        let mut files = vec!["tor.exe".to_string(), "geoip".to_string(), "geoip6".to_string()];
+        if let Ok(entries) = std::fs::read_dir(tor_src.join("licenses")) {
+            for entry in entries.flatten() {
+                if entry.path().is_file() {
+                    files.push(format!("licenses/{}", entry.file_name().to_string_lossy()));
+                }
+            }
+        }
+        let mut failed = None;
+        for rel in &files {
+            let src = tor_src.join(rel);
+            let dst = tor_dst.join(rel);
+            if let Some(parent) = dst.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Err(err) = std::fs::copy(&src, &dst) {
+                failed = Some(format!("{}: {err}", src.display()));
+                break;
+            }
+        }
+        if let Some(err) = failed {
+            eprintln!("failed to copy Tor runtime: {err}");
+            std::process::exit(1);
+        }
+    } else {
+        eprintln!(
+            "warning: {} not found (run scripts/fetch-tor.ps1), bundling without Tor mode",
+            tor_src.display()
+        );
+    }
+
     // The launcher is CEF's generic bootstrap.exe renamed to bam.exe; replace
     // its CEF icon and version info with Bam's so Task Manager and Explorer
     // show "Bam" and the bunny icon.

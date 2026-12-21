@@ -864,3 +864,8 @@ lib и bin-таргет с одинаковым набором).
   граница против процессов того же пользователя, а защита от случайного
   доступа/угадывания URL соседними процессами и веб-страницами (плюс CSP и
   разные origin для UI и расширений).
+
+## Tor mode and in-browser updates
+
+- **Tor mode** (Settings -> Privacy & Security -> Network & DNS -> "Hide my IP with Tor") routes all browser and internal HTTP traffic through the bundled Tor Expert Bundle. The runtime is fetched and verified by `scripts/fetch-tor.ps1` into `vendor/tor` (gitignored) and copied to `target/bundle/tor` by `xtask bundle`. Tor runs as a separate, lazily started helper process; while it is disabled nothing Tor-related runs. While enabled the local router only tunnels through Tor's loopback SOCKS5 port (kill switch: no direct fallback) and existing tunnels are closed when the mode is toggled.
+- **Updates**: Settings -> About -> Updates checks a JSON manifest (`latest.json`: `version`, `url`, `sha256`, optional `size`, `notes`), downloads the installer to `%LOCALAPPDATA%\\Bam\\profiles\\<profile>\\updates`, verifies SHA-256, then runs the per-user Inno Setup installer silently; Restart Manager closes Bam, saves the session and relaunches it after installation. The built-in feed URL is a placeholder (`BUILTIN_UPDATE_FEED` in `crates/app/src/shared/updater.rs`); override it per profile with `settings.json` -> `{"updates":{"feedUrl":"https://..."}}`. `BAM_UPDATE_FEED` is honoured only in development/test runs (`--remote-debugging-port` or debug build).
