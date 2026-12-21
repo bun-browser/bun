@@ -3,6 +3,27 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
+#[cfg(feature = "mcp")]
+pub mod mcp;
+
+/// Network locations accepted from other applications and browser automation.
+/// Internal pages, local files and script URLs are never valid external targets.
+pub fn web_url(input: &str) -> anyhow::Result<String> {
+    anyhow::ensure!(
+        input.len() <= 16_384 && !input.chars().any(char::is_control),
+        "invalid URL length or control character"
+    );
+    let url = url::Url::parse(input)?;
+    anyhow::ensure!(
+        matches!(url.scheme(), "http" | "https")
+            && url.has_host()
+            && url.username().is_empty()
+            && url.password().is_none(),
+        "expected an absolute HTTP(S) URL without credentials"
+    );
+    Ok(url.into())
+}
+
 pub type TabId = u64;
 
 #[derive(Clone, Debug, Serialize)]
