@@ -226,32 +226,48 @@ fn bundle(release: bool) {
     let profile = if release { "release" } else { "debug" };
 
     // Build the Linux binary (X11 backend, no Windows sandbox feature).
-    let mut args = vec![
-        "build".to_string(),
-        "--bin".to_string(),
-        "bun_dev".to_string(),
-        "--no-default-features".to_string(),
-        "--features".to_string(),
-        "linux-x11".to_string(),
-    ];
+    let mut cargo = Command::new("cargo");
+    cargo.current_dir(&root).args([
+        "rustc",
+        "-p",
+        "bun",
+        "--message-format=json-render-diagnostics",
+        "--bin",
+        "bun_dev",
+        "--no-default-features",
+        "--features",
+        "linux-x11",
+    ]);
     if release {
-        args.push("--release".to_string());
+        cargo.arg("--release");
     }
-    let status = Command::new("cargo")
-        .args(&args)
-        .current_dir(&root)
-        .status();
-    match status {
-        Ok(status) if status.success() => {}
-        Ok(status) => {
-            eprintln!("cargo build failed (exit {status})");
-            std::process::exit(1);
-        }
-        Err(err) => {
-            eprintln!("failed to run cargo: {err}");
-            std::process::exit(1);
-        }
+    let build = cargo
+        .args(["--", "-C", "link-arg=-Wl,-rpath,$ORIGIN"])
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .expect("run cargo rustc");
+    if !build.status.success() {
+        std::process::exit(1);
     }
+
+    // Use the same CEF distribution as the linker. Cargo replays build-script
+    // messages on cache hits even when the files beside bun_dev are missing.
+    let cef_dir = String::from_utf8(build.stdout)
+        .expect("Cargo JSON")
+        .lines()
+        .find_map(|line| {
+            let msg: serde_json::Value = serde_json::from_str(line).ok()?;
+            if msg["reason"] != "build-script-executed"
+                || !msg["package_id"].as_str()?.contains("#cef-dll-sys@")
+            {
+                return None;
+            }
+            msg["linked_paths"].as_array()?.iter().find_map(|path| {
+                let dir = std::path::PathBuf::from(path.as_str()?.strip_prefix("native=")?);
+                dir.join("libcef.so").is_file().then_some(dir)
+            })
+        })
+        .expect("libcef.so missing from cef-dll-sys link paths");
 
     let out = target.join("bundle-linux");
     let _ = std::fs::remove_dir_all(&out);
@@ -271,54 +287,21 @@ fn bundle(release: bool) {
         let _ = std::fs::set_permissions(&dst_bin, std::fs::Permissions::from_mode(0o755));
     }
 
-    // CEF runtime files copied next to the binary by cef-dll-sys.
-    let keep_locales = ["en-US.pak", "en-GB.pak", "ru.pak", "ja.pak"];
-    let data_files = [
-        "chrome-sandbox",
-        "chrome_100_percent.pak",
-        "chrome_200_percent.pak",
-        "resources.pak",
-        "icudtl.dat",
-        "v8_context_snapshot.bin",
-        "snapshot_blob.bin",
-        "vk_swiftshader_icd.json",
-        "libcef.so",
-        "libEGL.so",
-        "libGLESv2.so",
-        "libvk_swiftshader.so",
-    ];
-    let mut copied_cef = 0usize;
-    if let Ok(entries) = std::fs::read_dir(&profile_dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if !entry.path().is_file() {
-                continue;
-            }
-            let is_cef_lib = name.starts_with("lib")
-                && (name.ends_with(".so") || name.contains(".so."));
-            if is_cef_lib || data_files.contains(&name.as_str()) {
-                if std::fs::copy(entry.path(), out.join(&name)).is_ok() {
-                    copied_cef += 1;
-                }
-            }
-        }
+    std::fs::create_dir_all(out.join("locales")).expect("create locales");
+    for name in include_str!("../../../scripts/linux/cef-runtime.txt").lines() {
+        let src = cef_dir.join(name);
+        let bytes = std::fs::copy(&src, out.join(name))
+            .unwrap_or_else(|err| panic!("cannot copy {}: {err}", src.display()));
+        assert!(bytes > 0, "empty CEF file: {}", src.display());
     }
-    if copied_cef == 0 {
-        eprintln!(
-            "warning: no CEF runtime files found in {} (was the app built?)",
-            profile_dir.display()
-        );
-    }
-    let locales_src = profile_dir.join("locales");
-    if let Ok(entries) = std::fs::read_dir(&locales_src) {
-        let locales_dst = out.join("locales");
-        let _ = std::fs::create_dir_all(&locales_dst);
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if keep_locales.contains(&name.as_str()) {
-                let _ = std::fs::copy(entry.path(), locales_dst.join(&name));
-            }
-        }
+    if release {
+        // The Linux minimal archive includes over 1 GiB of debug symbols.
+        let status = Command::new("strip")
+            .arg("--strip-unneeded")
+            .arg(out.join("libcef.so"))
+            .status()
+            .expect("run strip on bundled libcef.so");
+        assert!(status.success(), "failed to strip bundled libcef.so");
     }
 
     // UI bundle.

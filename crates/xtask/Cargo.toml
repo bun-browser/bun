@@ -9,6 +9,9 @@ publish.workspace = true
 name = "xtask"
 path = "src/main.rs"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+serde_json.workspace = true
+
 [target.'cfg(target_os = "windows")'.dependencies]
 cef = { workspace = true }
 windows-sys = { workspace = true }

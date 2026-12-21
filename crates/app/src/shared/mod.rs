@@ -124,6 +124,11 @@ fn sanitize_environment() {
     let names: Vec<std::ffi::OsString> = std::env::vars_os()
         .map(|(name, _)| name)
         .filter(|name| {
+            // X11 needs the path to the display cookie file on XWayland and Xvfb.
+            #[cfg(target_os = "linux")]
+            if name == "XAUTHORITY" {
+                return false;
+            }
             let upper = name.to_string_lossy().to_ascii_uppercase();
             !upper.starts_with("BUN_")
                 && SENSITIVE.iter().any(|needle| upper.contains(needle))

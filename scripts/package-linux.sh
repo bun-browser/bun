@@ -18,6 +18,9 @@ if [[ ! -x "${BUNDLE}/bun" ]]; then
   echo "bundle not found: ${BUNDLE}/bun (run scripts/build-linux.sh first)" >&2
   exit 1
 fi
+while read -r file; do
+  [[ -s "$BUNDLE/$file" ]] || { echo "Missing or empty: $BUNDLE/$file" >&2; exit 1; }
+done < "$ROOT/scripts/linux/cef-runtime.txt"
 mkdir -p "${DIST}"
 BUILD_TMP="$(mktemp -d)"
 trap 'rm -rf "${BUILD_TMP}"' EXIT
