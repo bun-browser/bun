@@ -1,46 +1,39 @@
 [workspace]
-resolver = "2"
-members = ["crates/app", "crates/core", "crates/ipc", "crates/shell", "crates/transfer", "crates/xtask"]
+resolver = "3"
+members = [
+    "crates/automation",
+    "crates/browser",
+    "crates/build",
+    "crates/core",
+    "crates/shell",
+    "crates/transfer",
+]
+default-members = ["crates/browser"]
 
 [workspace.package]
-version = "1.0.0"
+version = "2.0.0-dev"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-# Chromium 156 via CEF 156.7.0. Pinned deliberately: every bump is a security
-# update (see README "Updating CEF"). CEF 158.1.1 was tried first, but in that
-# build registering *any* custom scheme makes the network service reject
-# NetworkContext creation (mojo VALIDATION_ERROR_DESERIALIZATION_FAILED loop),
-# which breaks all page loads. Re-test 158+ when bumping.
-cef = { version = "=156.7.0", features = ["build-util"] }
-# Brave's adblock engine. `single-thread` is deliberately NOT enabled: it
-# swaps the regex manager to a RefCell, making `Engine` non-Sync, while we
-# query it from both the network (IO) thread and the UI thread.
-adblock = { version = "=0.13.9", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling", "css-validation"] }
+anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util", "fs"] }
+url = "2"
+tempfile = "3"
 
-[workspace.dependencies.windows-sys]
-version = "0.61"
-features = [
-    "Win32_Foundation",
-    "Win32_Graphics_Gdi",
-    "Win32_Networking_WinHttp",
-    "Win32_Security",
-    "Win32_System_Com",
-    "Win32_System_LibraryLoader",
-    "Win32_System_Registry",
-    "Win32_UI_Controls_Dialogs",
-    "Win32_UI_HiDpi",
-    "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_Shell",
-    "Win32_UI_Shell_Common",
-    "Win32_UI_WindowsAndMessaging",
-]
+[profile.dev]
+debug = 0
+
+[profile.test]
+debug = 0
 
 [profile.release]
+opt-level = "s"
 lto = "thin"
 codegen-units = 1
 strip = true

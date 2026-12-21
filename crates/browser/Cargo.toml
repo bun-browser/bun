@@ -1,0 +1,53 @@
+[package]
+name = "bun-browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+MCP-server = ["bun-automation/mcp"]
+
+[dependencies]
+bun-automation = { path = "../automation" }
+bun-core = { path = "../core" }
+bun-shell = { path = "../shell" }
+bun-transfer = { path = "../transfer" }
+adblock = { version = "=0.13.9", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling", "css-validation"] }
+anyhow.workspace = true
+axum.workspace = true
+base64.workspace = true
+dioxus = { version = "0.7.10", default-features = false, features = ["macro", "html", "hooks", "signals", "document", "mounted"] }
+dioxus-desktop = { version = "0.7.10", default-features = false, features = ["tokio_runtime"] }
+dirs = "6"
+open = "5"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "stream", "json"] }
+rfd = { version = "0.17", default-features = false, features = ["gtk3"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+sys-locale = "0.3"
+tempfile.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.38"
+windows = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Foundation"] }
+winreg = "0.56"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cairo-rs = { version = "0.18", features = ["png"] }
+gtk = "0.18"
+webkit2gtk = { version = "=2.0.1", features = ["v2_40"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSImage", "NSBitmapImageRep", "NSImageRep"] }
+objc2-foundation = { version = "0.3", features = ["NSData", "NSError", "NSString"] }
+objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKSnapshotConfiguration", "block2"] }
+
+[dev-dependencies]
+png = "0.18"
+tokio = { workspace = true, features = ["process"] }

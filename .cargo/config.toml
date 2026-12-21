@@ -1,0 +1,2 @@
+[alias]
+bun = "run --quiet -p bun-build --"
