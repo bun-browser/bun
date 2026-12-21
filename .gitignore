@@ -7,19 +7,6 @@ node_modules/
 .DS_Store
 __pycache__/
 
-# Site build artifacts: the installer is copied here by site-deploy/prepare-site.ps1
-/site/downloads/
-/site-designs/*/downloads/
-
-# Wrangler / Cloudflare local state and generated release manifests
-/.wrangler/
-/site-deploy/release/
-/wrangler.temp.jsonc
-
-# Local design archive, previews and README render artifacts (not part of the app)
-/preview/
-/site-designs/
-
 # Local research/notes: never ship or accidentally commit
 /docs/research/
 
