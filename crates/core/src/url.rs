@@ -40,7 +40,10 @@ pub fn normalize_input_with(input: &str, engine: SearchEngine) -> Option<String>
     }
 
     let lower = s.to_ascii_lowercase();
-    if matches!(lower.as_str(), "bun://newtab" | "bun://new-tab" | "bun://newtab/" | "bun://") {
+    if matches!(
+        lower.as_str(),
+        "bun://newtab" | "bun://new-tab" | "bun://newtab/" | "bun://"
+    ) {
         return Some(NEWTAB_URL.to_string());
     }
     if matches!(lower.as_str(), "bun://donate" | "bun://donate/") {
@@ -201,22 +204,39 @@ mod tests {
     #[test]
     fn newtab_spellings() {
         for input in ["bun://newtab", "  BUN://NewTab ", "bun://new-tab", "bun://"] {
-            assert_eq!(normalize_input(input).as_deref(), Some(NEWTAB_URL), "{input}");
+            assert_eq!(
+                normalize_input(input).as_deref(),
+                Some(NEWTAB_URL),
+                "{input}"
+            );
         }
     }
 
     #[test]
     fn donate_spellings() {
         for input in ["bun://donate", "  BUN://Donate ", "bun://donate/"] {
-            assert_eq!(normalize_input(input).as_deref(), Some(DONATE_URL), "{input}");
+            assert_eq!(
+                normalize_input(input).as_deref(),
+                Some(DONATE_URL),
+                "{input}"
+            );
         }
     }
 
     #[test]
     fn explicit_schemes_are_kept() {
-        assert_eq!(normalize_input("https://example.com/a?b=1").unwrap(), "https://example.com/a?b=1");
-        assert_eq!(normalize_input("HTTP://Example.com/Path").unwrap(), "http://Example.com/Path");
-        assert_eq!(normalize_input("file:///C:/tmp/a.html").unwrap(), "file:///C:/tmp/a.html");
+        assert_eq!(
+            normalize_input("https://example.com/a?b=1").unwrap(),
+            "https://example.com/a?b=1"
+        );
+        assert_eq!(
+            normalize_input("HTTP://Example.com/Path").unwrap(),
+            "http://Example.com/Path"
+        );
+        assert_eq!(
+            normalize_input("file:///C:/tmp/a.html").unwrap(),
+            "file:///C:/tmp/a.html"
+        );
     }
 
     #[test]
@@ -229,25 +249,52 @@ mod tests {
 
     #[test]
     fn bare_host_gets_https() {
-        assert_eq!(normalize_input("example.com").unwrap(), "https://example.com");
-        assert_eq!(normalize_input("example.com/path?q=1").unwrap(), "https://example.com/path?q=1");
-        assert_eq!(normalize_input("rust-lang.org/book").unwrap(), "https://rust-lang.org/book");
-        assert_eq!(normalize_input("sub.example.co.uk").unwrap(), "https://sub.example.co.uk");
+        assert_eq!(
+            normalize_input("example.com").unwrap(),
+            "https://example.com"
+        );
+        assert_eq!(
+            normalize_input("example.com/path?q=1").unwrap(),
+            "https://example.com/path?q=1"
+        );
+        assert_eq!(
+            normalize_input("rust-lang.org/book").unwrap(),
+            "https://rust-lang.org/book"
+        );
+        assert_eq!(
+            normalize_input("sub.example.co.uk").unwrap(),
+            "https://sub.example.co.uk"
+        );
     }
 
     #[test]
     fn local_hosts_get_http() {
         assert_eq!(normalize_input("localhost").unwrap(), "http://localhost");
-        assert_eq!(normalize_input("localhost:3000").unwrap(), "http://localhost:3000");
-        assert_eq!(normalize_input("localhost/api/v1").unwrap(), "http://localhost/api/v1");
-        assert_eq!(normalize_input("127.0.0.1:8080/x").unwrap(), "http://127.0.0.1:8080/x");
-        assert_eq!(normalize_input("192.168.1.1").unwrap(), "http://192.168.1.1");
+        assert_eq!(
+            normalize_input("localhost:3000").unwrap(),
+            "http://localhost:3000"
+        );
+        assert_eq!(
+            normalize_input("localhost/api/v1").unwrap(),
+            "http://localhost/api/v1"
+        );
+        assert_eq!(
+            normalize_input("127.0.0.1:8080/x").unwrap(),
+            "http://127.0.0.1:8080/x"
+        );
+        assert_eq!(
+            normalize_input("192.168.1.1").unwrap(),
+            "http://192.168.1.1"
+        );
     }
 
     #[test]
     fn paths_on_localhost_are_not_treated_as_hosts() {
         // "user" is a path, not userinfo: host is still localhost.
-        assert_eq!(normalize_input("localhost/user@example.com").unwrap(), "http://localhost/user@example.com");
+        assert_eq!(
+            normalize_input("localhost/user@example.com").unwrap(),
+            "http://localhost/user@example.com"
+        );
     }
 
     #[test]
@@ -270,15 +317,36 @@ mod tests {
     #[test]
     fn every_search_engine_builds_its_own_url() {
         let cases = [
-            (SearchEngine::Google, "https://www.google.com/search?q=hello+world"),
-            (SearchEngine::DuckDuckGo, "https://duckduckgo.com/?q=hello+world"),
-            (SearchEngine::Startpage, "https://www.startpage.com/sp/search?query=hello+world"),
-            (SearchEngine::Swisscows, "https://swisscows.com/en/web?query=hello+world"),
-            (SearchEngine::Perplexity, "https://www.perplexity.ai/search?q=hello+world"),
-            (SearchEngine::YahooJapan, "https://search.yahoo.co.jp/search?p=hello+world"),
+            (
+                SearchEngine::Google,
+                "https://www.google.com/search?q=hello+world",
+            ),
+            (
+                SearchEngine::DuckDuckGo,
+                "https://duckduckgo.com/?q=hello+world",
+            ),
+            (
+                SearchEngine::Startpage,
+                "https://www.startpage.com/sp/search?query=hello+world",
+            ),
+            (
+                SearchEngine::Swisscows,
+                "https://swisscows.com/en/web?query=hello+world",
+            ),
+            (
+                SearchEngine::Perplexity,
+                "https://www.perplexity.ai/search?q=hello+world",
+            ),
+            (
+                SearchEngine::YahooJapan,
+                "https://search.yahoo.co.jp/search?p=hello+world",
+            ),
         ];
         for (engine, expected) in cases {
-            assert_eq!(normalize_input_with("hello world", engine).as_deref(), Some(expected));
+            assert_eq!(
+                normalize_input_with("hello world", engine).as_deref(),
+                Some(expected)
+            );
             // URLs are never turned into searches, whichever engine is active.
             assert_eq!(
                 normalize_input_with("example.com/x", engine).as_deref(),
@@ -287,21 +355,37 @@ mod tests {
         }
         // Dangerous schemes are searched with the chosen engine too.
         let out = normalize_input_with("javascript:alert(1)", SearchEngine::Startpage).unwrap();
-        assert!(out.starts_with(SearchEngine::Startpage.search_prefix()), "{out}");
+        assert!(
+            out.starts_with(SearchEngine::Startpage.search_prefix()),
+            "{out}"
+        );
     }
 
     #[test]
     fn long_or_invalid_hostnames_are_searches() {
-        assert!(normalize_input("a".repeat(260).as_str()).unwrap().starts_with(SEARCH_URL));
-        assert!(normalize_input("exa mple.com").unwrap().starts_with(SEARCH_URL));
+        assert!(normalize_input("a".repeat(260).as_str())
+            .unwrap()
+            .starts_with(SEARCH_URL));
+        assert!(normalize_input("exa mple.com")
+            .unwrap()
+            .starts_with(SEARCH_URL));
     }
 
     #[test]
     fn host_extraction() {
-        assert_eq!(host_of("https://www.Example.com:8443/path?x=1").as_deref(), Some("www.example.com"));
-        assert_eq!(host_of("http://user@sub.example.org/a").as_deref(), Some("sub.example.org"));
+        assert_eq!(
+            host_of("https://www.Example.com:8443/path?x=1").as_deref(),
+            Some("www.example.com")
+        );
+        assert_eq!(
+            host_of("http://user@sub.example.org/a").as_deref(),
+            Some("sub.example.org")
+        );
         assert_eq!(host_of("https://[::1]:8080/x").as_deref(), Some("[::1]"));
-        assert_eq!(host_of("https://example.com").as_deref(), Some("example.com"));
+        assert_eq!(
+            host_of("https://example.com").as_deref(),
+            Some("example.com")
+        );
         assert_eq!(host_of("bun://newtab"), None);
         assert_eq!(host_of("file:///C:/x.html"), None);
         assert_eq!(host_of("not a url"), None);
@@ -309,13 +393,34 @@ mod tests {
 
     #[test]
     fn site_keys_strip_subdomains_and_handle_two_level_suffixes() {
-        assert_eq!(site_key_of("https://www.example.com/x").as_deref(), Some("example.com"));
-        assert_eq!(site_key_of("https://news.example.com/").as_deref(), Some("example.com"));
-        assert_eq!(site_key_of("https://news.bbc.co.uk/story").as_deref(), Some("bbc.co.uk"));
-        assert_eq!(site_key_of("https://example.com/").as_deref(), Some("example.com"));
-        assert_eq!(site_key_of("http://localhost:3000/").as_deref(), Some("localhost"));
-        assert_eq!(site_key_of("http://127.0.0.1:8080/").as_deref(), Some("127.0.0.1"));
-        assert_eq!(site_key_of("http://192.168.1.20/").as_deref(), Some("192.168.1.20"));
+        assert_eq!(
+            site_key_of("https://www.example.com/x").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(
+            site_key_of("https://news.example.com/").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(
+            site_key_of("https://news.bbc.co.uk/story").as_deref(),
+            Some("bbc.co.uk")
+        );
+        assert_eq!(
+            site_key_of("https://example.com/").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(
+            site_key_of("http://localhost:3000/").as_deref(),
+            Some("localhost")
+        );
+        assert_eq!(
+            site_key_of("http://127.0.0.1:8080/").as_deref(),
+            Some("127.0.0.1")
+        );
+        assert_eq!(
+            site_key_of("http://192.168.1.20/").as_deref(),
+            Some("192.168.1.20")
+        );
         assert_eq!(site_key_of("bun://newtab"), None);
     }
 

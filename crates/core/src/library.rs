@@ -196,7 +196,9 @@ impl BookmarkIcons {
             return BookmarkIcons::default();
         };
         let mut icons: BookmarkIcons = serde_json::from_str(&text).unwrap_or_default();
-        icons.icons.retain(|url, icon| !url.is_empty() && !icon.is_empty());
+        icons
+            .icons
+            .retain(|url, icon| !url.is_empty() && !icon.is_empty());
         icons
     }
 
@@ -270,7 +272,10 @@ pub fn load_history(path: &Path, limit: usize) -> Vec<HistoryEntry> {
 }
 
 /// Rewrites the log (oldest first) through the atomic temp+rename path.
-fn rewrite_history_oldest_first(path: &Path, entries_oldest_first: &[HistoryEntry]) -> io::Result<()> {
+fn rewrite_history_oldest_first(
+    path: &Path,
+    entries_oldest_first: &[HistoryEntry],
+) -> io::Result<()> {
     let mut bytes = Vec::new();
     for entry in entries_oldest_first {
         let line = serde_json::to_string(entry).map_err(io::Error::other)?;
@@ -455,18 +460,27 @@ mod tests {
         assert!(!b.items[0].custom_title);
         assert!(b.update_auto_title("https://old.example/", "Old — new title"));
         assert_eq!(b.items[0].title, "Old — new title");
-        assert!(!b.update_auto_title("https://old.example/", "  "), "blank ignored");
+        assert!(
+            !b.update_auto_title("https://old.example/", "  "),
+            "blank ignored"
+        );
         assert!(!b.update_auto_title("https://missing.example/", "Nope"));
         b.add("https://b.example/", "Bee", 20);
         assert!(!b.items[1].custom_title);
         assert!(b.rename(2, "Custom Bee"));
         assert!(b.items[1].custom_title);
-        assert!(!b.update_auto_title("https://b.example/", "Page title"), "manual rename wins");
+        assert!(
+            !b.update_auto_title("https://b.example/", "Page title"),
+            "manual rename wins"
+        );
         assert_eq!(b.items[1].title, "Custom Bee");
         b.save(&path).unwrap();
         let raw = fs::read_to_string(&path).unwrap();
         assert!(raw.contains("\"customTitle\": true"), "{raw}");
-        assert!(!raw.contains("\"icon\""), "icons must stay out of bookmarks.json: {raw}");
+        assert!(
+            !raw.contains("\"icon\""),
+            "icons must stay out of bookmarks.json: {raw}"
+        );
         let loaded = Bookmarks::load(&path);
         assert_eq!(loaded, b);
 
@@ -478,7 +492,10 @@ mod tests {
         )
         .unwrap();
         let legacy = Bookmarks::load(&path);
-        assert_eq!(legacy.items[0].icon.as_deref(), Some("data:image/png;base64,AAAA"));
+        assert_eq!(
+            legacy.items[0].icon.as_deref(),
+            Some("data:image/png;base64,AAAA")
+        );
         legacy.save(&path).unwrap();
         assert!(!fs::read_to_string(&path).unwrap().contains("\"icon\""));
         let _ = fs::remove_dir_all(&dir);
@@ -493,7 +510,10 @@ mod tests {
         assert!(icons.set("https://a.example/", Some("data:image/png;base64,AAAA")));
         assert!(!icons.set("https://a.example/", Some("data:image/png;base64,AAAA")));
         assert!(icons.set("https://b.example/", Some("data:image/png;base64,BBBB")));
-        assert_eq!(icons.get("https://a.example/"), Some("data:image/png;base64,AAAA"));
+        assert_eq!(
+            icons.get("https://a.example/"),
+            Some("data:image/png;base64,AAAA")
+        );
         icons.save(&path).unwrap();
         let mut loaded = BookmarkIcons::load(&path);
         assert_eq!(loaded, icons);

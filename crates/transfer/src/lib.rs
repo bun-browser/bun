@@ -60,7 +60,12 @@ const MAX_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
 pub const CONTENTS_KEY: &[&str] = &["settings", "session"];
 /// Directories of the CEF `Default` profile copied into a full snapshot.
 /// Caches (`Cache`, `Code Cache`, GPU caches, ...) are deliberately excluded.
-pub const SNAPSHOT_DIRS: &[&str] = &["Local Storage", "IndexedDB", "Session Storage", "WebStorage"];
+pub const SNAPSHOT_DIRS: &[&str] = &[
+    "Local Storage",
+    "IndexedDB",
+    "Session Storage",
+    "WebStorage",
+];
 /// SQLite history database (copied as a single file after a clean shutdown).
 pub const HISTORY_FILE: &str = "History";
 /// Reserved snapshot storage folder for Bun's own root-level library files
@@ -123,7 +128,7 @@ pub fn to_hex(bytes: &[u8]) -> String {
 
 pub fn from_hex(text: &str) -> Option<Vec<u8>> {
     let bytes = text.as_bytes();
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return None;
     }
     let nibble = |c: u8| -> Option<u8> {
@@ -221,10 +226,13 @@ impl StoredCookie {
     /// URL handed to CEF `CookieManager::set_cookie` for this cookie.
     pub fn host_url(&self) -> String {
         let host = self.domain.trim_start_matches('.').to_ascii_lowercase();
-        let host = if host.is_empty() { "localhost".to_string() } else { host };
-        let secure = self.secure
-            || self.name.starts_with("__Secure-")
-            || self.name.starts_with("__Host-");
+        let host = if host.is_empty() {
+            "localhost".to_string()
+        } else {
+            host
+        };
+        let secure =
+            self.secure || self.name.starts_with("__Secure-") || self.name.starts_with("__Host-");
         let scheme = if secure { "https" } else { "http" };
         let path = if self.path.starts_with('/') {
             self.path.clone()
@@ -355,9 +363,7 @@ fn parse_json<T: for<'de> Deserialize<'de>>(bytes: &[u8], what: &str) -> Res<T> 
 
 fn allowed_session_url(url: &str) -> bool {
     let url = url.trim();
-    url == bun_core::url::NEWTAB_URL
-        || url.starts_with("http://")
-        || url.starts_with("https://")
+    url == bun_core::url::NEWTAB_URL || url.starts_with("http://") || url.starts_with("https://")
 }
 
 fn validate_session(session: &Session) -> Res<()> {
@@ -376,9 +382,7 @@ fn validate_session(session: &Session) -> Res<()> {
         for tab in &window.tabs {
             let url = tab.url.trim();
             if !url.is_empty() && !allowed_session_url(url) {
-                return Err(format!(
-                    "unsupported URL scheme in session tab: {url}"
-                ));
+                return Err(format!("unsupported URL scheme in session tab: {url}"));
             }
         }
     }
@@ -801,7 +805,12 @@ pub fn apply_profile_data(default_dir: &Path, files: &[StorageFile]) -> Res<()> 
             fs::remove_dir_all(&path).map_err(|e| format!("remove {dir}: {e}"))?;
         }
     }
-    for name in [HISTORY_FILE, "History-journal", "History-wal", "History-shm"] {
+    for name in [
+        HISTORY_FILE,
+        "History-journal",
+        "History-wal",
+        "History-shm",
+    ] {
         let path = default_dir.join(name);
         if path.exists() {
             let _ = fs::remove_file(&path);
@@ -898,18 +907,19 @@ mod tests {
     }
 
     fn sample_settings() -> Settings {
-        let mut settings = Settings::default();
-        settings.disabled_sites = vec!["example.org".into()];
-        settings.adblock_enabled = false;
-        settings.ui = UiState {
-            sidebar_side: SidebarSide::Right,
-            sidebar_width: 300,
-            toolbar_height: 50,
-            tab_height: 40,
-            sidebar_shield_widget: true,
-            ..UiState::default()
-        };
-        settings
+        Settings {
+            disabled_sites: vec!["example.org".into()],
+            adblock_enabled: false,
+            ui: UiState {
+                sidebar_side: SidebarSide::Right,
+                sidebar_width: 300,
+                toolbar_height: 50,
+                tab_height: 40,
+                sidebar_shield_widget: true,
+                ..UiState::default()
+            },
+            ..Settings::default()
+        }
     }
 
     fn sample_session() -> Session {
@@ -1022,14 +1032,9 @@ mod tests {
         let settings = sample_settings();
         let session = sample_session();
         let bookmarks_json = br#"{"version":1,"items":[{"id":1,"title":"Example","url":"https://example.org/","createdAt":5}]}"#;
-        let bytes = export_key_with_bookmarks(
-            &settings,
-            &session,
-            Some(bookmarks_json),
-            "0.1.0",
-            42,
-        )
-        .unwrap();
+        let bytes =
+            export_key_with_bookmarks(&settings, &session, Some(bookmarks_json), "0.1.0", 42)
+                .unwrap();
         let bundle = read_key(&bytes).unwrap();
         assert!(bundle.manifest.contents.contains(&"bookmarks".to_string()));
         assert_eq!(bundle.bookmarks.as_deref(), Some(&bookmarks_json[..]));
@@ -1037,14 +1042,9 @@ mod tests {
         assert_eq!(bundle.session, session);
 
         // Malformed bookmarks are rejected both on export and on read.
-        assert!(export_key_with_bookmarks(
-            &settings,
-            &session,
-            Some(b"{broken"),
-            "0.1.0",
-            42
-        )
-        .is_err());
+        assert!(
+            export_key_with_bookmarks(&settings, &session, Some(b"{broken"), "0.1.0", 42).is_err()
+        );
         let entries = read_entries(&bytes).unwrap();
         let tampered: Vec<(String, Vec<u8>)> = entries
             .iter()
@@ -1062,10 +1062,12 @@ mod tests {
 
     #[test]
     fn manifest_uses_camel_case() {
-        let json = serde_json::to_string(&read_manifest(
-            &export_key(&Settings::default(), &sample_session(), "0.1.0", 5).unwrap(),
+        let json = serde_json::to_string(
+            &read_manifest(
+                &export_key(&Settings::default(), &sample_session(), "0.1.0", 5).unwrap(),
+            )
+            .unwrap(),
         )
-        .unwrap())
         .unwrap();
         assert!(json.contains("\"formatVersion\":1"), "{json}");
         assert!(json.contains("\"appVersion\":\"0.1.0\""), "{json}");
@@ -1094,9 +1096,7 @@ mod tests {
             cipher: None,
         };
         let zip = build_zip(
-            &[
-                ("manifest.json".into(), manifest_bytes(&bad).unwrap()),
-            ],
+            &[("manifest.json".into(), manifest_bytes(&bad).unwrap())],
             false,
         )
         .unwrap();
@@ -1239,8 +1239,14 @@ mod tests {
         let mut manifest = read_manifest(&bytes).unwrap();
         manifest.cipher.as_mut().unwrap().m_cost = 10_000_000;
         let outer = vec![
-            ("manifest.json".to_string(), manifest_bytes(&manifest).unwrap()),
-            ("payload.bin".to_string(), entry(&entries, "payload.bin").unwrap().to_vec()),
+            (
+                "manifest.json".to_string(),
+                manifest_bytes(&manifest).unwrap(),
+            ),
+            (
+                "payload.bin".to_string(),
+                entry(&entries, "payload.bin").unwrap().to_vec(),
+            ),
         ];
         let hostile = build_zip(&outer, false).unwrap();
         let err = read_snapshot(&hostile, Some("pw")).unwrap_err();
@@ -1318,8 +1324,14 @@ mod tests {
         fs::write(target.join("Cache/keep"), b"cache").unwrap();
         apply_profile_data(&target, &collected).unwrap();
         assert!(!target.join("Local Storage/leveldb/old.log").exists());
-        assert_eq!(fs::read(target.join("Local Storage/leveldb/000003.log")).unwrap(), b"ls");
-        assert_eq!(fs::read(target.join("IndexedDB/site/CURRENT")).unwrap(), b"idb");
+        assert_eq!(
+            fs::read(target.join("Local Storage/leveldb/000003.log")).unwrap(),
+            b"ls"
+        );
+        assert_eq!(
+            fs::read(target.join("IndexedDB/site/CURRENT")).unwrap(),
+            b"idb"
+        );
         assert_eq!(fs::read(target.join("History")).unwrap(), b"hist");
         // Caches are not part of the snapshot and are left alone.
         assert_eq!(fs::read(target.join("Cache/keep")).unwrap(), b"cache");
@@ -1344,9 +1356,17 @@ mod tests {
         let root = temp_dir("library");
         let profile = root.join("profile");
         fs::create_dir_all(&profile).unwrap();
-        fs::write(profile.join("bookmarks.json"), b"{\"version\":1,\"items\":[]}").unwrap();
+        fs::write(
+            profile.join("bookmarks.json"),
+            b"{\"version\":1,\"items\":[]}",
+        )
+        .unwrap();
         fs::write(profile.join("history.jsonl"), b"line1\n").unwrap();
-        fs::write(profile.join("downloads.json"), b"{\"version\":1,\"items\":[]}").unwrap();
+        fs::write(
+            profile.join("downloads.json"),
+            b"{\"version\":1,\"items\":[]}",
+        )
+        .unwrap();
         let collected = collect_library_files(&profile).unwrap();
         let names: Vec<&str> = collected.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(names.len(), 3);
@@ -1388,7 +1408,10 @@ mod tests {
             bytes: b"new-bookmarks".to_vec(),
         }];
         apply_library_files(&target, &only_bookmarks).unwrap();
-        assert_eq!(fs::read(target.join("bookmarks.json")).unwrap(), b"new-bookmarks");
+        assert_eq!(
+            fs::read(target.join("bookmarks.json")).unwrap(),
+            b"new-bookmarks"
+        );
         assert!(!target.join("history.jsonl").exists());
         assert!(!target.join("downloads.json").exists());
 

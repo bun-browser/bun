@@ -212,7 +212,12 @@ mod tests {
         assert_eq!(l.sidebar, Rect::new(0, 0, SIDEBAR_WIDTH, 800));
         assert_eq!(
             l.content,
-            Rect::new(SIDEBAR_WIDTH, TOOLBAR_HEIGHT, 1280 - SIDEBAR_WIDTH, 800 - TOOLBAR_HEIGHT)
+            Rect::new(
+                SIDEBAR_WIDTH,
+                TOOLBAR_HEIGHT,
+                1280 - SIDEBAR_WIDTH,
+                800 - TOOLBAR_HEIGHT
+            )
         );
         assert_eq!(l.content.x + l.content.w, 1280);
         assert_eq!(l.content.y + l.content.h, 800);
@@ -271,33 +276,77 @@ mod tests {
 
     #[test]
     fn collapsing_works_on_both_sides() {
-        let left = Layout::compute(575, 600, SIDEBAR_WIDTH, TOOLBAR_HEIGHT, 0, SidebarPlacement::Left);
+        let left = Layout::compute(
+            575,
+            600,
+            SIDEBAR_WIDTH,
+            TOOLBAR_HEIGHT,
+            0,
+            SidebarPlacement::Left,
+        );
         assert_eq!(left.sidebar_width, 0);
-        assert_eq!(left.content, Rect::new(0, TOOLBAR_HEIGHT, 575, 600 - TOOLBAR_HEIGHT));
+        assert_eq!(
+            left.content,
+            Rect::new(0, TOOLBAR_HEIGHT, 575, 600 - TOOLBAR_HEIGHT)
+        );
         assert_eq!(left.sidebar, Rect::new(0, 0, 0, 600));
 
-        let right = Layout::compute(575, 600, SIDEBAR_WIDTH, TOOLBAR_HEIGHT, 0, SidebarPlacement::Right);
+        let right = Layout::compute(
+            575,
+            600,
+            SIDEBAR_WIDTH,
+            TOOLBAR_HEIGHT,
+            0,
+            SidebarPlacement::Right,
+        );
         assert_eq!(right.sidebar_width, 0);
-        assert_eq!(right.content, Rect::new(0, TOOLBAR_HEIGHT, 575, 600 - TOOLBAR_HEIGHT));
+        assert_eq!(
+            right.content,
+            Rect::new(0, TOOLBAR_HEIGHT, 575, 600 - TOOLBAR_HEIGHT)
+        );
         assert_eq!(right.sidebar, Rect::new(575, 0, 0, 600));
     }
 
     #[test]
     fn sidebar_collapses_when_content_would_be_too_narrow() {
-        let fits = Layout::compute(576, 600, SIDEBAR_WIDTH, TOOLBAR_HEIGHT, 0, SidebarPlacement::Left);
+        let fits = Layout::compute(
+            576,
+            600,
+            SIDEBAR_WIDTH,
+            TOOLBAR_HEIGHT,
+            0,
+            SidebarPlacement::Left,
+        );
         assert_eq!(fits.sidebar_width, SIDEBAR_WIDTH);
         assert_eq!(fits.content.w, MIN_CONTENT_WIDTH);
 
-        let too_narrow =
-            Layout::compute(575, 600, SIDEBAR_WIDTH, TOOLBAR_HEIGHT, 0, SidebarPlacement::Left);
+        let too_narrow = Layout::compute(
+            575,
+            600,
+            SIDEBAR_WIDTH,
+            TOOLBAR_HEIGHT,
+            0,
+            SidebarPlacement::Left,
+        );
         assert_eq!(too_narrow.sidebar_width, 0);
-        assert_eq!(too_narrow.content, Rect::new(0, TOOLBAR_HEIGHT, 575, 600 - TOOLBAR_HEIGHT));
+        assert_eq!(
+            too_narrow.content,
+            Rect::new(0, TOOLBAR_HEIGHT, 575, 600 - TOOLBAR_HEIGHT)
+        );
     }
 
     #[test]
     fn inset_content_leaves_a_uniform_gap_around_the_page_card() {
         let l = left_layout(1280, 800).inset_content(8);
-        assert_eq!(l.content, Rect::new(SIDEBAR_WIDTH + 8, TOOLBAR_HEIGHT + 8, 1280 - SIDEBAR_WIDTH - 16, 800 - TOOLBAR_HEIGHT - 16));
+        assert_eq!(
+            l.content,
+            Rect::new(
+                SIDEBAR_WIDTH + 8,
+                TOOLBAR_HEIGHT + 8,
+                1280 - SIDEBAR_WIDTH - 16,
+                800 - TOOLBAR_HEIGHT - 16
+            )
+        );
         // The sidebar itself is still full height and unchanged.
         assert_eq!(l.sidebar, Rect::new(0, 0, SIDEBAR_WIDTH, 800));
         // Huge gaps collapse content to zero instead of going negative.
@@ -305,8 +354,14 @@ mod tests {
         assert_eq!(tiny.content.w, 0);
         assert_eq!(tiny.content.h, 0);
         // Zero/negative gap is a no-op.
-        assert_eq!(left_layout(1000, 600).inset_content(0).content, left_layout(1000, 600).content);
-        assert_eq!(left_layout(1000, 600).inset_content(-5).content, left_layout(1000, 600).content);
+        assert_eq!(
+            left_layout(1000, 600).inset_content(0).content,
+            left_layout(1000, 600).content
+        );
+        assert_eq!(
+            left_layout(1000, 600).inset_content(-5).content,
+            left_layout(1000, 600).content
+        );
         // Right sidebar: the gap sits on both sides of the page card too.
         let r = Layout::compute(1280, 800, 256, 44, 0, SidebarPlacement::Right).inset_content(8);
         assert_eq!(r.content, Rect::new(8, 52, 1280 - 256 - 16, 800 - 44 - 16));
@@ -314,7 +369,14 @@ mod tests {
 
     #[test]
     fn zero_sized_window_yields_empty_content() {
-        let l = Layout::compute(0, 0, SIDEBAR_WIDTH, TOOLBAR_HEIGHT, TAB_STRIP_HEIGHT, SidebarPlacement::Top);
+        let l = Layout::compute(
+            0,
+            0,
+            SIDEBAR_WIDTH,
+            TOOLBAR_HEIGHT,
+            TAB_STRIP_HEIGHT,
+            SidebarPlacement::Top,
+        );
         assert_eq!(l.ui, Rect::default());
         assert_eq!(l.content, Rect::default());
         assert_eq!(l.sidebar, Rect::default());
@@ -323,7 +385,14 @@ mod tests {
 
     #[test]
     fn tiny_window_is_never_negative() {
-        let l = Layout::compute(100, 20, SIDEBAR_WIDTH, TOOLBAR_HEIGHT, 0, SidebarPlacement::Left);
+        let l = Layout::compute(
+            100,
+            20,
+            SIDEBAR_WIDTH,
+            TOOLBAR_HEIGHT,
+            0,
+            SidebarPlacement::Left,
+        );
         assert_eq!(l.sidebar_width, 0);
         assert_eq!(l.content, Rect::new(0, 20, 100, 0));
         assert!(l.content.is_empty());
@@ -331,7 +400,14 @@ mod tests {
 
     #[test]
     fn negative_inputs_are_clamped() {
-        let l = Layout::compute(-50, -10, SIDEBAR_WIDTH, TOOLBAR_HEIGHT, TAB_STRIP_HEIGHT, SidebarPlacement::Left);
+        let l = Layout::compute(
+            -50,
+            -10,
+            SIDEBAR_WIDTH,
+            TOOLBAR_HEIGHT,
+            TAB_STRIP_HEIGHT,
+            SidebarPlacement::Left,
+        );
         assert_eq!(l.ui, Rect::default());
         assert_eq!(l.content, Rect::default());
     }
@@ -348,9 +424,25 @@ mod tests {
 
     #[test]
     fn invalid_scale_falls_back_to_one() {
-        let l = Layout::for_window(1280, 800, f32::NAN, SIDEBAR_WIDTH, TOOLBAR_HEIGHT, TAB_STRIP_HEIGHT, SidebarPlacement::Left);
+        let l = Layout::for_window(
+            1280,
+            800,
+            f32::NAN,
+            SIDEBAR_WIDTH,
+            TOOLBAR_HEIGHT,
+            TAB_STRIP_HEIGHT,
+            SidebarPlacement::Left,
+        );
         assert_eq!(l.sidebar_width, SIDEBAR_WIDTH);
-        let l = Layout::for_window(1280, 800, -2.0, SIDEBAR_WIDTH, TOOLBAR_HEIGHT, TAB_STRIP_HEIGHT, SidebarPlacement::Left);
+        let l = Layout::for_window(
+            1280,
+            800,
+            -2.0,
+            SIDEBAR_WIDTH,
+            TOOLBAR_HEIGHT,
+            TAB_STRIP_HEIGHT,
+            SidebarPlacement::Left,
+        );
         assert_eq!(l.sidebar_width, SIDEBAR_WIDTH);
     }
 }

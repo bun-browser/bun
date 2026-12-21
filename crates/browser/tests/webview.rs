@@ -26,12 +26,22 @@ struct Client {
 
 impl Client {
     async fn start() -> Self {
+        Self::with_profile(None).await
+    }
+
+    async fn with_profile(root: Option<&std::path::Path>) -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_bun-browser"))
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_bun-browser"));
+        if let Some(dir) = root {
+            cmd.arg("--profile-dir").arg(dir);
+        } else {
+            cmd.arg("--ephemeral");
+        }
+        let mut child = cmd
             .env("TEMP", temp.path())
             .env("TMP", temp.path())
             .env("TMPDIR", temp.path())
-            .args(["--mcp", "stdio", "--ephemeral"])
+            .args(["--mcp", "stdio"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
@@ -121,6 +131,34 @@ impl Client {
             "temporary WebView profile was left behind"
         );
     }
+}
+
+#[tokio::test]
+async fn persistent_browser_restores_tabs_without_network_until_selection() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let base = fixture().await;
+    let url = format!("{base}/one");
+    let mut client = Client::with_profile(Some(root)).await;
+    client.text("open_url", json!({"url":url})).await;
+    client.finish().await;
+    assert!(root.join("bun.sqlite3").is_file());
+    let mut client = Client::with_profile(Some(root)).await;
+    let tabs = client.tabs().await;
+    assert_eq!(tabs.len(), 1);
+    assert_eq!(tabs[0]["url"], url);
+    assert_eq!(tabs[0]["suspended"], true);
+    let db = bun_browser::profile::Profile::open(root).unwrap();
+    assert_eq!(db.history(10).unwrap().len(), 1);
+    client
+        .text("select_tab", json!({"tab_id":tabs[0]["id"]}))
+        .await;
+    assert_eq!(
+        client.text("get_text", json!({"selector":"h1"})).await,
+        "Привет, Bun"
+    );
+    client.finish().await;
+    assert_eq!(db.history(10).unwrap().len(), 2);
 }
 
 async fn fixture() -> String {

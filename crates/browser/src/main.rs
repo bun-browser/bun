@@ -2,7 +2,7 @@
 
 use anyhow::{bail, ensure, Context, Result};
 use bun_automation::{channel, web_url};
-use bun_browser::ui;
+use bun_browser::{profile::Profile, service::LocalService, ui};
 use std::path::PathBuf;
 
 const HELP: &str = "bun-browser [--ephemeral | --profile-dir DIR] [--mcp stdio | --mcp http [--port PORT]] [--] [URL]";
@@ -90,6 +90,8 @@ fn run() -> Result<()> {
         .thread_name("bun-io")
         .build()?;
     let _guard = runtime.enter();
+    let profile = Profile::open(&root)?;
+    let service = runtime.block_on(LocalService::start(&profile))?;
     let (commands, inbox) = channel();
     let automation = options.transport.is_some();
     #[cfg(feature = "MCP-server")]
@@ -116,7 +118,13 @@ fn run() -> Result<()> {
     }
     #[cfg(not(feature = "MCP-server"))]
     drop(commands);
-    ui::launch(root, temp, options.url, automation.then_some(inbox))
+    ui::launch(
+        profile,
+        service,
+        temp,
+        options.url,
+        automation.then_some(inbox),
+    )
 }
 
 fn main() -> std::process::ExitCode {

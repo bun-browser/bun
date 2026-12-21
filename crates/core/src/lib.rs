@@ -38,11 +38,7 @@ impl ProfilePaths {
     /// Example: `base = C:\Users\x\AppData\Local`, `profile = "default"` gives
     /// `...\AppData\Local\Bun\profiles\default\{cache,data,logs}`.
     pub fn under(base: impl AsRef<Path>, profile: &str) -> Self {
-        let root = base
-            .as_ref()
-            .join(APP_DIR)
-            .join("profiles")
-            .join(profile);
+        let root = base.as_ref().join(APP_DIR).join("profiles").join(profile);
         Self {
             cache: root.join("cache"),
             data: root.join("data"),
@@ -95,7 +91,11 @@ fn default_base_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()).map(PathBuf::from))
+        .or_else(|| {
+            std::env::var_os("XDG_DATA_HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
         .or_else(|| {
             std::env::var_os("HOME")
                 .filter(|v| !v.is_empty())

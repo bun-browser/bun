@@ -136,7 +136,12 @@ impl Tabs {
         load_active: bool,
     ) -> Result<()> {
         let mut restored = Vec::new();
-        for saved in session.tabs.iter().take(500) {
+        let available = if replace {
+            500
+        } else {
+            500 - self.entries.len()
+        };
+        for saved in session.tabs.iter().take(available) {
             if internal(&saved.url) || web_url(&saved.url).is_ok() {
                 restored.push(Entry::new(
                     self.next,
@@ -453,11 +458,12 @@ impl Tabs {
         }
     }
 
-    pub fn title(&mut self, view: ViewId, title: String) {
-        if let Some(entry) = self.source(view) {
-            if !title.trim().is_empty() {
-                entry.info.title = title;
-            }
+    pub fn title(&mut self, view: ViewId, title: String) -> Option<&Tab> {
+        let entry = self.source(view)?;
+        if title.trim().is_empty() || title == entry.info.title {
+            return None;
         }
+        entry.info.title = title;
+        Some(&entry.info)
     }
 }

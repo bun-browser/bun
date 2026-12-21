@@ -242,7 +242,10 @@ mod tests {
         assert_eq!(window.tabs.len(), 2);
         assert_eq!(window.tabs[1].title, "Rust");
         let placement = window.window.unwrap();
-        assert_eq!((placement.x, placement.w, placement.maximized), (10, 1280, true));
+        assert_eq!(
+            (placement.x, placement.w, placement.maximized),
+            (10, 1280, true)
+        );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

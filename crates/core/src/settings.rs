@@ -51,36 +51,8 @@ pub const DEFAULT_LANGUAGE: &str = "system";
 /// The 30 supported UI/documentation locales (the 30 most widely used
 /// languages of the world, matching `assets/locales`).
 pub const SUPPORTED_LANGUAGES: [&str; 30] = [
-    "en",
-    "zh-CN",
-    "hi",
-    "es",
-    "ar",
-    "fr",
-    "bn",
-    "ru",
-    "pt-BR",
-    "ur",
-    "id",
-    "de",
-    "ja",
-    "sw",
-    "mr",
-    "te",
-    "tr",
-    "ta",
-    "ko",
-    "vi",
-    "fa",
-    "it",
-    "th",
-    "pl",
-    "uk",
-    "nl",
-    "ms",
-    "fil",
-    "gu",
-    "kn",
+    "en", "zh-CN", "hi", "es", "ar", "fr", "bn", "ru", "pt-BR", "ur", "id", "de", "ja", "sw", "mr",
+    "te", "tr", "ta", "ko", "vi", "fa", "it", "th", "pl", "uk", "nl", "ms", "fil", "gu", "kn",
 ];
 
 /// Normalises a language preference: `system`, a supported locale code
@@ -251,7 +223,9 @@ impl UiState {
         self.toolbar_height = self
             .toolbar_height
             .clamp(TOOLBAR_HEIGHT_RANGE.0, TOOLBAR_HEIGHT_RANGE.1);
-        self.tab_height = self.tab_height.clamp(TAB_HEIGHT_RANGE.0, TAB_HEIGHT_RANGE.1);
+        self.tab_height = self
+            .tab_height
+            .clamp(TAB_HEIGHT_RANGE.0, TAB_HEIGHT_RANGE.1);
         self.accent_color = normalize_accent_color(&self.accent_color);
         self
     }
@@ -324,9 +298,8 @@ pub struct NetworkSettings {
 impl Default for NetworkSettings {
     fn default() -> Self {
         Self {
-            // DoH via Quad9 is enabled by default (with a marked fallback to
-            // system DNS if the resolver is unreachable).
-            doh_enabled: true,
+            // External resolvers require an explicit choice in this profile.
+            doh_enabled: false,
             doh_provider: DohProvider::Quad9,
             doh_url: String::new(),
             doh_strict: false,
@@ -457,18 +430,22 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn sanitized(self) -> Self {
+        Self {
+            ui: self.ui.sanitized(),
+            language: normalize_language(&self.language),
+            network: self.network.sanitized(),
+            updates: self.updates.sanitized(),
+            ..self
+        }
+    }
+
     /// Loads settings; a missing, unreadable or malformed file yields defaults.
     pub fn load(path: &Path) -> Settings {
         std::fs::read(path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).ok())
-            .map(|settings: Settings| Settings {
-                ui: settings.ui.sanitized(),
-                language: normalize_language(&settings.language),
-                network: settings.network.sanitized(),
-                updates: settings.updates.sanitized(),
-                ..settings
-            })
+            .map(Settings::sanitized)
             .unwrap_or_default()
     }
 
@@ -543,13 +520,22 @@ mod tests {
         assert_eq!(normalize_language("tl"), "fil");
         assert_eq!(normalize_language("klingon"), "system");
         assert_eq!(normalize_language(""), "system");
-        assert!(s.network.doh_enabled);
+        assert!(
+            !s.network.doh_enabled,
+            "a new profile must not opt in to an external resolver"
+        );
         assert_eq!(s.network.doh_provider, DohProvider::Quad9);
         assert!(!s.network.doh_strict);
         assert!(s.network.doh_url.is_empty());
-        assert_eq!(normalize_doh_url("https://dns.example/dns-query"), "https://dns.example/dns-query");
+        assert_eq!(
+            normalize_doh_url("https://dns.example/dns-query"),
+            "https://dns.example/dns-query"
+        );
         assert_eq!(normalize_doh_url("http://dns.example/dns-query"), "");
-        assert_eq!(normalize_doh_url(" https://dns.example/q "), "https://dns.example/q");
+        assert_eq!(
+            normalize_doh_url(" https://dns.example/q "),
+            "https://dns.example/q"
+        );
         assert_eq!(normalize_doh_url("https://"), "");
         let custom = NetworkSettings {
             doh_provider: DohProvider::Custom,
@@ -570,23 +556,54 @@ mod tests {
     #[test]
     fn search_engines_serialise_and_build_prefixes() {
         let engines = [
-            (SearchEngine::Google, "google", "https://www.google.com/search?q="),
-            (SearchEngine::DuckDuckGo, "duckDuckGo", "https://duckduckgo.com/?q="),
-            (SearchEngine::Startpage, "startpage", "https://www.startpage.com/sp/search?query="),
-            (SearchEngine::Swisscows, "swisscows", "https://swisscows.com/en/web?query="),
-            (SearchEngine::Perplexity, "perplexity", "https://www.perplexity.ai/search?q="),
-            (SearchEngine::YahooJapan, "yahooJapan", "https://search.yahoo.co.jp/search?p="),
+            (
+                SearchEngine::Google,
+                "google",
+                "https://www.google.com/search?q=",
+            ),
+            (
+                SearchEngine::DuckDuckGo,
+                "duckDuckGo",
+                "https://duckduckgo.com/?q=",
+            ),
+            (
+                SearchEngine::Startpage,
+                "startpage",
+                "https://www.startpage.com/sp/search?query=",
+            ),
+            (
+                SearchEngine::Swisscows,
+                "swisscows",
+                "https://swisscows.com/en/web?query=",
+            ),
+            (
+                SearchEngine::Perplexity,
+                "perplexity",
+                "https://www.perplexity.ai/search?q=",
+            ),
+            (
+                SearchEngine::YahooJapan,
+                "yahooJapan",
+                "https://search.yahoo.co.jp/search?p=",
+            ),
         ];
         for (engine, id, prefix) in engines {
             assert_eq!(serde_json::to_string(&engine).unwrap(), format!("\"{id}\""));
             assert_eq!(engine.search_prefix(), prefix);
             assert!(!engine.name().is_empty());
         }
-        let mut s = Settings::default();
-        s.search_engine = SearchEngine::YahooJapan;
+        let s = Settings {
+            search_engine: SearchEngine::YahooJapan,
+            ..Settings::default()
+        };
         let json = serde_json::to_vec(&s).unwrap();
         assert!(String::from_utf8_lossy(&json).contains("\"search_engine\":\"yahooJapan\""));
-        assert_eq!(serde_json::from_slice::<Settings>(&json).unwrap().search_engine, SearchEngine::YahooJapan);
+        assert_eq!(
+            serde_json::from_slice::<Settings>(&json)
+                .unwrap()
+                .search_engine,
+            SearchEngine::YahooJapan
+        );
     }
 
     #[test]
@@ -642,8 +659,10 @@ mod tests {
 
     #[test]
     fn master_switch_disables_everywhere() {
-        let mut s = Settings::default();
-        s.adblock_enabled = false;
+        let s = Settings {
+            adblock_enabled: false,
+            ..Settings::default()
+        };
         assert!(!s.shield_enabled_for_site("example.com"));
     }
 
@@ -663,16 +682,27 @@ mod tests {
         assert!(serde_json::to_string(&UiState::default())
             .unwrap()
             .contains("\"showSupportButton\":true"));
-        let mut with_bottom = UiState::default();
-        with_bottom.new_tab_button_bottom = true;
-        with_bottom.show_support_button = false;
+        let with_bottom = UiState {
+            new_tab_button_bottom: true,
+            show_support_button: false,
+            ..UiState::default()
+        };
         let bottom_json = serde_json::to_string(&with_bottom).unwrap();
-        assert!(bottom_json.contains("\"newTabButtonBottom\":true"), "{bottom_json}");
-        assert!(bottom_json.contains("\"showSupportButton\":false"), "{bottom_json}");
+        assert!(
+            bottom_json.contains("\"newTabButtonBottom\":true"),
+            "{bottom_json}"
+        );
+        assert!(
+            bottom_json.contains("\"showSupportButton\":false"),
+            "{bottom_json}"
+        );
         // Hiding the support button survives sanitization/serialization.
         let hidden = with_bottom.clone().sanitized();
         assert!(!hidden.show_support_button);
-        assert_eq!(serde_json::from_str::<UiState>(&bottom_json).unwrap(), with_bottom);
+        assert_eq!(
+            serde_json::from_str::<UiState>(&bottom_json).unwrap(),
+            with_bottom
+        );
         let clamped = ui.clone().sanitized();
         assert_eq!(clamped.sidebar_width, SIDEBAR_WIDTH_RANGE.1);
         assert_eq!(clamped.toolbar_height, TOOLBAR_HEIGHT_RANGE.0);
@@ -723,8 +753,14 @@ mod tests {
         assert!(json.contains("\"surfaceStyle\":\"matte\""), "{json}");
         assert!(json.contains("\"pastelMode\":\"light\""), "{json}");
         assert!(!json.contains("showBookmarksBar"), "{json}");
-        assert_eq!(serde_json::to_string(&SurfaceStyle::Ribbed).unwrap(), "\"ribbed\"");
-        assert_eq!(serde_json::to_string(&SurfaceStyle::Glass).unwrap(), "\"glass\"");
+        assert_eq!(
+            serde_json::to_string(&SurfaceStyle::Ribbed).unwrap(),
+            "\"ribbed\""
+        );
+        assert_eq!(
+            serde_json::to_string(&SurfaceStyle::Glass).unwrap(),
+            "\"glass\""
+        );
     }
 
     #[test]
@@ -751,7 +787,10 @@ mod tests {
             .map(|code| code.to_string())
             .collect();
         expected.sort();
-        assert_eq!(files, expected, "locale files must match SUPPORTED_LANGUAGES");
+        assert_eq!(
+            files, expected,
+            "locale files must match SUPPORTED_LANGUAGES"
+        );
 
         fn placeholders(text: &str) -> BTreeSet<String> {
             let mut out = BTreeSet::new();
@@ -762,11 +801,7 @@ mod tests {
                     break;
                 };
                 let name = &after[..end];
-                if !name.is_empty()
-                    && name
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                {
+                if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
                     out.insert(name.to_string());
                 }
                 rest = &after[end + 1..];
@@ -796,8 +831,14 @@ mod tests {
                     .and_then(|value| value.as_str())
                     .unwrap_or_else(|| panic!("{code}: missing string key {key:?}"));
                 let source = en_value.as_str().unwrap();
-                assert!(!text.trim().is_empty(), "{code}: empty translation for {key:?}");
-                assert!(!text.contains("QZX"), "{code}: leaked mask token in {key:?}");
+                assert!(
+                    !text.trim().is_empty(),
+                    "{code}: empty translation for {key:?}"
+                );
+                assert!(
+                    !text.contains("QZX"),
+                    "{code}: leaked mask token in {key:?}"
+                );
                 assert_eq!(
                     placeholders(text),
                     placeholders(source),
@@ -823,8 +864,17 @@ mod tests {
     fn sidebar_side_serialises_as_camel_case_and_defaults_to_top() {
         assert_eq!(SidebarSide::default(), SidebarSide::Top);
         assert_eq!(serde_json::to_string(&SidebarSide::Top).unwrap(), "\"top\"");
-        assert_eq!(serde_json::to_string(&SidebarSide::Left).unwrap(), "\"left\"");
-        assert_eq!(serde_json::to_string(&SidebarSide::Right).unwrap(), "\"right\"");
-        assert_eq!(serde_json::from_str::<SidebarSide>("\"top\"").unwrap(), SidebarSide::Top);
+        assert_eq!(
+            serde_json::to_string(&SidebarSide::Left).unwrap(),
+            "\"left\""
+        );
+        assert_eq!(
+            serde_json::to_string(&SidebarSide::Right).unwrap(),
+            "\"right\""
+        );
+        assert_eq!(
+            serde_json::from_str::<SidebarSide>("\"top\"").unwrap(),
+            SidebarSide::Top
+        );
     }
 }
