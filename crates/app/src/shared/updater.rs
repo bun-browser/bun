@@ -17,10 +17,15 @@ use bam_ipc::{ShellEvent, UpdateStatus};
 use cef::*;
 use serde::Deserialize;
 
-/// Release feed compiled into the browser. Release builds can override it via
-/// `settings.json` → `updates.feedUrl`; dev/test runs can use `BAM_UPDATE_FEED`.
+/// Release feed compiled into the browser (platform-specific manifest).
+/// Release builds can override it via `settings.json` → `updates.feedUrl`;
+/// dev/test runs can use `BAM_UPDATE_FEED`.
+#[cfg(target_os = "windows")]
 pub const BUILTIN_UPDATE_FEED: &str =
-    "https://github.com/bam-browser/bam/releases/latest/download/latest.json";
+    "https://github.com/bam-browser/bam/releases/latest/download/latest-windows.json";
+#[cfg(not(target_os = "windows"))]
+pub const BUILTIN_UPDATE_FEED: &str =
+    "https://github.com/bam-browser/bam/releases/latest/download/latest-linux.json";
 
 const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;

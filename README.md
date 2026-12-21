@@ -885,3 +885,17 @@ Artifacts are written to `dist/linux`:
 - `Bam-<ver>-x86_64.AppImage` — universal single file when `appimagetool` is available (`APPIMAGETOOL=/path/to/appimagetool`).
 
 Linux builds use CEF's `linux-x11` feature and no Windows sandbox bootstrap (CEF runs with `--no-sandbox` on Linux via the app's `no_sandbox` setting); the bundled Tor Expert Bundle for Linux is fetched by `scripts/fetch-tor.sh` (pinned SHA-256) into `vendor/tor-linux`.
+
+## Download and install (GitHub Releases)
+
+Public repository: `https://github.com/bam-browser/bam`. Releases are published by the `Release (Linux)` GitHub Actions workflow on `v*` tags (or manually via `workflow_dispatch`): it builds the bundle on Ubuntu, packages `.run` / `.deb` / `.rpm` / AppImage and uploads them with `latest-linux.json`, `SHA256SUMS` and `install.sh`.
+
+Linux one-line install (per-user, no root):
+
+```
+curl -fsSL https://raw.githubusercontent.com/bam-browser/bam/main/install.sh | bash
+```
+
+Options: `--system` (install `.deb` via apt or `.rpm` via dnf/zypper/yum), `--appimage`, `--version x.y.z`, `--dir <path>`, `--uninstall [--purge]`, `--dry-run`. The script reads `latest-linux.json` from the latest GitHub Release, downloads `BamSetup-<ver>-linux-x86_64.run`, verifies its SHA-256 and runs the installer silently.
+
+The in-browser updater uses `latest-linux.json` on Linux and `latest-windows.json` on Windows (the workflow `scripts/linux/gen-manifests.sh` generates both when the corresponding artifacts are present).
