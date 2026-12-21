@@ -1,9 +1,9 @@
-//! Replaces the icon and version resources of the bundled `bam.exe`.
+//! Replaces the icon and version resources of the bundled `bun.exe`.
 //!
 //! On Windows the sandboxed app is loaded by CEF's generic `bootstrap.exe`
-//! launcher, which `bundle` copies to `bam.exe`. Its PE resources still say
+//! launcher, which `bundle` copies to `bun.exe`. Its PE resources still say
 //! "CEF Bootstrap Application" and carry the CEF icon, so Task Manager (and
-//! Explorer) show the wrong name and no Bam icon. This module rewrites the
+//! Explorer) show the wrong name and no Bun icon. This module rewrites the
 //! icon group, the individual icon images and `VS_VERSIONINFO` in place.
 
 use std::ffi::OsStr;
@@ -172,7 +172,7 @@ fn fixed_file_info(version: [u16; 4]) -> Vec<u8> {
     out
 }
 
-/// Builds the complete `VS_VERSIONINFO` resource for Bam.
+/// Builds the complete `VS_VERSIONINFO` resource for Bun.
 fn version_info(version: &str) -> Vec<u8> {
     let mut parts = version.split('.').map(|part| part.parse::<u16>().unwrap_or(0));
     let numbers = [
@@ -187,13 +187,13 @@ fn version_info(version: &str) -> Vec<u8> {
     );
     let fixed = fixed_file_info(numbers);
     let strings = version_table(&[
-        ("CompanyName", "Bam"),
-        ("FileDescription", "Bam"),
+        ("CompanyName", "Bun"),
+        ("FileDescription", "Bun"),
         ("FileVersion", &version_text),
-        ("InternalName", "Bam"),
-        ("LegalCopyright", "Copyright © 2026 Bam"),
-        ("OriginalFilename", "bam.exe"),
-        ("ProductName", "Bam"),
+        ("InternalName", "Bun"),
+        ("LegalCopyright", "Copyright © 2026 Bun"),
+        ("OriginalFilename", "bun.exe"),
+        ("ProductName", "Bun"),
         ("ProductVersion", &version_text),
     ]);
     let translation = version_node(
@@ -272,7 +272,7 @@ unsafe extern "system" fn collect_languages(
 }
 
 /// Rewrites the executable's icon group, icon images and version info so the
-/// file identifies itself as Bam everywhere Windows reads PE resources.
+/// file identifies itself as Bun everywhere Windows reads PE resources.
 pub fn brand_executable(exe: &Path, ico: &Path) -> Result<(), String> {
     let ico_bytes =
         std::fs::read(ico).map_err(|err| format!("failed to read {}: {err}", ico.display()))?;
@@ -406,7 +406,7 @@ mod tests {
     #[test]
     fn parses_real_ico_and_builds_group() {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
-        let bytes = std::fs::read(repo.join("ui").join("public").join("bam.ico")).unwrap();
+        let bytes = std::fs::read(repo.join("ui").join("public").join("bun.ico")).unwrap();
         let images = parse_ico(&bytes).unwrap();
         assert!(images.len() >= 4);
         let group = icon_group(&images);
@@ -433,7 +433,7 @@ mod tests {
                 .collect::<Vec<_>>(),
         );
         assert!(text.contains("FileDescription"));
-        assert!(text.contains("Bam"));
+        assert!(text.contains("Bun"));
         assert!(text.contains("0.1.0.0"));
     }
 }

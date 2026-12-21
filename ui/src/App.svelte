@@ -159,7 +159,7 @@
     void send({ type: 'startElementPicker' })
   }
 
-  // ── Bam Extensions ──────────────────────────────────────────────────────
+  // ── Bun Extensions ──────────────────────────────────────────────────────
   let extensions = $state<ExtensionInfo[]>([])
   let installPrompt = $state<ExtensionInstallPrompt | null>(null)
 
@@ -492,7 +492,7 @@
       group: 'Network & DNS',
       kind: 'network',
       label: 'Secure DNS (DoH)',
-      hint: "Resolve hostnames over HTTPS (DNS-over-HTTPS) through Bam's local router. Protects DNS queries from your network provider; it does not hide your IP address.",
+      hint: "Resolve hostnames over HTTPS (DNS-over-HTTPS) through Bun's local router. Protects DNS queries from your network provider; it does not hide your IP address.",
       keywords: 'doh dns https quad9 cloudflare google secure dns network resolver privacy',
     },
     {
@@ -669,7 +669,7 @@
       kind: 'status',
       label: 'Version',
       hint: '0.1',
-      status: 'Bam 0.1',
+      status: 'Bun 0.1',
       tone: 'ok',
       keywords: 'version about',
     },
@@ -866,22 +866,22 @@
   )
 
   onMount(() => {
-    window.__bamEmit = (event: ShellEvent) => applyEvent(event)
-    window.__bamFocusOmnibox = () => focusOmnibox()
-    window.__bamOpenSettings = (tab: string) => openSettingsFromShell(tab)
-    window.__bamMenuClosed = () => {
+    window.__bunEmit = (event: ShellEvent) => applyEvent(event)
+    window.__bunFocusOmnibox = () => focusOmnibox()
+    window.__bunOpenSettings = (tab: string) => openSettingsFromShell(tab)
+    window.__bunMenuClosed = () => {
       menuOpen = false
       lastMenuClosedAt = performance.now()
     }
-    window.__bamToggleBookmarks = () => toggleBookmarksPanel()
-    window.__bamBookmarksClosed = () => {
+    window.__bunToggleBookmarks = () => toggleBookmarksPanel()
+    window.__bunBookmarksClosed = () => {
       bookmarksOpen = false
       lastBookmarksClosedAt = performance.now()
     }
-    window.__bamFullscreen = (on: boolean) => {
+    window.__bunFullscreen = (on: boolean) => {
       fullscreen = on
     }
-    window.__bamOpenPage = (page: string) => openPageFromShell(page)
+    window.__bunOpenPage = (page: string) => openPageFromShell(page)
     window.addEventListener('keydown', onGlobalKeydown)
     window.addEventListener('pointerdown', onWindowPointerDown)
     // The welcome flag is consumed once per window load; remove it from the
@@ -905,14 +905,14 @@
       if (supportCopiedTimer) clearTimeout(supportCopiedTimer)
       window.removeEventListener('keydown', onGlobalKeydown)
       window.removeEventListener('pointerdown', onWindowPointerDown)
-      window.__bamEmit = undefined
-      window.__bamFocusOmnibox = undefined
-      window.__bamOpenSettings = undefined
-      window.__bamOpenPage = undefined
-      window.__bamMenuClosed = undefined
-      window.__bamToggleBookmarks = undefined
-      window.__bamBookmarksClosed = undefined
-      window.__bamFullscreen = undefined
+      window.__bunEmit = undefined
+      window.__bunFocusOmnibox = undefined
+      window.__bunOpenSettings = undefined
+      window.__bunOpenPage = undefined
+      window.__bunMenuClosed = undefined
+      window.__bunToggleBookmarks = undefined
+      window.__bunBookmarksClosed = undefined
+      window.__bunFullscreen = undefined
     }
   })
 
@@ -1063,7 +1063,7 @@
 
   function updateStatusText(): string {
     const status = updateStatus
-    if (!status || status.state === 'idle') return t('Check for a newer version of Bam')
+    if (!status || status.state === 'idle') return t('Check for a newer version of Bun')
     switch (status.state) {
       case 'checking':
         return t('Checking for updates…')
@@ -1122,8 +1122,8 @@
 
   function copyDiagnostics() {
     const lines = [
-      `Bam 0.1${__BAM_DEV__ ? ' (pre-release)' : ''}`,
-      ...(__BAM_DEV__
+      `Bun 0.1${__BUN_DEV__ ? ' (pre-release)' : ''}`,
+      ...(__BUN_DEV__
         ? [
             `Engine: Chromium 156 via CEF 156.7.0`,
             `Interface: Svelte 5 · Rust shell · adblock-rust`,
@@ -1855,7 +1855,7 @@
     // The shell stores the built-in new-tab and support titles in English;
     // always show the localized label for the internal URLs.
     if (tab.url === NEWTAB_URL) return t('New tab')
-    if (tab.url === DONATE_URL) return t('Support Bam')
+    if (tab.url === DONATE_URL) return t('Support Bun')
     if (tab.title && tab.title !== tab.url && tab.title !== NEWTAB_URL) return tab.title
     return tab.url.replace(/^https?:\/\//, '').replace(/\/$/, '')
   }
@@ -1912,12 +1912,12 @@
       ondblclick={() => control('maximizeToggle')}
     >
       <div class="brand">
-        <img class="brand-icon" src="./bam-icon.png" alt="" aria-hidden="true" draggable="false" />
-        <span class="brand-name">Bam</span>
+        <img class="brand-icon" src="./bun-icon.png" alt="" aria-hidden="true" draggable="false" />
+        <span class="brand-name">Bun</span>
         {#if ephemeral}
           <span
             class="ephemeral-pill"
-            title={t('Ephemeral profile — changes are discarded when Bam closes')}
+            title={t('Ephemeral profile — changes are discarded when Bun closes')}
           >{t('Ephemeral')}</span>
         {/if}
       </div>
@@ -2045,8 +2045,8 @@
             {#if ui.showSupportButton}
               <button
                 class="support-corner-btn"
-                aria-label={t('Support Bam')}
-                title={t('Support Bam')}
+                aria-label={t('Support Bun')}
+                title={t('Support Bun')}
                 onclick={openSupport}
               >
                 {@render supportHeartIcon()}
@@ -2103,8 +2103,8 @@
           {#if ui.showSupportButton}
             <button
               class="nav-btn support-top-btn"
-              aria-label={t('Support Bam')}
-              title={t('Support Bam')}
+              aria-label={t('Support Bun')}
+              title={t('Support Bun')}
               onclick={openSupport}
             >
               {@render supportHeartIcon()}
@@ -2279,7 +2279,7 @@
                     <div class="transfer-block">
                       <div class="set-row-text">
                         <span class="set-row-label">{t('Light key — settings, layout, paused sites, bookmarks and open tabs')}</span>
-                        <span class="set-row-hint">{t('A small .bam file without cookies or passwords. Applied immediately, no restart needed.')}</span>
+                        <span class="set-row-hint">{t('A small .bun file without cookies or passwords. Applied immediately, no restart needed.')}</span>
                       </div>
                       <div class="widget-actions">
                         <button class="btn" onclick={pickExportKey}>{t('Export key…')}</button>
@@ -2290,7 +2290,7 @@
                       <div class="transfer-preview">
                         <div class="transfer-preview-head">
                           <span class="transfer-file" title={transferPreview.path}>{transferPreview.fileName}</span>
-                          <span class="set-status ok">{t('Bam {version}', { version: transferPreview.appVersion })}</span>
+                          <span class="set-status ok">{t('Bun {version}', { version: transferPreview.appVersion })}</span>
                         </div>
                         <div class="transfer-meta">
                           <span>{formatTransferDate(transferPreview.createdAt)}</span>
@@ -2377,7 +2377,7 @@
                           </div>
                           <div class="transfer-meta">
                             <span>{formatTransferDate(transferPreview.createdAt)}</span>
-                            <span>{t('Bam {version}', { version: transferPreview.appVersion })}</span>
+                            <span>{t('Bun {version}', { version: transferPreview.appVersion })}</span>
                             <span>{t('Tabs: {n}', { n: transferPreview.counts.tabs })}</span>
                             <span>{t('Cookies: {n}', { n: transferPreview.counts.cookies })}</span>
                             <span>{t('Storage files: {n}', { n: transferPreview.counts.storageFiles })}</span>
@@ -2398,7 +2398,7 @@
                         {:else}
                           <div class="transfer-preview-head">
                             <span class="transfer-file" title={transferPreview.path}>{transferPreview.fileName}</span>
-                            <span class="set-status ok">{t('Bam {version}', { version: transferPreview.appVersion })}</span>
+                            <span class="set-status ok">{t('Bun {version}', { version: transferPreview.appVersion })}</span>
                           </div>
                           <div class="transfer-meta">
                             <span>{formatTransferDate(transferPreview.createdAt)}</span>
@@ -2443,16 +2443,16 @@
                 {:else if !searching && settingsTab === 'about'}
                   <div class="about-hero">
                     <div class="about-logo">
-                      <img src="./bam-logo.png" alt="Bam" draggable="false" />
+                      <img src="./bun-logo.png" alt="Bun" draggable="false" />
                     </div>
                     <div class="about-hero-text">
-                      <h3>Bam</h3>
-                      <span class="about-version">0.1{#if __BAM_DEV__} · Pre-release{/if}</span>
-                      <p>{t('Bam is free software built with care. No account, no telemetry, no cloud.')}</p>
+                      <h3>Bun</h3>
+                      <span class="about-version">0.1{#if __BUN_DEV__} · Pre-release{/if}</span>
+                      <p>{t('Bun is free software built with care. No account, no telemetry, no cloud.')}</p>
                     </div>
                   </div>
                   <div class="set-card about-facts">
-                    {#if __BAM_DEV__}
+                    {#if __BUN_DEV__}
                       <div class="set-row">
                         <div class="set-row-text">
                           <span class="set-row-label">Web engine</span>
@@ -2966,7 +2966,7 @@
                     <p class="privacy-lead">{t('privacy.summaryLead')}</p>
                     <div class="privacy-cols">
                       <div>
-                        <h4>{t('What Bam does')}</h4>
+                        <h4>{t('What Bun does')}</h4>
                         <ul>
                           <li>{t('Shield blocks ads and trackers using bundled filter lists and your own rules.')}</li>
                           <li>{t('Third-party cookies are blocked and tracking opt-out signals (DNT and Global Privacy Control) are sent with requests.')}</li>
@@ -2975,15 +2975,15 @@
                         </ul>
                       </div>
                       <div>
-                        <h4>{t('What Bam does not do')}</h4>
+                        <h4>{t('What Bun does not do')}</h4>
                         <ul>
                           <li>{t('No account, no telemetry, no crash reports and no cloud sync.')}</li>
                           <li>{t('No remote favicons: bookmark icons are fetched once and cached locally.')}</li>
-                          <li>{t('Bam never uploads your history, bookmarks, downloads or filter rules anywhere.')}</li>
+                          <li>{t('Bun never uploads your history, bookmarks, downloads or filter rules anywhere.')}</li>
                         </ul>
                       </div>
                     </div>
-                    <p class="privacy-limit">{t("DNS-over-HTTPS is handled by Bam's local router (Quad9 by default). It protects DNS queries but does not hide your IP address.")}</p>
+                    <p class="privacy-limit">{t("DNS-over-HTTPS is handled by Bun's local router (Quad9 by default). It protects DNS queries but does not hide your IP address.")}</p>
                   </div>
                 {/if}
                 {/if}
@@ -3102,7 +3102,7 @@
               </button>
             </div>
             <div class="ext-note">
-              <span>{t('Bam runs simple extensions with a built-in compatibility layer: content scripts, popups, background pages and storage. Heavy Chrome APIs are not available.')}</span>
+              <span>{t('Bun runs simple extensions with a built-in compatibility layer: content scripts, popups, background pages and storage. Heavy Chrome APIs are not available.')}</span>
               <button class="btn" onclick={openHelp}>{t('Extensions & limitations')}</button>
             </div>
             <div class="library-scroll">
@@ -3110,7 +3110,7 @@
                 <div class="library-empty">
                   <p>{t('No extensions installed.')}</p>
                   <p class="library-empty-sub">
-                    {t('Open chromewebstore.google.com and press “Install in Bam”, or load an unpacked folder / .crx / .zip file. Ad blocking is handled by the built-in Shield.')}
+                    {t('Open chromewebstore.google.com and press “Install in Bun”, or load an unpacked folder / .crx / .zip file. Ad blocking is handled by the built-in Shield.')}
                   </p>
                 </div>
               {:else}
@@ -3167,10 +3167,10 @@
           <div class="donate-inner">
             <div class="support-head">
               <span class="support-head-icon" aria-hidden="true">{@render supportHeartIcon()}</span>
-              <h2 class="support-title">{t('Support Bam')}</h2>
+              <h2 class="support-title">{t('Support Bun')}</h2>
             </div>
             <p class="support-lead">
-              {t('Bam is free and built with care. If you would like to support its development, you can send Bitcoin or Ethereum to one of the addresses below.')}
+              {t('Bun is free and built with care. If you would like to support its development, you can send Bitcoin or Ethereum to one of the addresses below.')}
             </p>
             <div class="support-grid">
               <div class="support-card">
@@ -3226,11 +3226,11 @@
         <div class="backdrop">
           <div class="backdrop-inner">
             <div class="backdrop-halo" aria-hidden="true"></div>
-            <img class="backdrop-icon" src="./bam-icon.png" alt="" draggable="false" />
-            <h1 class="backdrop-title">Bam</h1>
+            <img class="backdrop-icon" src="./bun-icon.png" alt="" draggable="false" />
+            <h1 class="backdrop-title">Bun</h1>
             <p class="backdrop-tagline">{t('a quiet browser')}</p>
           </div>
-          {#if __BAM_DEV__}
+          {#if __BUN_DEV__}
             <div class="backdrop-foot">CEF 156 · Svelte 5 · Rust shell</div>
           {/if}
         </div>
@@ -3328,7 +3328,7 @@
               </div>
             </div>
             <p class="install-note">
-              {t('Bam runs simple extensions with a built-in compatibility layer: content scripts, popups, background pages and storage. Heavy Chrome APIs are not available.')}
+              {t('Bun runs simple extensions with a built-in compatibility layer: content scripts, popups, background pages and storage. Heavy Chrome APIs are not available.')}
             </p>
           {/if}
           <div class="install-actions">
@@ -3368,10 +3368,10 @@
     <div class="welcome-card" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
       <div class="welcome-hero">
         <div class="welcome-glow" aria-hidden="true"></div>
-        <img class="welcome-logo" src="./bam-logo.png" alt="Bam" draggable="false" />
+        <img class="welcome-logo" src="./bun-logo.png" alt="Bun" draggable="false" />
       </div>
-      <h1 class="welcome-title" id="welcome-title">{t('Welcome to Bam')}</h1>
-      <p class="welcome-lead">{t('Bam is a quiet, fast browser with privacy on by default: no account, no telemetry and no cloud sync.')}</p>
+      <h1 class="welcome-title" id="welcome-title">{t('Welcome to Bun')}</h1>
+      <p class="welcome-lead">{t('Bun is a quiet, fast browser with privacy on by default: no account, no telemetry and no cloud sync.')}</p>
       <div class="welcome-features">
         <div class="welcome-feature">
           <span class="welcome-feature-icon" aria-hidden="true">
@@ -3395,7 +3395,7 @@
           <span>{t('Zen-style sidebar, split view, soft themes and 30 languages.')}</span>
         </div>
       </div>
-      {#if __BAM_DEV__}
+      {#if __BUN_DEV__}
         <p class="welcome-note">This is a pre-release build. Some browser features are intentionally limited.</p>
       {/if}
       <div class="welcome-actions">
@@ -3432,7 +3432,7 @@
   /* Zen-style unified chrome panel in sidebar layouts: the sidebar, toolbar
      and optional bookmarks bar share one surface (tinted by the active theme
      accent), and the page is a rounded card inset by the content gap. The
-     gap/radius mirror bam-shell CONTENT_GAP / CONTENT_RADIUS. */
+     gap/radius mirror bun-shell CONTENT_GAP / CONTENT_RADIUS. */
   .shell.side-left,
   .shell.side-right {
     background: var(--chrome-panel);
@@ -6125,7 +6125,7 @@
     gap: 2px;
   }
 
-  /* ── Bam Extensions ─────────────────────────────────────────────────── */
+  /* ── Bun Extensions ─────────────────────────────────────────────────── */
 
   .ext-tool-btn {
     overflow: visible;

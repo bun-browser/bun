@@ -6,11 +6,11 @@ use crate::settings::SearchEngine;
 
 /// Internal URL of the new-tab page (rendered by the UI browser, no content
 /// browser is attached to such a tab).
-pub const NEWTAB_URL: &str = "bam://newtab";
+pub const NEWTAB_URL: &str = "bun://newtab";
 
 /// Internal URL of the support/donate page (rendered by the UI browser, no
 /// content browser is attached to such a tab).
-pub const DONATE_URL: &str = "bam://donate";
+pub const DONATE_URL: &str = "bun://donate";
 
 /// Search URL prefix of the default engine (Google; see [`SearchEngine`]).
 pub const SEARCH_URL: &str = SearchEngine::Google.search_prefix();
@@ -24,8 +24,8 @@ pub fn normalize_input(input: &str) -> Option<String> {
 
 /// Turns whatever the user typed in the omnibox into a URL to load.
 ///
-/// * `bam://newtab` (and a few spellings) maps to [`NEWTAB_URL`].
-/// * Explicit `http`, `https`, `bam` and `file` schemes are kept (scheme is
+/// * `bun://newtab` (and a few spellings) maps to [`NEWTAB_URL`].
+/// * Explicit `http`, `https`, `bun` and `file` schemes are kept (scheme is
 ///   lower-cased). Any other scheme is treated as a search query, so
 ///   `javascript:...` never reaches the network stack as a URL.
 /// * `localhost`, loopback / IPv4 hosts get `http://`.
@@ -40,10 +40,10 @@ pub fn normalize_input_with(input: &str, engine: SearchEngine) -> Option<String>
     }
 
     let lower = s.to_ascii_lowercase();
-    if matches!(lower.as_str(), "bam://newtab" | "bam://new-tab" | "bam://newtab/" | "bam://") {
+    if matches!(lower.as_str(), "bun://newtab" | "bun://new-tab" | "bun://newtab/" | "bun://") {
         return Some(NEWTAB_URL.to_string());
     }
-    if matches!(lower.as_str(), "bam://donate" | "bam://donate/") {
+    if matches!(lower.as_str(), "bun://donate" | "bun://donate/") {
         return Some(DONATE_URL.to_string());
     }
 
@@ -51,7 +51,7 @@ pub fn normalize_input_with(input: &str, engine: SearchEngine) -> Option<String>
         let scheme = &lower[..pos];
         if is_valid_scheme(scheme) {
             return Some(match scheme {
-                "http" | "https" | "bam" | "file" => format!("{scheme}{}", &s[pos..]),
+                "http" | "https" | "bun" | "file" => format!("{scheme}{}", &s[pos..]),
                 _ => search_url(s, engine),
             });
         }
@@ -200,14 +200,14 @@ mod tests {
 
     #[test]
     fn newtab_spellings() {
-        for input in ["bam://newtab", "  BAM://NewTab ", "bam://new-tab", "bam://"] {
+        for input in ["bun://newtab", "  BUN://NewTab ", "bun://new-tab", "bun://"] {
             assert_eq!(normalize_input(input).as_deref(), Some(NEWTAB_URL), "{input}");
         }
     }
 
     #[test]
     fn donate_spellings() {
-        for input in ["bam://donate", "  BAM://Donate ", "bam://donate/"] {
+        for input in ["bun://donate", "  BUN://Donate ", "bun://donate/"] {
             assert_eq!(normalize_input(input).as_deref(), Some(DONATE_URL), "{input}");
         }
     }
@@ -302,7 +302,7 @@ mod tests {
         assert_eq!(host_of("http://user@sub.example.org/a").as_deref(), Some("sub.example.org"));
         assert_eq!(host_of("https://[::1]:8080/x").as_deref(), Some("[::1]"));
         assert_eq!(host_of("https://example.com").as_deref(), Some("example.com"));
-        assert_eq!(host_of("bam://newtab"), None);
+        assert_eq!(host_of("bun://newtab"), None);
         assert_eq!(host_of("file:///C:/x.html"), None);
         assert_eq!(host_of("not a url"), None);
     }
@@ -316,7 +316,7 @@ mod tests {
         assert_eq!(site_key_of("http://localhost:3000/").as_deref(), Some("localhost"));
         assert_eq!(site_key_of("http://127.0.0.1:8080/").as_deref(), Some("127.0.0.1"));
         assert_eq!(site_key_of("http://192.168.1.20/").as_deref(), Some("192.168.1.20"));
-        assert_eq!(site_key_of("bam://newtab"), None);
+        assert_eq!(site_key_of("bun://newtab"), None);
     }
 
     #[test]

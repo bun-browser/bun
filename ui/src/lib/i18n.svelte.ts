@@ -1,4 +1,4 @@
-// Lightweight reactive i18n for Bam (Svelte 5 runes).
+// Lightweight reactive i18n for Bun (Svelte 5 runes).
 //
 // * Catalogues live in `src/i18n/locales/<code>.json`; keys are the English
 //   UI text for interface strings and semantic ids for the built-in guide.

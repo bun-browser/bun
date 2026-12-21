@@ -13,18 +13,18 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use bam_core::session::Session;
-use bam_core::settings::Settings;
-use bam_ipc::{ShellEvent, TransferCounts, TransferPreview, TransferStatus};
-use bam_transfer::{Manifest, SnapshotPayload, StoredCookie, TransferKind};
+use bun_core::session::Session;
+use bun_core::settings::Settings;
+use bun_ipc::{ShellEvent, TransferCounts, TransferPreview, TransferStatus};
+use bun_transfer::{Manifest, SnapshotPayload, StoredCookie, TransferKind};
 use cef::*;
 
 use super::{bridge, host, tabs, window};
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-const CEF_UNIX_EPOCH_OFFSET: i64 = bam_transfer::CEF_UNIX_EPOCH_OFFSET;
+const CEF_UNIX_EPOCH_OFFSET: i64 = bun_transfer::CEF_UNIX_EPOCH_OFFSET;
 const MAX_KEPT_BACKUPS: usize = 3;
-/// Refuse absurdly large user-selected `.bam` files before reading them into
+/// Refuse absurdly large user-selected `.bun` files before reading them into
 /// memory (the archive reader itself caps uncompressed data at 1 GiB).
 const MAX_TRANSFER_FILE_BYTES: u64 = 1024 * 1024 * 1024 + 32 * 1024 * 1024;
 const MAX_PENDING_COOKIES_BYTES: u64 = 64 * 1024 * 1024;
@@ -58,7 +58,7 @@ struct PendingImport {
 static PENDING_EXPORT: Mutex<Option<PendingExport>> = Mutex::new(None);
 static PENDING_IMPORT: Mutex<Option<PendingImport>> = Mutex::new(None);
 /// Previewed settings key waiting for `ApplyKey`.
-static LAST_KEY: Mutex<Option<bam_transfer::KeyBundle>> = Mutex::new(None);
+static LAST_KEY: Mutex<Option<bun_transfer::KeyBundle>> = Mutex::new(None);
 /// Picked snapshot file waiting for a password (`DecryptSnapshot`).
 static LAST_SNAPSHOT_FILE: Mutex<Option<(PathBuf, Vec<u8>)>> = Mutex::new(None);
 /// Decrypted snapshot waiting for `ConfirmImportSnapshot`.
@@ -103,7 +103,7 @@ struct PersistedStatus {
 }
 
 fn status_path() -> PathBuf {
-    bam_core::ProfilePaths::active().root.join("transfer-state.json")
+    bun_core::ProfilePaths::active().root.join("transfer-state.json")
 }
 
 fn emit_status(ok: bool, message: &str, path: Option<&Path>, persist: bool) {
@@ -119,10 +119,10 @@ fn emit_status(ok: bool, message: &str, path: Option<&Path>, persist: bool) {
             ok,
             message: message.to_string(),
             path: path_string.clone(),
-            at: bam_transfer::unix_now(),
+            at: bun_transfer::unix_now(),
         };
         if let Ok(bytes) = serde_json::to_vec_pretty(&state) {
-            let _ = bam_transfer::write_file_atomic(&status_path(), &bytes);
+            let _ = bun_transfer::write_file_atomic(&status_path(), &bytes);
         }
     }
     bridge::broadcast(ShellEvent::TransferStatus {
@@ -369,7 +369,7 @@ fn stored_to_cef_cookie(cookie: &StoredCookie) -> Cookie {
         Some("strict") => CookieSameSite::STRICT_MODE,
         _ => CookieSameSite::UNSPECIFIED,
     };
-    let now = bam_transfer::unix_now().saturating_add(CEF_UNIX_EPOCH_OFFSET);
+    let now = bun_transfer::unix_now().saturating_add(CEF_UNIX_EPOCH_OFFSET);
     out.creation = Basetime { val: now };
     out.last_access = Basetime { val: now };
     out
@@ -378,7 +378,7 @@ fn stored_to_cef_cookie(cookie: &StoredCookie) -> Cookie {
 // ── Pending cookie import across the snapshot restart ───────────────────
 
 fn pending_cookies_path() -> PathBuf {
-    bam_core::ProfilePaths::active()
+    bun_core::ProfilePaths::active()
         .root
         .join("pending-cookies.json")
 }
@@ -502,34 +502,34 @@ pub fn cancel_transfer() {
 // ── Settings key (light) ────────────────────────────────────────────────
 
 pub fn pick_export_key() {
-    let default_name = format!("Bam-Key-{}.bam", bam_transfer::date_stamp(bam_transfer::unix_now()));
+    let default_name = format!("Bun-Key-{}.bun", bun_transfer::date_stamp(bun_transfer::unix_now()));
     let Some(path) = window::save_file_dialog(
         host::active_hwnd(),
         "Export settings key",
         &default_name,
-        "Bam key",
-        "*.bam",
+        "Bun key",
+        "*.bun",
     ) else {
         return;
     };
     let settings = tabs::settings_snapshot().unwrap_or_default();
     let session = tabs::session_snapshot().unwrap_or_else(empty_session);
     // The light key also carries the bookmarks list when there is one.
-    let bookmarks_path = bam_core::ProfilePaths::active().root.join("bookmarks.json");
+    let bookmarks_path = bun_core::ProfilePaths::active().root.join("bookmarks.json");
     let bookmarks_bytes = std::fs::read(&bookmarks_path)
         .ok()
         .filter(|bytes| !bytes.is_empty());
     let bookmarks_count = bookmarks_bytes
         .as_deref()
-        .and_then(|bytes| serde_json::from_slice::<bam_core::library::Bookmarks>(bytes).ok())
+        .and_then(|bytes| serde_json::from_slice::<bun_core::library::Bookmarks>(bytes).ok())
         .map(|bookmarks| bookmarks.items.len())
         .unwrap_or(0);
-    let bytes = match bam_transfer::export_key_with_bookmarks(
+    let bytes = match bun_transfer::export_key_with_bookmarks(
         &settings,
         &session,
         bookmarks_bytes.as_deref(),
         APP_VERSION,
-        bam_transfer::unix_now(),
+        bun_transfer::unix_now(),
     ) {
         Ok(bytes) => bytes,
         Err(err) => {
@@ -537,7 +537,7 @@ pub fn pick_export_key() {
             return;
         }
     };
-    match bam_transfer::write_file_atomic(&path, &bytes) {
+    match bun_transfer::write_file_atomic(&path, &bytes) {
         Ok(()) => emit_status(
             true,
             &format!(
@@ -557,8 +557,8 @@ pub fn pick_import_key() {
     let Some(path) = window::open_file_dialog(
         host::active_hwnd(),
         "Import settings key",
-        "Bam key",
-        "*.bam",
+        "Bun key",
+        "*.bun",
     ) else {
         return;
     };
@@ -569,7 +569,7 @@ pub fn pick_import_key() {
             return;
         }
     };
-    match bam_transfer::read_key(&bytes) {
+    match bun_transfer::read_key(&bytes) {
         Ok(bundle) => {
             let preview = build_preview(
                 &path,
@@ -612,10 +612,10 @@ pub fn apply_key(
     if apply_bookmarks {
         if let Some(bytes) = bundle.bookmarks.as_deref() {
             let imported = (|| -> Result<usize, String> {
-                let bookmarks: bam_core::library::Bookmarks = serde_json::from_slice(bytes)
+                let bookmarks: bun_core::library::Bookmarks = serde_json::from_slice(bytes)
                     .map_err(|e| format!("bookmarks: {e}"))?;
-                let path = bam_core::ProfilePaths::active().root.join("bookmarks.json");
-                bam_transfer::write_file_atomic(&path, bytes)?;
+                let path = bun_core::ProfilePaths::active().root.join("bookmarks.json");
+                bun_transfer::write_file_atomic(&path, bytes)?;
                 Ok(bookmarks.items.len())
             })();
             match imported {
@@ -665,15 +665,15 @@ pub fn pick_export_snapshot(password: Option<String>) {
         return;
     };
     let default_name = format!(
-        "Bam-Snapshot-{}.bam",
-        bam_transfer::date_stamp(bam_transfer::unix_now())
+        "Bun-Snapshot-{}.bun",
+        bun_transfer::date_stamp(bun_transfer::unix_now())
     );
     let Some(path) = window::save_file_dialog(
         host::active_hwnd(),
         "Export full snapshot",
         &default_name,
-        "Bam snapshot",
-        "*.bam",
+        "Bun snapshot",
+        "*.bun",
     ) else {
         return;
     };
@@ -710,8 +710,8 @@ pub fn pick_import_snapshot() {
     let Some(path) = window::open_file_dialog(
         host::active_hwnd(),
         "Import full snapshot",
-        "Bam snapshot",
-        "*.bam",
+        "Bun snapshot",
+        "*.bun",
     ) else {
         return;
     };
@@ -722,7 +722,7 @@ pub fn pick_import_snapshot() {
             return;
         }
     };
-    let manifest = match bam_transfer::read_manifest(&bytes) {
+    let manifest = match bun_transfer::read_manifest(&bytes) {
         Ok(manifest) => manifest,
         Err(err) => {
             emit_status(false, &format!("Cannot read this file: {err}"), Some(&path), false);
@@ -756,7 +756,7 @@ pub fn pick_import_snapshot() {
 }
 
 fn finish_snapshot_preview(path: &Path, bytes: &[u8], password: Option<&str>) {
-    match bam_transfer::read_snapshot(bytes, password) {
+    match bun_transfer::read_snapshot(bytes, password) {
         Ok(payload) => {
             let preview = build_preview(
                 path,
@@ -842,7 +842,7 @@ pub fn run_pending_after_shutdown() {
 }
 
 fn finish_export(job: PendingExport) {
-    let profile = bam_core::ProfilePaths::active().clone();
+    let profile = bun_core::ProfilePaths::active().clone();
     let result = (|| -> Result<String, String> {
         let session_bytes = match std::fs::read(profile.session_file()) {
             Ok(bytes) => bytes,
@@ -851,19 +851,19 @@ fn finish_export(job: PendingExport) {
                 serde_json::to_vec_pretty(&session).map_err(|e| format!("session: {e}"))?
             }
         };
-        let default_dir = bam_transfer::cef_default_dir(&profile.data);
-        let mut storage = bam_transfer::collect_profile_data(&default_dir)?;
-        storage.extend(bam_transfer::collect_library_files(&profile.root)?);
-        let bytes = bam_transfer::export_snapshot(
+        let default_dir = bun_transfer::cef_default_dir(&profile.data);
+        let mut storage = bun_transfer::collect_profile_data(&default_dir)?;
+        storage.extend(bun_transfer::collect_library_files(&profile.root)?);
+        let bytes = bun_transfer::export_snapshot(
             &job.settings_json,
             &session_bytes,
             &job.cookies,
             &storage,
             job.password.as_deref(),
             APP_VERSION,
-            bam_transfer::unix_now(),
+            bun_transfer::unix_now(),
         )?;
-        bam_transfer::write_file_atomic(&job.path, &bytes)?;
+        bun_transfer::write_file_atomic(&job.path, &bytes)?;
         Ok(format!(
             "Full snapshot saved: {} cookies, {} storage files{}",
             job.cookies.len(),
@@ -885,14 +885,14 @@ fn finish_export(job: PendingExport) {
 fn backup_dir_name(now: i64) -> String {
     format!(
         "before-import-{}-{:02}",
-        bam_transfer::date_stamp(now),
+        bun_transfer::date_stamp(now),
         now.rem_euclid(60)
     )
 }
 
 fn write_backup_dir(
     dir: &Path,
-    profile: &bam_core::ProfilePaths,
+    profile: &bun_core::ProfilePaths,
     cookies: &[StoredCookie],
 ) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("create backup dir: {e}"))?;
@@ -912,7 +912,7 @@ fn write_backup_dir(
     std::fs::write(dir.join("cookies.json"), cookies_json)
         .map_err(|e| format!("backup cookies: {e}"))?;
     let storage =
-        bam_transfer::collect_profile_data(&bam_transfer::cef_default_dir(&profile.data))?;
+        bun_transfer::collect_profile_data(&bun_transfer::cef_default_dir(&profile.data))?;
     for file in &storage {
         let path = dir.join("storage").join(file.path.replace('/', std::path::MAIN_SEPARATOR_STR));
         if let Some(parent) = path.parent() {
@@ -942,38 +942,38 @@ fn rotate_backups(backups_dir: &Path, keep: usize) {
 }
 
 fn finish_import(job: PendingImport) {
-    let profile = bam_core::ProfilePaths::active().clone();
+    let profile = bun_core::ProfilePaths::active().clone();
     let result = (|| -> Result<String, String> {
-        let default_dir = bam_transfer::cef_default_dir(&profile.data);
+        let default_dir = bun_transfer::cef_default_dir(&profile.data);
         let backups_dir = profile.root.join("backups");
-        let backup_dir = backups_dir.join(backup_dir_name(bam_transfer::unix_now()));
+        let backup_dir = backups_dir.join(backup_dir_name(bun_transfer::unix_now()));
         write_backup_dir(&backup_dir, &profile, &job.backup_cookies)?;
 
         let settings = tabs::sanitize_imported_settings(job.payload.settings.clone());
         let settings_json =
             serde_json::to_vec_pretty(&settings).map_err(|e| format!("settings: {e}"))?;
-        bam_transfer::write_file_atomic(&profile.settings_file(), &settings_json)?;
+        bun_transfer::write_file_atomic(&profile.settings_file(), &settings_json)?;
         let session_json = serde_json::to_vec_pretty(&job.payload.session)
             .map_err(|e| format!("session: {e}"))?;
-        bam_transfer::write_file_atomic(&profile.session_file(), &session_json)?;
+        bun_transfer::write_file_atomic(&profile.session_file(), &session_json)?;
 
         let (library_files, data_files): (Vec<_>, Vec<_>) = job
             .payload
             .storage
             .iter()
             .cloned()
-            .partition(|file| file.path.starts_with(&format!("{}/", bam_transfer::LIBRARY_DIR)));
-        bam_transfer::apply_profile_data(&default_dir, &data_files)?;
+            .partition(|file| file.path.starts_with(&format!("{}/", bun_transfer::LIBRARY_DIR)));
+        bun_transfer::apply_profile_data(&default_dir, &data_files)?;
         // Do not trust the unauthenticated manifest flag here: apply library
         // files only when the (authenticated, when encrypted) storage section
         // actually contains them. A tampered manifest can no longer clear the
         // user's bookmarks/history/downloads.
         if !library_files.is_empty() {
-            bam_transfer::apply_library_files(&profile.root, &library_files)?;
+            bun_transfer::apply_library_files(&profile.root, &library_files)?;
         }
         let cookies_json = serde_json::to_vec_pretty(&job.payload.cookies)
             .map_err(|e| format!("cookies: {e}"))?;
-        bam_transfer::write_file_atomic(&pending_cookies_path(), &cookies_json)?;
+        bun_transfer::write_file_atomic(&pending_cookies_path(), &cookies_json)?;
         rotate_backups(&backups_dir, MAX_KEPT_BACKUPS);
 
         Ok(format!(
@@ -989,7 +989,7 @@ fn finish_import(job: PendingImport) {
     }
 }
 
-/// Starts a fresh Bam process (without `--url` / `--ephemeral`, which would
+/// Starts a fresh Bun process (without `--url` / `--ephemeral`, which would
 /// skip session restore) so the exported/imported state is loaded from disk.
 fn relaunch() {
     let Ok(exe) = std::env::current_exe() else {

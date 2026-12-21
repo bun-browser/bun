@@ -20,7 +20,7 @@
       { action: 'widgets', label: 'Widgets', icon: 'widgets' },
       { action: 'settings', label: 'Settings', shortcut: 'Ctrl+,', icon: 'settings' },
       { action: 'help', label: 'Help & Guide', icon: 'help' },
-      { action: 'about', label: 'About Bam', icon: 'about' },
+      { action: 'about', label: 'About Bun', icon: 'about' },
     ],
     [{ action: 'exit', label: 'Exit', shortcut: 'Alt+F4', icon: 'exit' }],
   ]
@@ -134,8 +134,8 @@
 
 <div class="menu" bind:this={menuEl} role="menu" aria-label={t('Browser menu')}>
   <div class="menu-head">
-    <img class="menu-avatar" src="./bam-icon.png" alt="" draggable="false" />
-    <span class="menu-name">Bam</span>
+    <img class="menu-avatar" src="./bun-icon.png" alt="" draggable="false" />
+    <span class="menu-name">Bun</span>
     <span class="menu-version">{t('a quiet browser')}</span>
   </div>
   <div class="menu-sep" role="separator"></div>

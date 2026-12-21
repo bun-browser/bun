@@ -91,7 +91,7 @@
       color-mix(in srgb, var(--accent) 8%, #181b27) 0%,
       color-mix(in srgb, var(--accent) 6%, #151825) 48%,
       color-mix(in srgb, var(--accent) 3%, #11131c) 100%);
-  /* Rounded page card in side layouts (mirrors bam-shell CONTENT_GAP /
+  /* Rounded page card in side layouts (mirrors bun-shell CONTENT_GAP /
      CONTENT_RADIUS). */
   --content-gap: 8px;
   --content-radius: 16px;

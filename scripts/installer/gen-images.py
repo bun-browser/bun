@@ -1,8 +1,8 @@
-"""Generates the Inno Setup wizard branding images for Bam.
+"""Generates the Inno Setup wizard branding images for Bun.
 
 Run from the repo root:  python scripts/installer/gen-images.py
-Outputs scripts/installer/bam-wizard.png (404x772, 164:314 — one large bunny
-on the Bam backdrop) and scripts/installer/bam-wizard-small.png (256x256,
+Outputs scripts/installer/bun-wizard.png (404x772, 164:314 — one large bunny
+on the Bun backdrop) and scripts/installer/bun-wizard-small.png (256x256,
 square — small header logo nudged right).
 """
 import math
@@ -14,9 +14,9 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 PUBLIC = os.path.join(ROOT, "ui", "public")
 OUT = os.path.dirname(os.path.abspath(__file__))
 
-BG_TOP = (20, 22, 31)       # #14161f (Bam matte dark)
+BG_TOP = (20, 22, 31)       # #14161f (Bun matte dark)
 BG_BOTTOM = (30, 33, 49)    # #1e2131
-ACCENT = (157, 184, 255)    # #9db8ff (Bam default accent)
+ACCENT = (157, 184, 255)    # #9db8ff (Bun default accent)
 
 
 def vertical_gradient(w, h, top, bottom):
@@ -52,23 +52,23 @@ def add_glow(img, cx, cy, radius, color, peak_alpha):
 
 
 def main():
-    # Left panel: a single large bunny glyph on the dark Bam backdrop.
+    # Left panel: a single large bunny glyph on the dark Bun backdrop.
     w, h = 404, 772
     bg = vertical_gradient(w, h, BG_TOP, BG_BOTTOM)
     size = 360
     bg = add_glow(bg, w // 2, h // 2, size // 2 + 120, ACCENT, 34)
 
-    icon = Image.open(os.path.join(PUBLIC, "bam-icon.png")).convert("RGBA")
+    icon = Image.open(os.path.join(PUBLIC, "bun-icon.png")).convert("RGBA")
     icon = icon.resize((size, size), Image.LANCZOS)
     bg.alpha_composite(icon, ((w - size) // 2, (h - size) // 2))
 
     out = bg.convert("RGBA")
-    out.save(os.path.join(OUT, "bam-wizard.png"))
+    out.save(os.path.join(OUT, "bun-wizard.png"))
 
     # The bunny glyph is visually left-heavy (big round head on the left, ears
     # upper-right), so in the top-right corner slot it reads as shifted left.
     # Scale it slightly and nudge it right inside the transparent canvas.
-    source = Image.open(os.path.join(PUBLIC, "bam-icon-256.png")).convert("RGBA")
+    source = Image.open(os.path.join(PUBLIC, "bun-icon-256.png")).convert("RGBA")
     size = round(256 * 0.86)
     scaled = source.resize((size, size), Image.LANCZOS)
     sx0, sy0, sx1, sy1 = scaled.getchannel("A").getbbox()
@@ -78,10 +78,10 @@ def main():
     gy = (256 - glyph_h) // 2
     small = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
     small.alpha_composite(scaled, (gx - sx0, gy - sy0))
-    small.save(os.path.join(OUT, "bam-wizard-small.png"))
+    small.save(os.path.join(OUT, "bun-wizard-small.png"))
 
-    print("generated:", os.path.join(OUT, "bam-wizard.png"))
-    print("generated:", os.path.join(OUT, "bam-wizard-small.png"))
+    print("generated:", os.path.join(OUT, "bun-wizard.png"))
+    print("generated:", os.path.join(OUT, "bun-wizard-small.png"))
 
 
 if __name__ == "__main__":

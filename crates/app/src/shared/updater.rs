@@ -2,8 +2,8 @@
 //!
 //! Fetches a small platform manifest (`latest-windows.json` / `latest-linux.json`),
 //! compares semantic versions and — on request — downloads the new installer,
-//! verifies its SHA-256, launches the installer silently and relaunches Bam afterwards.
-//! All network I/O goes through Bam's local HTTP router (so Tor/DoH settings
+//! verifies its SHA-256, launches the installer silently and relaunches Bun afterwards.
+//! All network I/O goes through Bun's local HTTP router (so Tor/DoH settings
 //! apply); the browser UI never blocks: checks and downloads run on a
 //! background thread and report progress via `UpdateStatus` events.
 
@@ -13,7 +13,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use bam_ipc::{ShellEvent, UpdateStatus};
+use bun_ipc::{ShellEvent, UpdateStatus};
 use cef::*;
 use serde::Deserialize;
 
@@ -21,13 +21,13 @@ use serde::Deserialize;
 /// Manifests live on the dedicated `updates` branch, not among the download
 /// assets on the public Releases page.
 /// Release builds can override it via `settings.json` → `updates.feedUrl`;
-/// dev/test runs can use `BAM_UPDATE_FEED`.
+/// dev/test runs can use `BUN_UPDATE_FEED`.
 #[cfg(target_os = "windows")]
 pub const BUILTIN_UPDATE_FEED: &str =
-    "https://raw.githubusercontent.com/bam-browser/bam/updates/latest-windows.json";
+    "https://raw.githubusercontent.com/bun-browser/bun/updates/latest-windows.json";
 #[cfg(not(target_os = "windows"))]
 pub const BUILTIN_UPDATE_FEED: &str =
-    "https://raw.githubusercontent.com/bam-browser/bam/updates/latest-linux.json";
+    "https://raw.githubusercontent.com/bun-browser/bun/updates/latest-linux.json";
 
 const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
@@ -104,7 +104,7 @@ pub fn emit_status() {
 
 fn feed_url() -> String {
     if super::dev_hooks_enabled() {
-        if let Some(url) = std::env::var_os("BAM_UPDATE_FEED") {
+        if let Some(url) = std::env::var_os("BUN_UPDATE_FEED") {
             let text = url.to_string_lossy().trim().to_string();
             if !text.is_empty() {
                 return text;
@@ -196,7 +196,7 @@ pub fn check_for_updates() {
     }
     set_status(base_status("checking"));
     std::thread::Builder::new()
-        .name("bam-update-check".into())
+        .name("bun-update-check".into())
         .spawn(|| {
             let result = run_check();
             match result {
@@ -286,7 +286,7 @@ pub fn install_update() {
     status.notes = manifest.notes.clone();
     set_status(status);
     std::thread::Builder::new()
-        .name("bam-update-install".into())
+        .name("bun-update-install".into())
         .spawn(move || {
             let result = run_download(&manifest);
             match result {
@@ -300,11 +300,11 @@ pub fn install_update() {
                         status.latest_version = manifest.version.clone();
                         status.progress = 100;
                         set_status(status);
-                        // Windows: Inno Setup's Restart Manager closes Bam
+                        // Windows: Inno Setup's Restart Manager closes Bun
                         // gracefully (saving the session), replaces the files
-                        // and relaunches Bam after the silent install.
+                        // and relaunches Bun after the silent install.
                         // Linux (.run): the installer waits for our PID, then
-                        // replaces the files and relaunches Bam.
+                        // replaces the files and relaunches Bun.
                         #[cfg(not(target_os = "windows"))]
                         {
                             let mut task = QuitForUpdateTask::new();
@@ -361,14 +361,14 @@ fn installer_extension(url: &str) -> &'static str {
 }
 
 fn run_download(manifest: &Manifest) -> Result<PathBuf, String> {
-    let dir = bam_core::ProfilePaths::active().root.join("updates");
+    let dir = bun_core::ProfilePaths::active().root.join("updates");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create updates dir: {e}"))?;
     let safe_version = sanitize_version_for_path(&manifest.version);
     if safe_version.is_empty() {
         return Err("invalid update version".into());
     }
     let setup = dir.join(format!(
-        "BamSetup-{safe_version}.{}",
+        "BunSetup-{safe_version}.{}",
         installer_extension(&manifest.url)
     ));
     let _ = std::fs::remove_file(&setup);
@@ -426,7 +426,7 @@ fn run_download(manifest: &Manifest) -> Result<PathBuf, String> {
 fn launch_installer(setup: &std::path::Path) -> Result<(), String> {
     // Per-user Inno Setup installer: silent, no restart prompt. Because the
     // installer has CloseApplications/RestartApplications enabled, Restart
-    // Manager closes this Bam instance (saving the session) and relaunches it
+    // Manager closes this Bun instance (saving the session) and relaunches it
     // after replacing the files.
     Command::new(setup)
         .args([
@@ -464,11 +464,11 @@ fn launch_installer(setup: &std::path::Path) -> Result<(), String> {
     let exe_dir = current.parent().map(std::path::Path::to_path_buf);
     let system_install = current
         .to_string_lossy()
-        .starts_with("/opt/bam/")
+        .starts_with("/opt/bun/")
         || current.to_string_lossy().starts_with("/usr/");
     if system_install {
         return Err(
-            "Bam is installed as a system package: update it via your package manager".into(),
+            "Bun is installed as a system package: update it via your package manager".into(),
         );
     }
     let mut cmd = Command::new(setup);

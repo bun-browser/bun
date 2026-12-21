@@ -2,7 +2,7 @@
 //
 // * UI -> shell: `window.cefQuery` (injected by CEF's message router in the
 //   browser's render process) carrying JSON `UiCommand`.
-// * shell -> UI: the shell calls `window.__bamEmit(event)` with JSON
+// * shell -> UI: the shell calls `window.__bunEmit(event)` with JSON
 //   `ShellEvent` via ExecuteJavaScript.
 //
 // The types below mirror `crates/ipc/src/lib.rs` (and `UiState` from
@@ -29,7 +29,7 @@ export type SurfaceStyle = 'matte' | 'glass' | 'pastel' | 'ribbed'
 /** Base palette for the pastel finish. */
 export type PastelMode = 'light' | 'dark'
 
-/** Layout preferences (camelCase mirrors `bam_core::settings::UiState`). */
+/** Layout preferences (camelCase mirrors `bun_core::settings::UiState`). */
 export type UiState = {
   sidebarSide: Side
   sidebarWidth: number
@@ -112,7 +112,7 @@ export type TransferCounts = {
   history: boolean
 }
 
-/** Preview of a picked `.bam` transfer file. */
+/** Preview of a picked `.bun` transfer file. */
 export type TransferPreview = {
   kind: 'key' | 'snapshot'
   fileName: string
@@ -173,7 +173,7 @@ export type ShieldConfig = {
   customLists: CustomListInfo[]
 }
 
-/** One installed Bam extension. */
+/** One installed Bun extension. */
 export type ExtensionInfo = {
   id: string
   name: string
@@ -346,29 +346,29 @@ type CefQueryOptions = {
 declare global {
   interface Window {
     cefQuery?: (options: CefQueryOptions) => void
-    __bamEmit?: (event: ShellEvent) => void
-    __bamFocusOmnibox?: () => void
+    __bunEmit?: (event: ShellEvent) => void
+    __bunFocusOmnibox?: () => void
     /** Opens the Settings dialog on a section (called by the shell). */
-    __bamOpenSettings?: (tab: string) => void
+    __bunOpenSettings?: (tab: string) => void
     /** Opens an internal library page: bookmarks / history / downloads. */
-    __bamOpenPage?: (page: string) => void
+    __bunOpenPage?: (page: string) => void
     /** The "⋮" menu popup was closed (called by the shell). */
-    __bamMenuClosed?: () => void
+    __bunMenuClosed?: () => void
     /** Ctrl+B asks the main UI to toggle the bookmarks popup at its button. */
-    __bamToggleBookmarks?: () => void
+    __bunToggleBookmarks?: () => void
     /** The bookmarks popup was closed (called by the shell). */
-    __bamBookmarksClosed?: () => void
+    __bunBookmarksClosed?: () => void
     /** F11 fullscreen was toggled (hide/show the browser chrome). */
-    __bamFullscreen?: (on: boolean) => void
+    __bunFullscreen?: (on: boolean) => void
     /** Find bar popup hooks (called by the shell). */
-    __bamFindFocus?: () => void
-    __bamFindNext?: (direction: number) => void
-    __bamFindResult?: (count: number, active: number, finalUpdate: boolean) => void
+    __bunFindFocus?: () => void
+    __bunFindNext?: (direction: number) => void
+    __bunFindResult?: (count: number, active: number, finalUpdate: boolean) => void
   }
 }
 
-export const NEWTAB_URL = 'bam://newtab'
-export const DONATE_URL = 'bam://donate'
+export const NEWTAB_URL = 'bun://newtab'
+export const DONATE_URL = 'bun://donate'
 
 /** Sends a command to the shell. Resolves even on failure: the UI is a view
  * and must never hang because of a rejected command. */
@@ -385,12 +385,12 @@ export function send(command: UiCommand): Promise<void> {
         request: JSON.stringify(command),
         onSuccess: () => resolve(),
         onFailure: (_code, message) => {
-          console.error('[bam] command failed', command, message)
+          console.error('[bun] command failed', command, message)
           resolve()
         },
       })
     } catch (err) {
-      console.error('[bam] bridge error', err)
+      console.error('[bun] bridge error', err)
       resolve()
     }
   })

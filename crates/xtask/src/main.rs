@@ -1,11 +1,11 @@
 //! Small workspace task runner.
 //!
 //! Usage:
-//!   cargo run -p bam-xtask -- bundle [--release]
+//!   cargo run -p bun-xtask -- bundle [--release]
 //!
-//! `bundle` mirrors what `bundle-cef-app bam -o target/bundle` does from the
+//! `bundle` mirrors what `bundle-cef-app bun -o target/bundle` does from the
 //! upstream cef-rs repo: build the cdylib target, then assemble CEF runtime
-//! files, `bam.dll`, `bam.exe` (the sandbox bootstrap launcher) and the
+//! files, `bun.dll`, `bun.exe` (the sandbox bootstrap launcher) and the
 //! executable manifest under `target/bundle`. The built UI (`ui/dist`,
 //! including the icons) is copied to `target/bundle/ui`, where the loopback
 //! UI server and the window icon loader pick it up.
@@ -40,7 +40,7 @@ fn bundle(release: bool) {
         .join("bundle");
     std::fs::create_dir_all(&out).expect("failed to create target/bundle");
 
-    let exe = match cef::build_util::win::build_bundle(&out, "bam", release) {
+    let exe = match cef::build_util::win::build_bundle(&out, "bun", release) {
         Ok(exe) => exe,
         Err(err) => {
             eprintln!("bundle failed: {err}");
@@ -51,7 +51,7 @@ fn bundle(release: bool) {
     // Never ship build-system or debug artifacts: PDB symbols expose function
     // names/source paths, debug.log leaks local profile paths, and the import
     // library / CMake metadata are only needed while building CEF apps.
-    for stale in ["bam.pdb", "debug.log", "libcef.lib", "CMakeLists.txt", "archive.json"] {
+    for stale in ["bun.pdb", "debug.log", "libcef.lib", "CMakeLists.txt", "archive.json"] {
         let _ = std::fs::remove_file(out.join(stale));
     }
     if let Ok(entries) = std::fs::read_dir(&out) {
@@ -83,7 +83,7 @@ fn bundle(release: bool) {
     let _ = std::fs::remove_file(out.join("dxcompiler.dll"));
 
     // The UI bundle (`ui/dist`) is served by the loopback UI server from
-    // `<bundle>/ui`; `bam.ico` from the same directory becomes the window
+    // `<bundle>/ui`; `bun.ico` from the same directory becomes the window
     // (taskbar) icon.
     let ui_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
@@ -124,7 +124,7 @@ fn bundle(release: bool) {
     // Built-in Tor mode: bundle tor.exe + geoip databases + licenses fetched
     // by scripts/fetch-tor.ps1 (vendor/tor, gitignored). Tor runs as a
     // separate lazily started helper process; nothing Tor-related is linked
-    // into bam.exe/bam.dll.
+    // into bun.exe/bun.dll.
     let tor_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
@@ -164,17 +164,17 @@ fn bundle(release: bool) {
         );
     }
 
-    // The launcher is CEF's generic bootstrap.exe renamed to bam.exe; replace
-    // its CEF icon and version info with Bam's so Task Manager and Explorer
-    // show "Bam" and the bunny icon.
-    let ico = ui_src.join("bam.ico");
+    // The launcher is CEF's generic bootstrap.exe renamed to bun.exe; replace
+    // its CEF icon and version info with Bun's so Task Manager and Explorer
+    // show "Bun" and the bunny icon.
+    let ico = ui_src.join("bun.ico");
     if ico.is_file() {
         if let Err(err) = brand::brand_executable(std::path::Path::new(&exe), &ico) {
-            eprintln!("failed to brand bam.exe: {err}");
+            eprintln!("failed to brand bun.exe: {err}");
             std::process::exit(1);
         }
     } else {
-        eprintln!("warning: {} not found, bam.exe keeps the CEF icon/version", ico.display());
+        eprintln!("warning: {} not found, bun.exe keeps the CEF icon/version", ico.display());
     }
 
     // Third-party license attribution (LICENSES.txt) next to the executable.
@@ -229,7 +229,7 @@ fn bundle(release: bool) {
     let mut args = vec![
         "build".to_string(),
         "--bin".to_string(),
-        "bam_dev".to_string(),
+        "bun_dev".to_string(),
         "--no-default-features".to_string(),
         "--features".to_string(),
         "linux-x11".to_string(),
@@ -259,8 +259,8 @@ fn bundle(release: bool) {
     let profile_dir = target.join(profile);
 
     // Application binary.
-    let src_bin = profile_dir.join("bam_dev");
-    let dst_bin = out.join("bam");
+    let src_bin = profile_dir.join("bun_dev");
+    let dst_bin = out.join("bun");
     std::fs::copy(&src_bin, &dst_bin).unwrap_or_else(|err| {
         eprintln!("cannot copy {}: {err}", src_bin.display());
         std::process::exit(1);

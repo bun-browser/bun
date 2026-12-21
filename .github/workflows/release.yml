@@ -80,10 +80,10 @@ jobs:
       - name: Verify Linux artifacts
         run: |
           set -e
-          test -f "dist/linux/BamSetup-${VERSION}-linux-x86_64.run"
-          test -f "dist/linux/bam_${VERSION}_amd64.deb"
-          test -f "dist/linux/bam-${VERSION}-1.x86_64.rpm"
-          test -f "dist/linux/Bam-${VERSION}-x86_64.AppImage"
+          test -f "dist/linux/BunSetup-${VERSION}-linux-x86_64.run"
+          test -f "dist/linux/bun_${VERSION}_amd64.deb"
+          test -f "dist/linux/bun-${VERSION}-1.x86_64.rpm"
+          test -f "dist/linux/Bun-${VERSION}-x86_64.AppImage"
           ls -lh dist/linux
 
       - name: Upload Linux packages
@@ -91,10 +91,10 @@ jobs:
         with:
           name: linux-dist
           path: |
-            dist/linux/BamSetup-*-linux-x86_64.run
-            dist/linux/bam_*_amd64.deb
-            dist/linux/bam-*-1.x86_64.rpm
-            dist/linux/Bam-*-x86_64.AppImage
+            dist/linux/BunSetup-*-linux-x86_64.run
+            dist/linux/bun_*_amd64.deb
+            dist/linux/bun-*-1.x86_64.rpm
+            dist/linux/Bun-*-x86_64.AppImage
           if-no-files-found: error
 
   windows:
@@ -164,23 +164,23 @@ jobs:
 
           Push-Location scripts\installer
           try {
-            & $iscc "/DAppVersion=$env:VERSION" 'bam.iss'
+            & $iscc "/DAppVersion=$env:VERSION" 'bun.iss'
             if ($LASTEXITCODE -ne 0) { throw "ISCC failed (exit $LASTEXITCODE)" }
           } finally {
             Pop-Location
           }
 
-          $exe = "scripts\installer\Output\BamSetup-$env:VERSION.exe"
+          $exe = "scripts\installer\Output\BunSetup-$env:VERSION.exe"
           if (-not (Test-Path -LiteralPath $exe)) { throw "Installer not found: $exe" }
           New-Item -ItemType Directory -Force -Path dist\windows | Out-Null
-          Move-Item -LiteralPath $exe -Destination "dist\windows\BamSetup-$env:VERSION.exe" -Force
-          Get-Item "dist\windows\BamSetup-$env:VERSION.exe" | Select-Object Name, Length
+          Move-Item -LiteralPath $exe -Destination "dist\windows\BunSetup-$env:VERSION.exe" -Force
+          Get-Item "dist\windows\BunSetup-$env:VERSION.exe" | Select-Object Name, Length
 
       - name: Upload Windows installer
         uses: actions/upload-artifact@v4
         with:
           name: windows-dist
-          path: dist/windows/BamSetup-*.exe
+          path: dist/windows/BunSetup-*.exe
           if-no-files-found: error
 
   publish:
@@ -215,7 +215,7 @@ jobs:
       - name: Generate manifests and checksums
         run: |
           set -e
-          bash scripts/gen-manifests.sh dist/release "${VERSION}" "" bam-browser/bam
+          bash scripts/gen-manifests.sh dist/release "${VERSION}" "" bun-browser/bun
           cat dist/release/latest-linux.json
           cat dist/release/latest-windows.json
           cat dist/release/SHA256SUMS
@@ -263,15 +263,15 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.VERSION }}
-          name: Bam ${{ env.VERSION }}
+          name: Bun ${{ env.VERSION }}
           body_path: ${{ runner.temp }}/release-notes.md
           draft: false
           prerelease: false
           make_latest: true
           fail_on_unmatched_files: false
           files: |
-            dist/release/BamSetup-*.exe
-            dist/release/BamSetup-*-linux-x86_64.run
-            dist/release/bam_*_amd64.deb
-            dist/release/bam-*-1.x86_64.rpm
-            dist/release/Bam-*-x86_64.AppImage
+            dist/release/BunSetup-*.exe
+            dist/release/BunSetup-*-linux-x86_64.run
+            dist/release/bun_*_amd64.deb
+            dist/release/bun-*-1.x86_64.rpm
+            dist/release/Bun-*-x86_64.AppImage

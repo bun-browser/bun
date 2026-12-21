@@ -2,7 +2,7 @@
 //! hosting its own CEF browser, floating above the content browser at the
 //! top-right corner of the page. The page sends `find` / `closeFind` queries;
 //! the shell drives `BrowserHost::find` on the active content browser and
-//! reports `on_find_result` back through `window.__bamFindResult`.
+//! reports `on_find_result` back through `window.__bunFindResult`.
 //!
 //! Each browser window has its own find bar (at most one per window).
 
@@ -130,7 +130,7 @@ fn open(window: WindowId) -> Result<(), String> {
     .set_as_child(host::cef_window(hwnd), &bounds);
     let browser_settings = BrowserSettings::default();
     let url = CefString::from(page_url.as_str());
-    let mut client = host::BamClient::new(host::Role::FindBar(window));
+    let mut client = host::BunClient::new(host::Role::FindBar(window));
     browser_host_create_browser(
         Some(&window_info),
         Some(&mut client),
@@ -156,7 +156,7 @@ pub fn on_browser_created(window: WindowId, browser: Browser) {
             h.was_hidden(0);
             h.set_focus(1);
         }
-        eval_in(Some(&browser), "window.__bamFindFocus && window.__bamFindFocus();");
+        eval_in(Some(&browser), "window.__bunFindFocus && window.__bunFindFocus();");
     } else if let Some(h) = browser.host() {
         // Closed before its browser finished starting.
         window::destroy_child(host::raw_window(h.window_handle()));
@@ -243,14 +243,14 @@ pub fn focus(window: WindowId) {
     if let Some(host) = browser.host() {
         host.set_focus(1);
     }
-    eval_in(Some(&browser), "window.__bamFindFocus && window.__bamFindFocus();");
+    eval_in(Some(&browser), "window.__bunFindFocus && window.__bunFindFocus();");
 }
 
 /// Asks the bar page to step to the next/previous match (`direction` ±1).
 pub fn next(window: WindowId, direction: i32) {
     eval(
         window,
-        &format!("window.__bamFindNext && window.__bamFindNext({direction});"),
+        &format!("window.__bunFindNext && window.__bunFindNext({direction});"),
     );
 }
 
@@ -259,7 +259,7 @@ pub fn on_find_result(window: WindowId, count: i32, active: i32, final_update: b
     eval(
         window,
         &format!(
-            "window.__bamFindResult && window.__bamFindResult({}, {}, {});",
+            "window.__bunFindResult && window.__bunFindResult({}, {}, {});",
             count.max(0),
             active.max(0),
             if final_update { "true" } else { "false" }
@@ -291,7 +291,7 @@ pub fn reposition(window: WindowId) {
     if browser_hwnd != 0 {
         window::move_child(
             browser_hwnd,
-            &bam_shell::Rect {
+            &bun_shell::Rect {
                 x: 0,
                 y: 0,
                 w: width,

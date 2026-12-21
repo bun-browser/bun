@@ -1,14 +1,14 @@
-Bam — Third-Party Notices
+Bun — Third-Party Notices
 =========================
 
-Bam is built on several open-source projects. Their license terms are
+Bun is built on several open-source projects. Their license terms are
 reproduced or referenced below. The full Chromium/CEF credit list is shipped
 alongside the application as CREDITS.html.
 
 
 Chromium and CEF
 ----------------
-Bam embeds the Chromium open-source browser (BSD-style license) through the
+Bun embeds the Chromium open-source browser (BSD-style license) through the
 Chromium Embedded Framework (CEF, BSD license).
 
   Chromium — https://www.chromium.org — BSD 3-Clause License
@@ -76,7 +76,7 @@ This license is available with a FAQ at: https://openfontlicense.org
 
 Filter lists
 ------------
-Bam bundles the following content-filtering lists under their respective
+Bun bundles the following content-filtering lists under their respective
 licenses:
 
   EasyList and EasyPrivacy — https://easylist.to
@@ -87,7 +87,7 @@ licenses:
 
 Tor (Expert Bundle)
 -------------------
-Bam's optional Tor mode launches the Tor Expert Bundle (tor.exe) as a separate
+Bun's optional Tor mode launches the Tor Expert Bundle (tor.exe) as a separate
 helper process; Tor is distributed under the BSD 3-Clause License.
 
   Tor - https://www.torproject.org - BSD 3-Clause License

@@ -1,7 +1,7 @@
 //! Built-in Tor mode.
 //!
 //! Tor runs as a separate, lazily started helper process (`tor.exe` from the
-//! bundled Tor Expert Bundle). Nothing from Tor is linked into Bam: the local
+//! bundled Tor Expert Bundle). Nothing from Tor is linked into Bun: the local
 //! router simply forwards browser connections to the helper's loopback SOCKS5
 //! port. While Tor is disabled no process, thread or socket exists.
 //!
@@ -87,7 +87,7 @@ const TOR_BIN: &str = "tor";
 /// Directory containing the bundled Tor helper (`<exe dir>/tor`).
 fn tor_dir() -> Option<PathBuf> {
     if super::dev_hooks_enabled() {
-        if let Some(dir) = std::env::var_os("BAM_TOR_DIR") {
+        if let Some(dir) = std::env::var_os("BUN_TOR_DIR") {
             let path = PathBuf::from(dir);
             if path.join(TOR_BIN).is_file() {
                 return Some(path);
@@ -100,7 +100,7 @@ fn tor_dir() -> Option<PathBuf> {
 }
 
 fn work_dir() -> PathBuf {
-    bam_core::ProfilePaths::active().root.join("tor")
+    bun_core::ProfilePaths::active().root.join("tor")
 }
 
 fn free_port() -> Result<u16, String> {
@@ -273,7 +273,7 @@ pub fn start() {
     SOCKS_PORT.store(port as u32, Ordering::SeqCst);
     let work = work_dir();
     let spawned = std::thread::Builder::new()
-        .name("bam-tor".into())
+        .name("bun-tor".into())
         .spawn(move || match spawn_tor(gen, port) {
             Ok(child) => {
                 if GENERATION.load(Ordering::SeqCst) != gen {

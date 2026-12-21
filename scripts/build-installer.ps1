@@ -35,7 +35,7 @@ try {
 
   Push-Location (Join-Path $PSScriptRoot 'installer')
   try {
-    & $iscc "/DAppVersion=$appVersion" 'bam.iss'
+    & $iscc "/DAppVersion=$appVersion" 'bun.iss'
     if ($LASTEXITCODE -ne 0) { throw "ISCC failed (exit $LASTEXITCODE)" }
   } finally {
     Pop-Location

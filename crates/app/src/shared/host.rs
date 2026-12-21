@@ -9,7 +9,7 @@ use cef::wrapper::message_router::{
     RendererSideRouter,
 };
 use cef::*;
-use bam_ipc::TabId;
+use bun_ipc::TabId;
 
 use super::tabs::WindowId;
 use super::{adblock, bridge, extensions, findbar, tabs, tor, ui_server, window};
@@ -47,7 +47,7 @@ static EPHEMERAL: AtomicBool = AtomicBool::new(false);
 /// process lifetime.
 static UI_SERVER: OnceLock<ui_server::UiServer> = OnceLock::new();
 
-/// Path of the window icon (`bam.ico` in the UI bundle) used for every window.
+/// Path of the window icon (`bun.ico` in the UI bundle) used for every window.
 static WINDOW_ICON: OnceLock<std::path::PathBuf> = OnceLock::new();
 
 /// Requests the main message loop to stop (CEF loop on Windows, our X11 +
@@ -105,7 +105,7 @@ struct BookmarksPanelState {
     hwnd: isize,
     browser: Option<Browser>,
     browser_hwnd: isize,
-    anchor: bam_ipc::MenuAnchor,
+    anchor: bun_ipc::MenuAnchor,
     /// True when the popup opens below its anchor (Top-layout toolbar button)
     /// instead of above it (bottom-left sidebar button).
     below: bool,
@@ -131,15 +131,15 @@ struct Entry {
 // ── CEF application object ──────────────────────────────────────────────
 
 wrap_app! {
-    pub struct BamApp;
+    pub struct BunApp;
 
     impl App {
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
-            Some(BamBrowserProcessHandler::new())
+            Some(BunBrowserProcessHandler::new())
         }
 
         fn render_process_handler(&self) -> Option<RenderProcessHandler> {
-            Some(BamRenderProcessHandler::new())
+            Some(BunRenderProcessHandler::new())
         }
 
         fn on_before_command_line_processing(
@@ -185,7 +185,7 @@ wrap_app! {
                      PreconnectToSearch,PreconnectToSearchWithProxy,UseDnsHttpsSvcb",
                 )),
             );
-            // Network privacy: all browser traffic goes through Bam's local
+            // Network privacy: all browser traffic goes through Bun's local
             // SOCKS5 router (DoH resolution, no UDP bypass).
             if let Some((socks_port, _)) = super::net_router::ports() {
                 let proxy = format!("socks5://127.0.0.1:{socks_port}");
@@ -211,7 +211,7 @@ wrap_app! {
 }
 
 wrap_browser_process_handler! {
-    struct BamBrowserProcessHandler;
+    struct BunBrowserProcessHandler;
 
     impl BrowserProcessHandler {
         // Chromium copies only a whitelist of switches from the browser command
@@ -259,7 +259,7 @@ fn on_context_initialized() {
     // until the engine reports ready in host.log. The saved Shield
     // configuration (disabled lists, "My filters") is read up front.
     let initial_settings =
-        bam_core::settings::Settings::load(&bam_core::ProfilePaths::active().settings_file());
+        bun_core::settings::Settings::load(&bun_core::ProfilePaths::active().settings_file());
     adblock::init(
         super::resolve_lists_dir(&cmd),
         adblock::ShieldLists {
@@ -272,13 +272,13 @@ fn on_context_initialized() {
     // Session restore: skipped when `--url=` asks for an explicit start page.
     let start_url = super::start_url(&cmd);
     let session = if start_url.is_none() {
-        bam_core::session::Session::load(&tabs::session_file())
+        bun_core::session::Session::load(&tabs::session_file())
     } else {
         None
     };
 
     let ui_dir = super::resolve_ui_dir(&cmd);
-    let _ = WINDOW_ICON.set(ui_dir.join("bam.ico"));
+    let _ = WINDOW_ICON.set(ui_dir.join("bun.ico"));
     let ui_url = match ui_server::start(ui_dir) {
         Ok(server) => {
             let url = server.base_url.clone();
@@ -305,7 +305,7 @@ fn on_context_initialized() {
             Ok(()) => {
                 if welcome {
                     super::welcome::mark_shown();
-                    host_log("welcome screen shown (marked in HKCU\\Software\\Bam)");
+                    host_log("welcome screen shown (marked in HKCU\\Software\\Bun)");
                 }
             }
             Err(err) => {
@@ -339,7 +339,7 @@ fn boot_window(boot: tabs::WindowBoot, log_bounds: bool, welcome: bool) -> Resul
     }
     let width = 1280;
     let height = 800;
-    let hwnd = window::create_main_window(bam_core::APP_NAME, width, height, boot.placement)?;
+    let hwnd = window::create_main_window(bun_core::APP_NAME, width, height, boot.placement)?;
     tabs::attach_window(boot.id, hwnd);
     if let Some(icon) = WINDOW_ICON.get() {
         window::set_window_icon(hwnd, icon);
@@ -370,7 +370,7 @@ fn boot_window(boot: tabs::WindowBoot, log_bounds: bool, welcome: bool) -> Resul
 
     let browser_settings = BrowserSettings::default();
     let url = CefString::from(ui_url.as_str());
-    let mut client = BamClient::new(Role::Ui(boot.id));
+    let mut client = BunClient::new(Role::Ui(boot.id));
     browser_host_create_browser(
         Some(&window_info),
         Some(&mut client),
@@ -413,8 +413,8 @@ pub fn open_window() -> Option<WindowId> {
 }
 
 fn ticker_interval_ms() -> i64 {
-    // Tests shorten the idle timeout with BAM_TAB_IDLE_SECS; poll faster too.
-    if super::dev_hooks_enabled() && std::env::var_os("BAM_TAB_IDLE_SECS").is_some() {
+    // Tests shorten the idle timeout with BUN_TAB_IDLE_SECS; poll faster too.
+    if super::dev_hooks_enabled() && std::env::var_os("BUN_TAB_IDLE_SECS").is_some() {
         2_000
     } else {
         30_000
@@ -432,7 +432,7 @@ fn renderer_router() -> &'static Arc<RendererSideRouter> {
 }
 
 wrap_render_process_handler! {
-    struct BamRenderProcessHandler;
+    struct BunRenderProcessHandler;
 
     impl RenderProcessHandler {
         fn on_context_created(
@@ -473,41 +473,41 @@ wrap_render_process_handler! {
 // ── Browser client & handlers ───────────────────────────────────────────
 
 wrap_client! {
-    pub(super) struct BamClient {
+    pub(super) struct BunClient {
         role: Role,
     }
 
     impl Client {
         fn display_handler(&self) -> Option<DisplayHandler> {
-            Some(BamDisplayHandler::new())
+            Some(BunDisplayHandler::new())
         }
 
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
-            Some(BamLifeSpanHandler::new(self.role))
+            Some(BunLifeSpanHandler::new(self.role))
         }
 
         fn load_handler(&self) -> Option<LoadHandler> {
-            Some(BamLoadHandler::new())
+            Some(BunLoadHandler::new())
         }
 
         fn request_handler(&self) -> Option<RequestHandler> {
-            Some(BamRequestHandler::new())
+            Some(BunRequestHandler::new())
         }
 
         fn keyboard_handler(&self) -> Option<KeyboardHandler> {
-            Some(BamKeyboardHandler::new())
+            Some(BunKeyboardHandler::new())
         }
 
         fn permission_handler(&self) -> Option<PermissionHandler> {
-            Some(BamPermissionHandler::new())
+            Some(BunPermissionHandler::new())
         }
 
         fn download_handler(&self) -> Option<DownloadHandler> {
-            Some(BamDownloadHandler::new())
+            Some(BunDownloadHandler::new())
         }
 
         fn find_handler(&self) -> Option<FindHandler> {
-            Some(BamFindHandler::new())
+            Some(BunFindHandler::new())
         }
 
         fn on_process_message_received(
@@ -528,7 +528,7 @@ wrap_client! {
 }
 
 wrap_find_handler! {
-    struct BamFindHandler;
+    struct BunFindHandler;
 
     impl FindHandler {
         fn on_find_result(
@@ -552,7 +552,7 @@ wrap_find_handler! {
 }
 
 wrap_display_handler! {
-    struct BamDisplayHandler;
+    struct BunDisplayHandler;
 
     impl DisplayHandler {
         fn on_title_change(&self, browser: Option<&mut Browser>, title: Option<&CefString>) {
@@ -579,7 +579,7 @@ wrap_display_handler! {
 }
 
 wrap_load_handler! {
-    struct BamLoadHandler;
+    struct BunLoadHandler;
 
     impl LoadHandler {
         fn on_loading_state_change(
@@ -639,8 +639,8 @@ wrap_load_handler! {
             // are producing sound are never unloaded. Same-origin iframes are
             // inspected too; cross-origin iframes cannot be reached from here.
             let audible_probe = r#"(function(){
-  if (window.__bamAudibleProbe) return;
-  window.__bamAudibleProbe = true;
+  if (window.__bunAudibleProbe) return;
+  window.__bunAudibleProbe = true;
   function playing(doc) {
     try {
       var els = doc.querySelectorAll('audio,video');
@@ -679,7 +679,7 @@ wrap_load_handler! {
             let audible_code = CefString::from(audible_probe);
             frame.execute_java_script(Some(&audible_code), None, 0);
             // Extensions: matching content scripts and the Chrome Web Store
-            // "Install in Bam" helper.
+            // "Install in Bun" helper.
             extensions::inject_for_page(browser.identifier(), frame, &page_url);
             if !tabs::shield_active_for_url(&page_url) {
                 return;
@@ -700,7 +700,7 @@ wrap_load_handler! {
 }
 
 wrap_request_handler! {
-    struct BamRequestHandler;
+    struct BunRequestHandler;
 
     impl RequestHandler {
         fn on_before_browse(
@@ -739,14 +739,14 @@ wrap_request_handler! {
             _request_initiator: Option<&CefString>,
             _disable_default_handling: Option<&mut i32>,
         ) -> Option<ResourceRequestHandler> {
-            // Network-level ad/tracker blocking (see `BamResourceRequestHandler`).
-            Some(BamResourceRequestHandler::new())
+            // Network-level ad/tracker blocking (see `BunResourceRequestHandler`).
+            Some(BunResourceRequestHandler::new())
         }
     }
 }
 
 wrap_resource_request_handler! {
-    struct BamResourceRequestHandler;
+    struct BunResourceRequestHandler;
 
     impl ResourceRequestHandler {
         fn cookie_access_filter(
@@ -755,7 +755,7 @@ wrap_resource_request_handler! {
             _frame: Option<&mut Frame>,
             _request: Option<&mut Request>,
         ) -> Option<CookieAccessFilter> {
-            Some(BamCookieFilter::new())
+            Some(BunCookieFilter::new())
         }
 
         // Runs on CEF's IO thread, before the request is sent.
@@ -833,7 +833,7 @@ wrap_resource_request_handler! {
 // Third-party cookie blocking: a cookie is only sent/saved when its site
 // (registrable-domain approximation) matches the top-level document's site.
 wrap_cookie_access_filter! {
-    struct BamCookieFilter;
+    struct BunCookieFilter;
 
     impl CookieAccessFilter {
         fn can_send_cookie(
@@ -859,7 +859,7 @@ wrap_cookie_access_filter! {
     }
 }
 
-/// Shared decision for [`BamCookieFilter`]. Runs on the IO thread.
+/// Shared decision for [`BunCookieFilter`]. Runs on the IO thread.
 fn cookie_decision(
     browser: Option<&mut Browser>,
     frame: Option<&mut Frame>,
@@ -894,7 +894,7 @@ fn cookie_decision(
     let Some(top_url) = top_url else {
         return 1;
     };
-    let Some(page_host) = bam_core::url::host_of(&top_url) else {
+    let Some(page_host) = bun_core::url::host_of(&top_url) else {
         return 1;
     };
     let cookie_domain = cookie
@@ -905,8 +905,8 @@ fn cookie_decision(
     if cookie_domain.is_empty() {
         return 1;
     }
-    let page_site = bam_core::url::site_key_from_host(&page_host);
-    let cookie_site = bam_core::url::site_key_from_host(&cookie_domain);
+    let page_site = bun_core::url::site_key_from_host(&page_host);
+    let cookie_site = bun_core::url::site_key_from_host(&cookie_domain);
     if page_site == cookie_site {
         1
     } else {
@@ -917,7 +917,7 @@ fn cookie_decision(
 // Deny-by-default permissions: geolocation, notifications, camera/microphone,
 // MIDI, etc. are refused without prompting; the denial is logged.
 wrap_permission_handler! {
-    struct BamPermissionHandler;
+    struct BunPermissionHandler;
 
     impl PermissionHandler {
         fn on_request_media_access_permission(
@@ -965,7 +965,7 @@ const KEY_ALT: u32 = 0x8;
 
 // Global browser shortcuts (work no matter which browser has focus).
 wrap_keyboard_handler! {
-    struct BamKeyboardHandler;
+    struct BunKeyboardHandler;
 
     impl KeyboardHandler {
         fn on_pre_key_event(
@@ -1066,7 +1066,7 @@ wrap_keyboard_handler! {
                         // current position of its corner/toolbar button).
                         ui_eval(
                             window,
-                            "window.__bamToggleBookmarks && window.__bamToggleBookmarks();",
+                            "window.__bunToggleBookmarks && window.__bunToggleBookmarks();",
                         );
                         return 1;
                     }
@@ -1127,7 +1127,7 @@ wrap_keyboard_handler! {
 }
 
 wrap_life_span_handler! {
-    struct BamLifeSpanHandler {
+    struct BunLifeSpanHandler {
         role: Role,
     }
 
@@ -1165,7 +1165,7 @@ wrap_life_span_handler! {
             _extra_info: Option<&mut Option<DictionaryValue>>,
             _no_javascript_access: Option<&mut i32>,
         ) -> i32 {
-            // target=_blank / window.open: open the URL in a new Bam tab of
+            // target=_blank / window.open: open the URL in a new Bun tab of
             // the same window instead of letting CEF create a popup window.
             // Script-initiated popups without a user gesture are ignored.
             if _user_gesture == 0 {
@@ -1173,7 +1173,7 @@ wrap_life_span_handler! {
             }
             if let Some(url) = target_url {
                 let url = url.to_string();
-                if bam_core::url::normalize_input(&url).is_some() {
+                if bun_core::url::normalize_input(&url).is_some() {
                     let window = browser
                         .as_ref()
                         .map(|b| b.identifier())
@@ -1472,7 +1472,7 @@ fn on_browser_closed(browser: &mut Browser) {
                 }
                 ui_eval(
                     window,
-                    "window.__bamBookmarksClosed && window.__bamBookmarksClosed();",
+                    "window.__bunBookmarksClosed && window.__bunBookmarksClosed();",
                 );
             }
         }
@@ -1492,7 +1492,7 @@ fn on_browser_closed(browser: &mut Browser) {
 /// Toggles the "⋮" menu popup of `window` next to `anchor` (CSS px relative
 /// to the window's UI page). Anchored to the button's bottom-right corner and
 /// clamped to the monitor's work area.
-pub fn toggle_menu(window: WindowId, anchor: bam_ipc::MenuAnchor) {
+pub fn toggle_menu(window: WindowId, anchor: bun_ipc::MenuAnchor) {
     let open = MENUS
         .lock()
         .map(|guard| guard.iter().any(|(id, _)| *id == window))
@@ -1551,7 +1551,7 @@ pub(super) fn popup_page_url(page: &str) -> Option<String> {
     Some(url)
 }
 
-fn open_menu(window: WindowId, anchor: bam_ipc::MenuAnchor) -> Result<(), String> {
+fn open_menu(window: WindowId, anchor: bun_ipc::MenuAnchor) -> Result<(), String> {
     let main = tabs::window_hwnd(window);
     if main == 0 {
         return Err("no window".into());
@@ -1604,7 +1604,7 @@ fn open_menu(window: WindowId, anchor: bam_ipc::MenuAnchor) -> Result<(), String
     .set_as_child(cef_window(hwnd), &bounds);
     let browser_settings = BrowserSettings::default();
     let url = CefString::from(menu_url.as_str());
-    let mut client = BamClient::new(Role::Menu(window));
+    let mut client = BunClient::new(Role::Menu(window));
     browser_host_create_browser(
         Some(&window_info),
         Some(&mut client),
@@ -1637,7 +1637,7 @@ pub fn close_menu(window: WindowId) {
     if state.hwnd != 0 {
         window::destroy_popup_window(state.hwnd);
     }
-    ui_eval(window, "window.__bamMenuClosed && window.__bamMenuClosed();");
+    ui_eval(window, "window.__bunMenuClosed && window.__bunMenuClosed();");
 }
 
 /// Closes the menu popup whose native window is `hwnd` (called from the popup
@@ -1662,7 +1662,7 @@ pub fn close_findbar_by_popup_hwnd(hwnd: isize) {
 
 fn bookmarks_panel_position(
     window: WindowId,
-    anchor: bam_ipc::MenuAnchor,
+    anchor: bun_ipc::MenuAnchor,
     height: i32,
     below: bool,
 ) -> (i32, i32) {
@@ -1698,7 +1698,7 @@ fn bookmarks_panel_position(
 }
 
 /// Toggles the bookmarks popup of `window` anchored to the bottom-left button.
-pub fn toggle_bookmarks_panel(window: WindowId, anchor: bam_ipc::MenuAnchor) {
+pub fn toggle_bookmarks_panel(window: WindowId, anchor: bun_ipc::MenuAnchor) {
     let open = BOOKMARK_PANELS
         .lock()
         .map(|guard| guard.iter().any(|(id, _)| *id == window))
@@ -1712,7 +1712,7 @@ pub fn toggle_bookmarks_panel(window: WindowId, anchor: bam_ipc::MenuAnchor) {
     }
 }
 
-fn open_bookmarks_panel(window: WindowId, anchor: bam_ipc::MenuAnchor) -> Result<(), String> {
+fn open_bookmarks_panel(window: WindowId, anchor: bun_ipc::MenuAnchor) -> Result<(), String> {
     let main = tabs::window_hwnd(window);
     if main == 0 {
         return Err("no window".into());
@@ -1766,7 +1766,7 @@ fn open_bookmarks_panel(window: WindowId, anchor: bam_ipc::MenuAnchor) -> Result
     .set_as_child(cef_window(hwnd), &bounds);
     let browser_settings = BrowserSettings::default();
     let url = CefString::from(page_url.as_str());
-    let mut client = BamClient::new(Role::Bookmarks(window));
+    let mut client = BunClient::new(Role::Bookmarks(window));
     browser_host_create_browser(
         Some(&window_info),
         Some(&mut client),
@@ -1800,7 +1800,7 @@ pub fn close_bookmarks_panel(window: WindowId) {
     }
     ui_eval(
         window,
-        "window.__bamBookmarksClosed && window.__bamBookmarksClosed();",
+        "window.__bunBookmarksClosed && window.__bunBookmarksClosed();",
     );
 }
 
@@ -1847,7 +1847,7 @@ pub fn resize_bookmarks_panel(window: WindowId, height_css: i32) {
     if browser_hwnd != 0 {
         window::move_child(
             browser_hwnd,
-            &bam_shell::Rect {
+            &bun_shell::Rect {
                 x: 0,
                 y: 0,
                 w: width,
@@ -1884,7 +1884,7 @@ pub fn resize_menu(window: WindowId, height_css: i32) {
     if browser_hwnd != 0 {
         window::move_child(
             browser_hwnd,
-            &bam_shell::Rect {
+            &bun_shell::Rect {
                 x: 0,
                 y: 0,
                 w: width,
@@ -1940,7 +1940,7 @@ pub fn start_element_picker(window: WindowId) {
     if !(page_url.starts_with("http://") || page_url.starts_with("https://")) {
         return;
     }
-    let Some(host) = bam_core::url::host_of(&page_url) else {
+    let Some(host) = bun_core::url::host_of(&page_url) else {
         return;
     };
     if host.is_empty() {
@@ -2048,7 +2048,7 @@ pub fn toggle_fullscreen(window: WindowId) {
         if let Some(other) = tabs::window_for_hwnd(current) {
             ui_eval(
                 other,
-                "window.__bamFullscreen && window.__bamFullscreen(false);",
+                "window.__bunFullscreen && window.__bunFullscreen(false);",
             );
             apply_current_layout(other);
         }
@@ -2057,7 +2057,7 @@ pub fn toggle_fullscreen(window: WindowId) {
     host_log(&format!("fullscreen: {on}"));
     ui_eval(
         window,
-        &format!("window.__bamFullscreen && window.__bamFullscreen({on});"),
+        &format!("window.__bunFullscreen && window.__bunFullscreen({on});"),
     );
     apply_current_layout(window);
 }
@@ -2077,7 +2077,7 @@ fn elapsed_ms() -> u128 {
 /// events.
 pub fn host_log(msg: &str) {
     use std::io::Write;
-    let path = bam_core::ProfilePaths::active().logs.join("host.log");
+    let path = bun_core::ProfilePaths::active().logs.join("host.log");
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -2145,10 +2145,10 @@ pub fn broadcast_eval(js: &str) {
 }
 
 /// Content rectangle of `window` in physical pixels.
-pub(super) fn content_rect(window: WindowId) -> bam_shell::Rect {
+pub(super) fn content_rect(window: WindowId) -> bun_shell::Rect {
     let hwnd = tabs::window_hwnd(window);
     if hwnd == 0 {
-        return bam_shell::Rect::default();
+        return bun_shell::Rect::default();
     }
     let (width, height) = window::client_size(hwnd);
     current_layout(window, width, height).content
@@ -2158,20 +2158,20 @@ pub(super) fn content_rect(window: WindowId) -> bam_shell::Rect {
 /// gap (drawn by the UI page, where the draggable split handle lives).
 fn split_panes(
     window: WindowId,
-    content: bam_shell::Rect,
+    content: bun_shell::Rect,
     ratio: u8,
-) -> (bam_shell::Rect, bam_shell::Rect) {
+) -> (bun_shell::Rect, bun_shell::Rect) {
     let scale = window::dpi_scale(tabs::window_hwnd(window));
     let gap = ((6.0 * scale).round() as i32).max(2);
     let usable = (content.w - gap).max(0);
     let left_w = ((usable as f32) * (ratio.clamp(15, 85) as f32 / 100.0)).round() as i32;
-    let left = bam_shell::Rect {
+    let left = bun_shell::Rect {
         x: content.x,
         y: content.y,
         w: left_w,
         h: content.h,
     };
-    let right = bam_shell::Rect {
+    let right = bun_shell::Rect {
         x: content.x + left_w + gap,
         y: content.y,
         w: (usable - left_w).max(0),
@@ -2181,10 +2181,10 @@ fn split_panes(
 }
 
 /// Rectangle of the pane currently showing `tab_id` in `window`.
-pub fn pane_rect(window: WindowId, tab_id: TabId) -> bam_shell::Rect {
+pub fn pane_rect(window: WindowId, tab_id: TabId) -> bun_shell::Rect {
     let hwnd = tabs::window_hwnd(window);
     if hwnd == 0 {
-        return bam_shell::Rect::default();
+        return bun_shell::Rect::default();
     }
     let (width, height) = window::client_size(hwnd);
     let layout = current_layout(window, width, height);
@@ -2230,7 +2230,7 @@ pub fn create_content_browser(tab_id: TabId, url: &str) {
 
     let browser_settings = BrowserSettings::default();
     let url = CefString::from(url);
-    let mut client = BamClient::new(Role::Content(tab_id));
+    let mut client = BunClient::new(Role::Content(tab_id));
     browser_host_create_browser(
         Some(&window_info),
         Some(&mut client),
@@ -2269,31 +2269,31 @@ pub fn show_content_browser(window: WindowId, tab_id: TabId, browser: &Browser, 
 /// Layout for the given client size of `window` using the user's customisable
 /// chrome metrics (sidebar side/width, toolbar height) scaled by the window
 /// DPI.
-fn current_layout(window: WindowId, width: i32, height: i32) -> bam_shell::Layout {
-    use bam_core::settings::SidebarSide;
+fn current_layout(window: WindowId, width: i32, height: i32) -> bun_shell::Layout {
+    use bun_core::settings::SidebarSide;
     // F11 fullscreen: no chrome, the active page covers the whole client area.
     let hwnd = tabs::window_hwnd(window);
     if hwnd != 0 && window::is_fullscreen(hwnd) {
-        let full = bam_shell::Rect {
+        let full = bun_shell::Rect {
             x: 0,
             y: 0,
             w: width.max(0),
             h: height.max(0),
         };
-        return bam_shell::Layout {
+        return bun_shell::Layout {
             ui: full,
-            sidebar: bam_shell::Rect::default(),
+            sidebar: bun_shell::Rect::default(),
             content: full,
             sidebar_width: 0,
         };
     }
     let ui = tabs::ui_state();
     let placement = match ui.sidebar_side {
-        SidebarSide::Top => bam_shell::SidebarPlacement::Top,
-        SidebarSide::Left => bam_shell::SidebarPlacement::Left,
-        SidebarSide::Right => bam_shell::SidebarPlacement::Right,
+        SidebarSide::Top => bun_shell::SidebarPlacement::Top,
+        SidebarSide::Left => bun_shell::SidebarPlacement::Left,
+        SidebarSide::Right => bun_shell::SidebarPlacement::Right,
     };
-    let mut layout = bam_shell::Layout::for_window(
+    let mut layout = bun_shell::Layout::for_window(
         width,
         height,
         window::dpi_scale(hwnd),
@@ -2304,8 +2304,8 @@ fn current_layout(window: WindowId, width: i32, height: i32) -> bam_shell::Layou
     );
     // Zen-style sidebar layouts: the page sits as a rounded card inset from
     // the unified chrome panel (sidebar + toolbar) on every side.
-    if placement != bam_shell::SidebarPlacement::Top && layout.sidebar_width > 0 {
-        let gap = ((bam_shell::CONTENT_GAP as f32) * window::dpi_scale(hwnd)).round() as i32;
+    if placement != bun_shell::SidebarPlacement::Top && layout.sidebar_width > 0 {
+        let gap = ((bun_shell::CONTENT_GAP as f32) * window::dpi_scale(hwnd)).round() as i32;
         layout = layout.inset_content(gap);
     }
     layout
@@ -2314,7 +2314,7 @@ fn current_layout(window: WindowId, width: i32, height: i32) -> bam_shell::Layou
 /// Corner radius (physical px) of the rounded page card of `window`; 0 when
 /// the content is rectangular (Top layout, collapsed sidebar, fullscreen).
 fn content_radius(window: WindowId) -> i32 {
-    use bam_core::settings::SidebarSide;
+    use bun_core::settings::SidebarSide;
     let hwnd = tabs::window_hwnd(window);
     if hwnd == 0 || window::is_fullscreen(hwnd) {
         return 0;
@@ -2326,10 +2326,10 @@ fn content_radius(window: WindowId) -> i32 {
     let scale = window::dpi_scale(hwnd);
     let (w, _h) = window::client_size(hwnd);
     let sidebar_w = ((ui.sidebar_width as f32) * scale).round() as i32;
-    if w - sidebar_w < bam_shell::MIN_CONTENT_WIDTH {
+    if w - sidebar_w < bun_shell::MIN_CONTENT_WIDTH {
         return 0;
     }
-    ((bam_shell::CONTENT_RADIUS as f32) * scale).round() as i32
+    ((bun_shell::CONTENT_RADIUS as f32) * scale).round() as i32
 }
 
 /// Re-applies the layout for the window's current client size.
@@ -2364,7 +2364,7 @@ fn layout_browsers(window: WindowId, width: i32, height: i32) {
     let layout = current_layout(window, width, height);
     let chrome = tabs::window_chrome(window);
     let owners = tabs::content_owners();
-    let pane_for = |tab_id: TabId| -> Option<bam_shell::Rect> {
+    let pane_for = |tab_id: TabId| -> Option<bun_shell::Rect> {
         match chrome {
             Some((active, Some(info))) => {
                 let (left, right) = split_panes(window, layout.content, info.ratio);
@@ -2381,7 +2381,7 @@ fn layout_browsers(window: WindowId, width: i32, height: i32) {
         }
     };
     let radius = content_radius(window);
-    let moves: Vec<(isize, bam_shell::Rect, bool)> = {
+    let moves: Vec<(isize, bun_shell::Rect, bool)> = {
         let Ok(browsers) = BROWSERS.lock() else {
             return;
         };
@@ -2547,7 +2547,7 @@ pub fn download_cancel(id: u32) {
 }
 
 wrap_download_handler! {
-    struct BamDownloadHandler;
+    struct BunDownloadHandler;
 
     impl DownloadHandler {
         fn can_download(

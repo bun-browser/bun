@@ -172,7 +172,7 @@
       const height = Math.ceil(panelEl.getBoundingClientRect().height)
       if (height > 0) void send({ type: 'resizeBookmarksPanel', height })
     }
-    window.__bamEmit = (event: ShellEvent) => {
+    window.__bunEmit = (event: ShellEvent) => {
       if (event.type === 'bookmarksChanged') {
         bookmarks = event.bookmarks
         // Re-measure after the list re-renders; needed when rAF/ResizeObserver
@@ -204,7 +204,7 @@
       clearTimeout(reportTimer)
       window.removeEventListener('keydown', onKeydown)
       window.removeEventListener('pointerdown', onWindowPointerDown)
-      window.__bamEmit = undefined
+      window.__bunEmit = undefined
       observer.disconnect()
     }
   })

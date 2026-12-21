@@ -1,4 +1,4 @@
-# Bam — разработка и заметки
+# Bun — разработка и заметки
 
 Внутренний журнал разработки: архитектура, статус функций, сборка и тесты.
 Пользовательская витрина и установка — в корневом [README](../README.md);
@@ -9,9 +9,9 @@
 
 ## Статус
 
-- **M0 — готово:** Win32-окно + CEF в sandbox-режиме (bootstrap → `bam.dll`),
+- **M0 — готово:** Win32-окно + CEF в sandbox-режиме (bootstrap → `bun.dll`),
   Svelte-UI, sandbox-процессы (renderer/GPU/storage), чистое закрытие, профиль в
-  `%LOCALAPPDATA%\Bam\profiles\default`, лог хоста `logs/host.log`.
+  `%LOCALAPPDATA%\Bun\profiles\default`, лог хоста `logs/host.log`.
 - **M1 — готово (базовый браузер):**
   - frameless-окно (перетаскивание за UI, изменение размера, maximize/restore по
     рабочей области монитора, DPI awareness Per-Monitor-V2, центрирование);
@@ -29,7 +29,7 @@
     выбранный поисковик, по умолчанию Google; `javascript:`/`data:` не проходят
     как URL);
   - IPC UI ↔ shell через `CefMessageRouter` (`cefQuery` + JSON-протокол
-    `bam-ipc`, push событий через `__bamEmit`);
+    `bun-ipc`, push событий через `__bunEmit`);
   - горячие клавиши (глобально, через `CefKeyboardHandler`): Ctrl+N, Ctrl+T,
     Ctrl+W, Ctrl+L, Ctrl+R/F5, Ctrl+, (Settings), Ctrl+B/H/J (закладки/история/
     загрузки), Ctrl+F (поиск по странице), Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+1…9,
@@ -38,7 +38,7 @@
 - **M1.5 — готово (restore + оптимизации):**
   - session restore: вкладки (title + url), активная вкладка и геометрия окна
     (нормальный прямоугольник + `maximized`) пишутся в
-    `%LOCALAPPDATA%\Bam\profiles\default\session.json` атомарно (tmp + rename)
+    `%LOCALAPPDATA%\Bun\profiles\default\session.json` атомарно (tmp + rename)
     после каждого изменения и при закрытии; `--url=` при старте отключает
     восстановление (открывается только указанный адрес);
   - ленивое восстановление: после запуска грузится только активная вкладка,
@@ -48,7 +48,7 @@
     когда живых контент-браузеров больше 8 (LRU); вкладки, проигрывающие
     аудио/видео (внутристраничная проба шлёт `{type:"audible"}` через
     `cefQuery`), не выгружаются, пока звук играет; при активации страница
-    перезагружается. Порог для тестов: `BAM_TAB_IDLE_SECS=<сек>`;
+    перезагружается. Порог для тестов: `BUN_TAB_IDLE_SECS=<сек>`;
   - CEF-флаги против фоновой активности: `--disable-background-networking`,
     `--disable-component-update`, `--disable-domain-reliability`, `--no-pings`,
     `--disable-breakpad`, `--disable-sync`,
@@ -80,7 +80,7 @@
   - движок `adblock-rust` 0.13.9 (тот же, что в Brave); списки в `lists/`
     (EasyList, EasyPrivacy, uBlock filters / privacy / quick-fixes / unbreak,
     ~4.6 МБ) — `xtask bundle` копирует их в `<bundle>/lists`; свой каталог:
-    `--lists=<dir>` / `BAM_LISTS_DIR`;
+    `--lists=<dir>` / `BUN_LISTS_DIR`;
   - **сетевая блокировка:** `ResourceRequestHandler::OnBeforeResourceLoad`
     (IO-поток CEF) отменяет запрос (`RV_CANCEL`) при совпадении с правилом;
     главный фрейм никогда не блокируется; UI-браузер исключён из фильтрации;
@@ -89,7 +89,7 @@
     `CosmeticHandler`, только для контент-браузеров) получает CSS —
     hostname-селекторы из `url_cosmetic_resources` + generic-правила из
     `hidden_class_id_selectors`; `MutationObserver` перезапрашивает CSS при
-    появлении новых классов/id; стиль живёт в `<style id="bam-cosmetic">`;
+    появлении новых классов/id; стиль живёт в `<style id="bun-cosmetic">`;
   - движок собирается в фоновом потоке при старте (~1.3 с в debug); запросы
     до готовности проходят без фильтрации;
   - **UI:** Shield живёт в панели Widgets (лаунчер ▦ внизу сайдбара или ⋮ в
@@ -97,10 +97,10 @@
     сайте, пауза везде (мастер-переключатель) и тумблер «Pin Shield to the
     sidebar» для компактной карточки в сайдбаре (по умолчанию выключен). Кнопка-щит
     в тулбаре дублирует паузу для сайта, на лаунчере Widgets — бейдж-счётчик.
-    Пауза хранится в `%LOCALAPPDATA%\Bam\profiles\default\settings.json`
+    Пауза хранится в `%LOCALAPPDATA%\Bun\profiles\default\settings.json`
     (`adblock_enabled`, `disabled_sites`), при переключении страница
     перезагружается. Счётчик сбрасывается на каждый новый документ,
-    обновления UI троттлятся (250 мс); при `BAM_ADBLOCK_LOG=1` в `host.log`
+    обновления UI троттлятся (250 мс); при `BUN_ADBLOCK_LOG=1` в `host.log`
     пишутся заблокированные URL и решения косметики;
   - **Shield до уровня uBlock — готово:**
     - bundle ресурсов `lists/resources.json` (26 scriptlet/redirect-ресурсов:
@@ -168,10 +168,10 @@
     геолокация, уведомления и остальные промпты (`on_show_permission_prompt`
     → `DENY`); отказы пишутся в `host.log`;
   - **`--ephemeral` (алиас `--private`):** временный профиль
-    `%TEMP%\bam-ephemeral-<pid>-<random>`, постоянный профиль не читается и не
+    `%TEMP%\bun-ephemeral-<pid>-<random>`, постоянный профиль не читается и не
     пишется; после shutdown временный каталог удаляется, а при старте
-    подчищаются `bam-ephemeral-*` старше недели (от упавших запусков);
-  - **DNS-over-HTTPS (DoH):** имя хоста резолвится локальным роутером Bam
+    подчищаются `bun-ephemeral-*` старше недели (от упавших запусков);
+  - **DNS-over-HTTPS (DoH):** имя хоста резолвится локальным роутером Bun
     (`DohResolver`, RFC 8484 поверх WinHTTP с HTTP/2 — Quad9 требует HTTP/2):
     CEF-браузеры ходят через локальный SOCKS5-прокси
     (`--proxy-server=socks5://127.0.0.1:<port>`), а внутренние WinHTTP-клиенты
@@ -201,7 +201,7 @@
     CEF-браузер роли `Menu` со страницей `menu.html` из того же UI-бандла,
     сервится тем же loopback-сервером). Пункты: New Tab (Ctrl+T), New Window
     (Ctrl+N), History (Ctrl+H), Downloads (Ctrl+J), Extensions, Widgets,
-    Settings (Ctrl+,), About Bam, Exit (Alt+F4); Ctrl+B открывает окно
+    Settings (Ctrl+,), About Bun, Exit (Alt+F4); Ctrl+B открывает окно
     закладок (см. ниже); навигация стрелками/Home/End,
     Esc закрывает, потеря активации (клик вне меню) закрывает; страница сама
     сообщает высоту (`ResizeMenu`), окно подстраивается и прижимается к
@@ -232,14 +232,14 @@
     `alwaysShowTabClose`) клампятся
     на стороне shell (180–480 / 36–64 / 28–48) и сохраняются в `settings.json`.
 - **Transfer & Backup (готово):** перенос браузера между устройствами без аккаунтов и
-  облака — вручную, через файл `.bam` (zip с читаемым `manifest.json`). Раздел
+  облака — вручную, через файл `.bun` (zip с читаемым `manifest.json`). Раздел
   **Settings → Transfer & Backup** (⋮ → Settings) с двумя уровнями:
   - **Settings key (лёгкий ключ):** `manifest.json` + `settings.json` +
     `session.json` (раскладка, Shield, паузы сайтов, приватность, открытые
     вкладки и геометрия окон) + `bookmarks.json`, если в профиле есть закладки
     (в `contents` появляется `"bookmarks"`). Без секретов и без шифрования,
     ~1 КБ. Экспорт и импорт через системные Save/Open-диалоги; после выбора
-    файла показывается предпросмотр (дата, версия Bam, число вкладок/пауз,
+    файла показывается предпросмотр (дата, версия Bun, число вкладок/пауз,
     раскладка, список вкладок) и выбор: применить настройки (сразу, с
     перезагрузкой активных страниц если изменился статус Shield), **заменить
     закладки** (если они есть в ключе) и вкладки — **добавить** (спящими) или
@@ -248,9 +248,9 @@
     CEF `CookieManager`: имена, значения, домены, пути, Secure/HttpOnly, срок,
     SameSite — включая HttpOnly-сессии) + данные сайтов из
     `profile/data/Default` (`Local Storage`, `IndexedDB`, `Session Storage`,
-    `WebStorage`) + `History` + собственные файлы Bam из корня профиля
+    `WebStorage`) + `History` + собственные файлы Bun из корня профиля
     (`bookmarks.json`, `history.jsonl`, `downloads.json` — в архиве лежат под
-    `storage/Bam Library/...`, в манифесте `contents` содержит `"library"`).
+    `storage/Bun Library/...`, в манифесте `contents` содержит `"library"`).
     Кэши (`Cache`, `Code Cache`, GPU-кэши и т.п.) не переносятся. Снимок
     **всегда шифруется паролем** (Argon2id: 19 456 КиБ, t=2, p=1, случайная
     соль + XChaCha20-Poly1305); без пароля экспорт отклоняется. `manifest.json`
@@ -261,11 +261,11 @@
   - **снимок делается на закрытом CEF:** экспорт собирает cookies и снимок
     настроек в памяти, затем окно закрывается; после `shutdown()` (файлы
     SQLite/LevelDB согласованы) `host::run_post_shutdown()` пишет архив и
-    перезапускает `bam.exe` (без `--url`/`--ephemeral`). Импорт так же:
+    перезапускает `bun.exe` (без `--url`/`--ephemeral`). Импорт так же:
     бэкап текущего профиля в `backups/before-import-<stamp>/` (settings,
     session, bookmarks, history.jsonl, downloads.json, cookies, storage;
     хранятся 3 последних), замена `settings.json` / `session.json`, данных
-    сайтов, `History` и файлов `Bam Library` (старые снимки без `"library"`
+    сайтов, `History` и файлов `Bun Library` (старые снимки без `"library"`
     закладки/историю/загрузки не трогают), запись `pending-cookies.json`;
     при следующем старте cookies импортируются **до** открытия вкладок
     (удалить все → установить → `flush_store`, затем `open_start_url`) и файл
@@ -274,18 +274,18 @@
   - защита при чтении чужих файлов: проверка `format`/`formatVersion`, запрет
     абсолютных путей, `..`, дисков и управляющих символов в именах, лимит
     записей (20 000) и распаковки (1 ГиБ), проверка параметров KDF, whitelist
-    каталогов профиля; ошибки не применяют частично; размер `.bam` и
+    каталогов профиля; ошибки не применяют частично; размер `.bun` и
     `pending-cookies.json` ограничивается до чтения; при импорте сессии/вкладок
     допускаются только URL схем `http`/`https` и new-tab; scriptlet-правила
     (`##+js(`, `#%#`) из импортируемых `custom_filters` вырезаются; файлы
-    `Bam Library` применяются только если они реально присутствуют в
+    `Bun Library` применяются только если они реально присутствуют в
     (аутентифицированной при шифровании) секции `storage`, а не по флагу
     манифеста; WinHTTP-загрузки (иконки, списки, CRX) не допускают
     HTTPS→HTTP-редиректов;
   - `--ephemeral`: полные снимки отключены (лёгкий ключ работает); для
-    тестов/автоматизации диалогов есть dev-хук `BAM_DIALOG_PATH=<файл>` —
+    тестов/автоматизации диалогов есть dev-хук `BUN_DIALOG_PATH=<файл>` —
     Save/Open-диалоги сразу возвращают этот путь.
-- **Bam Extensions (мини-движок расширений) — готово:** CEF 156 не даёт
+- **Bun Extensions (мини-движок расширений) — готово:** CEF 156 не даёт
   публичного API Chrome-расширений, поэтому поверх content-слоя сделан
   совместимый слой для простых расширений (блокировщики по-прежнему делает
   встроенный Shield, CRX uBlock Origin не ставится):
@@ -301,7 +301,7 @@
     проверяет размер файла до чтения; `Load unpacked` не перезаписывает
     расширение с тем же id, установленное из store/файла;
   - **Chrome Web Store:** на `https://chromewebstore.google.com/*` в main-frame
-    инжектится helper-скрипт с кнопкой **Install in Bam**: id берётся из URL,
+    инжектится helper-скрипт с кнопкой **Install in Bun**: id берётся из URL,
     CRX скачивается с официального update-сервиса Google
     (`clients2.google.com/service/update2/crx`, WinHTTP), затем в UI
     показывается модалка подтверждения (иконка, версия, описание, разрешения
@@ -326,7 +326,7 @@
   - **content scripts:** инжектятся в main frame на `on_load_end`; код
     расширения оборачивается в IIFE с локальными `chrome`/`browser`, поэтому
     на странице не появляются `window.chrome`, `window.browser` и
-    `window.__bamExtDispatchMessage`; `runtime` (sendMessage/onMessage/
+    `window.__bunExtDispatchMessage`; `runtime` (sendMessage/onMessage/
     getManifest/getURL/id), `storage` (local/sync/session get/set/remove/clear
     + onChanged; требуется разрешение `storage`, квота 5 МиБ на расширение),
     `tabs` (query/sendMessage/create; `tabs.query` без разрешения `tabs` не
@@ -344,7 +344,7 @@
     `tabs.sendMessage` используют случайные reply-токены с TTL 45 с и
     проверкой отправителя; навигация extension-браузеров на внешние URL
     блокируется в `on_before_browse`;
-  - **popup:** отдельное frameless WS_POPUP-окно `BamExtPopupWindow`
+  - **popup:** отдельное frameless WS_POPUP-окно `BunExtPopupWindow`
     (роль `ExtPopup`), страница `ext-page/<id>/<popup>` отдаётся
     extension-сервером под секретным префиксом с инжектом `ext-shim.js`;
     popup сам подгоняет размер под контент (`popup.resize`), закрывается при
@@ -413,7 +413,7 @@
 - **Поддержка проекта — готово:** нежно-красное сердечко-кнопка рядом с
   закладками (справа от них в левом сайдбаре и Top-тулбаре; в right-sidebar
   зеркально — со стороны окна/контента). Открывает новую вкладку **Support
-  Bam** (`bam://donate`, рендерится UI как newtab — без контент-браузера) с
+  Bun** (`bun://donate`, рендерится UI как newtab — без контент-браузера) с
   QR-кодами и адресами Bitcoin
   (`bc1qa3m59rqdjmp9h9tqs0x9xvllm496qlmmkdqf6q`) и Ethereum
   (`0x1c3845135961be92b7586c32751B729B5d558fa3`) и кнопками копирования;
@@ -430,7 +430,7 @@
   default» (определяется по языку Chromium/ОС с маппингом `zh-*` → `zh-CN`,
   `pt-*` → `pt-BR`, `tl` → `fil`) и 30 языков с названиями на родном языке;
   выбор хранится в `settings.json` (`language`, по умолчанию `system`;
-  нормализация и алиасы в `bam_core::settings::normalize_language`), применяется
+  нормализация и алиасы в `bun_core::settings::normalize_language`), применяется
   сразу через `UiCommand::SetLanguage` + `uiChanged.language` и передаётся в
   popup-окна (`menu.html`, `findbar.html`, `bookmarks.html`) query-параметром
   `lang`. Для `ar`/`ur`/`fa` включается `dir="rtl"` (зеркалится сетка и
@@ -438,15 +438,15 @@
   Rubik для латиницы/кириллицы + системные fallback-стеки для CJK, индийских,
   тайского и арабского письма. Даты/время форматируются через `Intl` с выбранной
   локалью. Строки оболочки (Transfer/Extensions errors) локализуются в UI по
-  коду сообщения; в `bam-ui` добавлены тесты паритета ключей и скрипт проверки
+  коду сообщения; в `bun-ui` добавлены тесты паритета ключей и скрипт проверки
   плейсхолдеров.
 - **Welcome при первом запуске — готово:** при первом запуске после установки
-  (и только тогда) показывается полноэкранный оверлей **Welcome to Bam** с
-  `ui/public/bam-logo.png` на тёмной hero-плитке с акцентным свечением, тремя
+  (и только тогда) показывается полноэкранный оверлей **Welcome to Bun** с
+  `ui/public/bun-logo.png` на тёмной hero-плитке с акцентным свечением, тремя
   преимуществами (Shield, приватность, тихий дизайн), пометкой о предрелизе и
   кнопками **Open Help & Guide** / **Get started** (Esc тоже закрывает;
   `prefers-reduced-motion` отключает анимацию). Факт показа хранится **не в
-  профиле**, а в реестре Windows: `HKCU\Software\Bam` → `WelcomeVersion=1`
+  профиле**, а в реестре Windows: `HKCU\Software\Bun` → `WelcomeVersion=1`
   (`crates/app/src/shared/welcome.rs`), поэтому очистка профиля/настроек/
   истории/закладок, сброс настроек, импорт снимка и `--ephemeral` больше не
   возвращают окно; повторно оно появится только на новой установке/другом
@@ -462,8 +462,8 @@
   folder** (`OpenProfileFolder`/`OpenLogsFolder`), **Copy diagnostics**
   (версия, движок, язык, ephemeral, состояние Shield, список расширений, ОС/UA —
   без URL, паролей и адресов), ссылки на Help/Language и блок Credits &
-  licenses. В Privacy & Security добавлена пояснительная карточка «What Bam
-  does / What Bam does not do», включая примечание, что DoH защищает
+  licenses. В Privacy & Security добавлена пояснительная карточка «What Bun
+  does / What Bun does not do», включая примечание, что DoH защищает
   DNS-запросы, но не скрывает IP-адрес; в `--ephemeral` в шапке сайдбара
   показывается бейдж **Ephemeral**, а в
   Privacy — баннер. В Extensions — постоянная плашка о поддерживаемом
@@ -473,7 +473,7 @@
 - **Поисковики — готово:** Settings → **General** → **Search engine**: карточки
   Google (по умолчанию), DuckDuckGo, Startpage, Swisscows, Perplexity,
   Yahoo! JAPAN. Выбор сохраняется в `settings.json` (`search_engine`), shell
-  использует его для не-URL запросов из омнибокса (`bam_core::url::
+  использует его для не-URL запросов из омнибокса (`bun_core::url::
   normalize_input_with`); поиск по настройкам находит раздел по слову
   «search engine».
 - **Окно: maximize в рабочую область + F11 — готово:** кнопка развёртывания и
@@ -487,7 +487,7 @@
   клиент; повторный F11 или Esc возвращает всё как было. Минимальный размер
   окна — 420×280.
 - **Поиск по странице (Ctrl+F) — готово:** отдельное frameless popup-окно
-  (`BamFindBarWindow`, 356×46 CSS px, роль `FindBar`, страница `findbar.html`)
+  (`BunFindBarWindow`, 356×46 CSS px, роль `FindBar`, страница `findbar.html`)
   в правом верхнем углу контент-области; в нём поле ввода, счётчик `n/m` /
   «No results», кнопка `Aa` (учёт регистра), стрелки «предыдущий/следующий» и
   закрытие. Ctrl+F открывает/фокусирует бар (текст выделяется), ввод ищет с
@@ -500,7 +500,7 @@
   (`ToggleBookmark`; подсвечена, если страница в закладках). Все закладки
   открываются из маленькой кнопки-закладки в левом нижнем углу сайдбара
   (раскладки Left/Right) или слева в тулбаре (Top-раскладка); Ctrl+B или
-  кнопка открывают отдельное компактное popup-окно `BamBookmarksWindow`
+  кнопка открывают отдельное компактное popup-окно `BunBookmarksWindow`
   (роль `Role::Bookmarks`, страница `bookmarks.html` / `Bookmarks.svelte`,
   WS_POPUP поверх контента, закрывается по Esc/клику вне окна/смене вкладки):
   сетка **3×3** (3 закладки в ширину, 3 ряда видны одновременно; квадратные
@@ -533,7 +533,7 @@
   повторов в пределах 10 с, компакция при размере > 4 МБ до 4000 последних
   записей, битые строки пропускаются). Страница **History** (Ctrl+H или меню):
   группировка по дням («Today», «Yesterday», дата), поиск, удаление записи,
-  «Clear all», открытие в текущей/новой вкладке. `bam://`-страницы не пишутся.
+  «Clear all», открытие в текущей/новой вкладке. `bun://`-страницы не пишутся.
 - **Менеджер загрузок — готово:** `DownloadHandler` в CEF-клиенте
   (`can_download` → 1, `on_before_download`, `on_download_updated`). По умолчанию
   показывается системный Save-диалог с предложенным именем и папкой Downloads
@@ -588,24 +588,24 @@
 ## Структура
 
 ```
-bam/
+bun/
 ├─ crates/
-│  ├─ app/      бинарь bam: CEF-хост, окно Win32, вкладки, IPC-мост, UI-сервер, расширения
+│  ├─ app/      бинарь bun: CEF-хост, окно Win32, вкладки, IPC-мост, UI-сервер, расширения
 │  ├─ core/     профили, настройки/темы, сессия v2, URL/поисковики, библиотека (закладки/история/загрузки)
 │  ├─ shell/    геометрия раскладки (sidebar + toolbar + content, Zen-инсет/радиус)
 │  ├─ ipc/      типизированный протокол UI <-> shell (serde, camelCase)
-│  ├─ transfer/ формат .bam: ключ настроек (+закладки), полный снимок (+Bam Library), Argon2id + XChaCha20
-│  └─ xtask/    сборка бандла `cargo run -p bam-xtask -- bundle [--release]`
+│  ├─ transfer/ формат .bun: ключ настроек (+закладки), полный снимок (+Bun Library), Argon2id + XChaCha20
+│  └─ xtask/    сборка бандла `cargo run -p bun-xtask -- bundle [--release]`
 ├─ ui/          Svelte 5 + Vite 8 + TypeScript (index.html — UI, menu.html — меню «⋮», findbar.html — поиск по странице, bookmarks.html — окно закладок)
 ├─ lists/       фильтр-листы adblock (*.txt) + resources.json (scriptlet/redirect), копируются в <bundle>/lists
 └─ Cargo.toml
 ```
 
-**Бренд:** Bam — белый контурный заяц на прозрачном фоне. Ассеты в
-`ui/public/`: `bam-icon.png` (заяц для сайдбара и new-tab экрана),
-`bam-logo.png` (горизонтальный логотип), `bam.ico` (многоразмерный 16…256 px).
+**Бренд:** Bun — белый контурный заяц на прозрачном фоне. Ассеты в
+`ui/public/`: `bun-icon.png` (заяц для сайдбара и new-tab экрана),
+`bun-logo.png` (горизонтальный логотип), `bun.ico` (многоразмерный 16…256 px).
 Иконка окна (панель задач, Alt+Tab) ставится в рантайме через `WM_SETICON` из
-`<bundle>/ui/bam.ico`: исполняемый файл бандла — это CEF `bootstrap.exe`, в
+`<bundle>/ui/bun.ico`: исполняемый файл бандла — это CEF `bootstrap.exe`, в
 ресурсы которого свой значок не встроить.
 
 ## Как устроено
@@ -658,11 +658,11 @@ HWND поверх UI-браузера, поэтому меню и find bar — �
   минифицируется без source maps/комментариев; `xtask bundle` удаляет из
   `target/bundle` `*.pdb`, `debug.log`, `libcef.lib`, `CMakeLists.txt`,
   `archive.json`; release-сборка компилируется с `--remap-path-prefix`
-  (абсолютные пути пользователя/`.cargo`/`.rustup` не попадают в `bam.dll`),
+  (абсолютные пути пользователя/`.cargo`/`.rustup` не попадают в `bun.dll`),
   `strip = true`, `panic = "abort"`. `env!("CARGO_MANIFEST_DIR")` из runtime
   убран. Секреты/API-ключи в репозиторий и бандл не встраиваются: `.env*`,
   `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.secret`, `*.credentials`, `*.crx`,
-  `*.bam`, `*.pdb`, `*.log`, локальный `/docs` — в `.gitignore`; серверные
+  `*.bun`, `*.pdb`, `*.log`, локальный `/docs` — в `.gitignore`; серверные
   токены/секреты расширений генерируются CSPRNG в рантайме и не логируются.
   Перед запуском CEF из окружения браузерного процесса удаляются переменные с
   именами, похожими на API-ключи/секреты (`*KEY*`, `*TOKEN*`, `*SECRET*`,
@@ -677,7 +677,7 @@ HWND поверх UI-браузера, поэтому меню и find bar — �
   заблокированных запросов — `AtomicU32` по `browser_id`; мьютекс основного
   реестра окон на CEF IO-потоке больше не берётся. Storage расширений
   зеркалируется в памяти (`STORAGE_CACHE`) с атомарной записью на диск.
-- **Почему не `bam://`:** в CEF 156 и 158 (проверено, sandbox и non-sandbox)
+- **Почему не `bun://`:** в CEF 156 и 158 (проверено, sandbox и non-sandbox)
   регистрация *любой* кастомной схемы ломает network service
   (`NetworkContext` → `VALIDATION_ERROR_DESERIALIZATION_FAILED`), и страницы
   перестают грузиться. Вернёмся к схеме, когда баг уйдёт в CEF.
@@ -687,7 +687,7 @@ HWND поверх UI-браузера, поэтому меню и find bar — �
   обновление безопасности Chromium, после бампа прогонять сценарии из
   «Проверки».
 - **IPC:** UI → shell — `window.cefQuery({request: JSON(UiCommand), onSuccess,
-  onFailure})`; shell → UI — `Frame::ExecuteJavaScript("window.__bamEmit(...)")`.
+  onFailure})`; shell → UI — `Frame::ExecuteJavaScript("window.__bunEmit(...)")`.
   Команды выполняются отложенной задачей на UI-потоке: `cef-rs`-роутер держит
   свои мьютексы во время `on_query_str`, и синхронные вызовы CEF изнутри
   (например `LoadURL` → `OnBeforeBrowse`) приводили бы к самодедлоку.
@@ -709,43 +709,43 @@ cd ui
 npm.cmd install
 npm.cmd run build          # -> ui/dist/index.html
 
-# 2. Бандл: target/bundle/{bam.exe (bootstrap), bam.dll, CEF 156, bam.exe.manifest, ui/}
+# 2. Бандл: target/bundle/{bun.exe (bootstrap), bun.dll, CEF 156, bun.exe.manifest, ui/}
 cd ..
 # Релиз для распространения: минифицирует UI, собирает release с
 # --remap-path-prefix и вычищает PDB/debug.log/lib/CMake/archive из бандла.
 powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1
-# Для локальной debug-сборки: cargo run -p bam-xtask -- bundle
+# Для локальной debug-сборки: cargo run -p bun-xtask -- bundle
 
 # 3. Запуск
-.\target\bundle\bam.exe
-.\target\bundle\bam.exe --url=https://example.com/   # открыть URL при старте
+.\target\bundle\bun.exe
+.\target\bundle\bun.exe --url=https://example.com/   # открыть URL при старте
 ```
 
-Полезные ключи: `--ui=<dir>` / `BAM_UI_DIR`, `--lists=<dir>` /
-`BAM_LISTS_DIR`, `BAM_TAB_IDLE_SECS=<сек>`, `BAM_ADBLOCK_LOG=1`,
-`BAM_DIALOG_PATH=<файл|папка>` — dev-хуки для отладки и автотестов. В
+Полезные ключи: `--ui=<dir>` / `BUN_UI_DIR`, `--lists=<dir>` /
+`BUN_LISTS_DIR`, `BUN_TAB_IDLE_SECS=<сек>`, `BUN_ADBLOCK_LOG=1`,
+`BUN_DIALOG_PATH=<файл|папка>` — dev-хуки для отладки и автотестов. В
 release-сборке они игнорируются при обычном запуске и включаются только в
 debug-бинарнике или при явном `--remote-debugging-port=...` (тесты/E2E);
 рандомный пользовательский env не может подменить UI или каталог списков.
 `--remote-debugging-port=9333` — CDP для отладки обеих страниц
 (`http://127.0.0.1:9333/json/list`); `--url=<url>` — стартовать с указанной
 страницы без восстановления сессии; `--ephemeral` (или `--private`) —
-одноразовый профиль в `%TEMP%`, удаляется после выхода. `BAM_DIALOG_PATH`
+одноразовый профиль в `%TEMP%`, удаляется после выхода. `BUN_DIALOG_PATH`
 подменяет диалоги Transfer, `Load unpacked…` и `Install from file…` (для
 автотестов).
 
-Лог хоста: `%LOCALAPPDATA%\Bam\profiles\default\logs\host.log`
+Лог хоста: `%LOCALAPPDATA%\Bun\profiles\default\logs\host.log`
 (создание/закрытие браузеров, команды, старт/выход). CEF-лог (WARNING+):
 `logs\cef.log`.
 
 ## Тесты
 
 ```powershell
-cargo test -p bam-core -p bam-ipc -p bam-shell -p bam-transfer
-cargo test -p bam --lib            # adblock (Shield) + extensions
+cargo test -p bun-core -p bun-ipc -p bun-shell -p bun-transfer
+cargo test -p bun --lib            # adblock (Shield) + extensions
 ```
 
-`bam-core`: профили, нормализация URL (поиск/URL/localhost/IP, опасные схемы),
+`bun-core`: профили, нормализация URL (поиск/URL/localhost/IP, опасные схемы),
 извлечение хоста и ключ сайта (`example.co.uk` и т.п.), разбор путей UI
 (включая отказ от `..`/`...`/хвостовых пробелов и точек), сессия
 v2 (несколько окон, миграция v1, битый/чужой файл, атомарная замена),
@@ -755,7 +755,7 @@ v2 (несколько окон, миграция v1, битый/чужой фа
 скрытие сохраняется, старые файлы без поля совместимы), `language`
 (`system`/30 локалей, алиасы `zh-*`/`pt-*`/`tl`/`in`, нормализация при
 загрузке), паритет ключей и плейсхолдеров всех 30 каталогов локалей
-(бренды `Bam`/`Shield` сохраняются, нет пустых строк и служебных токенов),
+(бренды `Bun`/`Shield` сохраняются, нет пустых строк и служебных токенов),
 camelCase),
 библиотека (`bookmarks.json`: toggle/rename/remove, `customTitle` и
 авто-обновление заголовка, legacy-файлы с inline `icon` читаются, но больше
@@ -763,7 +763,7 @@ camelCase),
 retain; `history.jsonl`: append/load/remove/clear/prune, `downloads.json`:
 round-trip и `interrupted` при загрузке), нормализация URL для всех 6
 поисковиков;
-`bam-ipc`: round-trip
+`bun-ipc`: round-trip
 и точный JSON-формат команд (camelCase, `tabId`, `toggleShield`,
 `setShieldEnabled`, `updateUi`, `setOverlay`, `setSearchEngine`, `setLanguage`,
 `openProfileFolder`/`openLogsFolder`, `menuAction` (`help`), `toggleMenu`,
@@ -775,15 +775,15 @@ round-trip и `interrupted` при загрузке), нормализация U
 команды), события `tabsChanged` (со `split`), `uiChanged` (включая
 `thirdPartyCookies`/`sendDnt`/`language`/`ephemeral`),
 `bookmarksChanged`/`historyChanged`/`downloadsChanged`, `transferPreview`,
-`transferStatus`; `bam-shell`: геометрия раскладки (классическая полоса
+`transferStatus`; `bun-shell`: геометрия раскладки (классическая полоса
 вкладок сверху, sidebar слева/справа, кастомные sidebar/toolbar/tab, DPI);
-`bam-transfer`: формат `.bam` (round-trip ключа, ключа с закладками и снимка,
-`Bam Library` в снимке, шифрование/неверный пароль/подмена шифртекста,
+`bun-transfer`: формат `.bun` (round-trip ключа, ключа с закладками и снимка,
+`Bun Library` в снимке, шифрование/неверный пароль/подмена шифртекста,
 вредоносные KDF-параметры, допустимые схемы URL в импортируемой сессии,
 zip-slip, лимиты, сбор/применение данных профиля с исключением кэшей,
-идемпотентная замена данных). `bam` lib: Shield-движок
+идемпотентная замена данных). `bun` lib: Shield-движок
 (блокировка/`$redirect`/`$removeparam`, скриплеты и процедурные фильтры),
-Bam Extensions (match-паттерны, SHA-256/base64, id, парсинг манифеста,
+Bun Extensions (match-паттерны, SHA-256/base64, id, парсинг манифеста,
 проверка ECDSA-подписи CRX3 и отказ при подмене zip/отсутствии
 `signed_header_data`, привязка content-capability к browser/URL/расширению),
 фильтр URL для иконок закладок (SSRF), фильтр URL custom lists, санитизация
@@ -792,17 +792,17 @@ shell-логов, проверка заголовка Host, отказ HTTPS→H
 токены; вспомогательные функции иконок закладок (sniff/data URL, origin, кэш
 pageIcon); DoH-резолвер (сборка/разбор DNS-запроса и ответа RFC 8484, отказ
 на compression-циклы, URL провайдеров и кэш).
-Всего 49 + 10 + 13 + 17 + 22 = 111 тестов (bam lib запускается дважды как
+Всего 49 + 10 + 13 + 17 + 22 = 111 тестов (bun lib запускается дважды как
 lib и bin-таргет с одинаковым набором).
 
 ## Известные ограничения
 
-- **DNS-over-HTTPS:** реализован через локальный роутер Bam (Quad9 по
+- **DNS-over-HTTPS:** реализован через локальный роутер Bun (Quad9 по
   умолчанию, пресеты Cloudflare/Google/Custom, строгий режим без fallback).
   DoH защищает DNS-запросы, но не скрывает IP-адрес; внешний upstream через
   Tor SOCKS5 пока не реализован (только локальный loopback-роутер).
 - **Блокировка сторонних cookies** сравнивает упрощённый ключ сайта
-  (`bam_core::url::site_key_from_host`: registrable-домен, для IP — сам IP).
+  (`bun_core::url::site_key_from_host`: registrable-домен, для IP — сам IP).
   Это надмножество «third-party» по eTLD+1, но не Public Suffix List целиком;
   для `example.co.uk`-подобных доменов сайт определяется по последним двум
   меткам. Выключатель — тумблер **Block third-party cookies** в Settings →
@@ -817,9 +817,9 @@ lib и bin-таргет с одинаковым набором).
   полный снимок всегда шифруется паролем (экспорт без пароля отклоняется);
   `History` переносится одним файлом после штатного закрытия CEF, кэши не
   переносятся; между разными версиями Chromium часть site storage может быть
-  несовместима (манифест фиксирует версию Bam/формата, но не блокирует импорт);
+  несовместима (манифест фиксирует версию Bun/формата, но не блокирует импорт);
   хранятся 3 последних автобэкапа в `backups/`; диалоги можно подменить
-  dev-хуком `BAM_DIALOG_PATH` (только debug или запуск с
+  dev-хуком `BUN_DIALOG_PATH` (только debug или запуск с
   `--remote-debugging-port`, для автотестов).
 - **Закладки:** иконка сайта скачивается один раз через WinHTTP из
   `<link rel="icon">`/`/favicon.ico` (лимит 32 КБ; PNG/ICO/JPEG/GIF/WebP/SVG;
@@ -829,7 +829,7 @@ lib и bin-таргет с одинаковым набором).
   CEF-браузер (как меню), поэтому на время его открытия появляется
   дополнительный renderer.
 - **Narrow-сайдбар:** при ширине < 240 px и сайдбаре справа (или в Top-режиме)
-  бренд «Bam» скрывается (остаётся иконка), чтобы не пересекаться с кнопками окна.
+  бренд «Bun» скрывается (остаётся иконка), чтобы не пересекаться с кнопками окна.
 - **Меню «⋮» и Settings:** меню — отдельное popup-окно с CEF-браузером (на
   время открытия в процессах появляется ещё один renderer); Settings — модальный
   оверлей внутри UI-браузера, поэтому активный контент-браузер на это время
@@ -872,7 +872,7 @@ lib и bin-таргет с одинаковым набором).
 ## Tor mode and in-browser updates
 
 - **Tor mode** (Settings -> Privacy & Security -> Network & DNS -> "Hide my IP with Tor") routes all browser and internal HTTP traffic through the bundled Tor Expert Bundle. The runtime is fetched and verified by `scripts/fetch-tor.ps1` into `vendor/tor` (gitignored) and copied to `target/bundle/tor` by `xtask bundle`. Tor runs as a separate, lazily started helper process; while it is disabled nothing Tor-related runs. While enabled the local router only tunnels through Tor's loopback SOCKS5 port (kill switch: no direct fallback) and existing tunnels are closed when the mode is toggled.
-- **Updates**: Settings -> About -> Updates checks a platform-specific JSON manifest (`latest-windows.json` or `latest-linux.json`: `version`, `url`, `sha256`, optional `size`, `notes`), downloads the installer to `%LOCALAPPDATA%\\Bam\\profiles\\<profile>\\updates` (or the Linux equivalent), verifies SHA-256, then runs the per-user installer silently; Restart Manager (Windows) or wait-pid/relaunch (Linux) closes Bam, saves the session and relaunches it after installation. The built-in feed URLs (`BUILTIN_UPDATE_FEED` in `crates/app/src/shared/updater.rs`) point to `https://raw.githubusercontent.com/bam-browser/bam/updates/latest-{windows,linux}.json` (the internal `updates` branch); override per profile with `settings.json` -> `{"updates":{"feedUrl":"https://..."}}`. `BAM_UPDATE_FEED` is honoured only in development/test runs (`--remote-debugging-port` or debug build).
+- **Updates**: Settings -> About -> Updates checks a platform-specific JSON manifest (`latest-windows.json` or `latest-linux.json`: `version`, `url`, `sha256`, optional `size`, `notes`), downloads the installer to `%LOCALAPPDATA%\\Bun\\profiles\\<profile>\\updates` (or the Linux equivalent), verifies SHA-256, then runs the per-user installer silently; Restart Manager (Windows) or wait-pid/relaunch (Linux) closes Bun, saves the session and relaunches it after installation. The built-in feed URLs (`BUILTIN_UPDATE_FEED` in `crates/app/src/shared/updater.rs`) point to `https://raw.githubusercontent.com/bun-browser/bun/updates/latest-{windows,linux}.json` (the internal `updates` branch); override per profile with `settings.json` -> `{"updates":{"feedUrl":"https://..."}}`. `BUN_UPDATE_FEED` is honoured only in development/test runs (`--remote-debugging-port` or debug build).
 
 ## Linux build and installers
 
@@ -883,25 +883,25 @@ bash scripts/build-linux.sh
 ``
 
 Artifacts are written to `dist/linux`:
-- `BamSetup-<ver>-linux-x86_64.run` — per-user self-extracting installer (no root): extracts to `~/.local/opt/bam`, creates `~/.local/bin/bam`, desktop entry and icon; `--uninstall [--purge]`; used for in-browser updates on Linux;
-- `bam_<ver>_amd64.deb` — Debian/Ubuntu/Mint package (installs to `/opt/bam`; requires `dpkg-deb`);
-- `bam-<ver>-1.x86_64.rpm` — Fedora/RHEL package (requires `rpmbuild`);
-- `Bam-<ver>-x86_64.AppImage` — universal single file when `appimagetool` is available (`APPIMAGETOOL=/path/to/appimagetool`).
+- `BunSetup-<ver>-linux-x86_64.run` — per-user self-extracting installer (no root): extracts to `~/.local/opt/bun`, creates `~/.local/bin/bun`, desktop entry and icon; `--uninstall [--purge]`; used for in-browser updates on Linux;
+- `bun_<ver>_amd64.deb` — Debian/Ubuntu/Mint package (installs to `/opt/bun`; requires `dpkg-deb`);
+- `bun-<ver>-1.x86_64.rpm` — Fedora/RHEL package (requires `rpmbuild`);
+- `Bun-<ver>-x86_64.AppImage` — universal single file when `appimagetool` is available (`APPIMAGETOOL=/path/to/appimagetool`).
 
 Linux builds use CEF's `linux-x11` feature and no Windows sandbox bootstrap (CEF runs with `--no-sandbox` on Linux via the app's `no_sandbox` setting); the bundled Tor Expert Bundle for Linux is fetched by `scripts/fetch-tor.sh` (pinned SHA-256) into `vendor/tor-linux`.
 
 ## Download and install (GitHub Releases)
 
-Public repository: `https://github.com/bam-browser/bam`. Подробный процесс релиза — в [RELEASING.md](RELEASING.md).
+Public repository: `https://github.com/bun-browser/bun`. Подробный процесс релиза — в [RELEASING.md](RELEASING.md).
 
 Releases are published by the `Release` GitHub Actions workflow (`.github/workflows/release.yml`) on `v*` tags or manually via `workflow_dispatch`: it builds Linux packages on Ubuntu and the Windows installer on Windows, then publishes one GitHub Release with only user-facing downloads (`.exe`, `.run`, `.deb`, `.rpm`, AppImage). Internal files (`latest-linux.json`, `latest-windows.json`, `SHA256SUMS`) are generated by `scripts/gen-manifests.sh` and pushed to the `updates` branch instead of being attached to the public Release.
 
 Linux one-line install (per-user, no root):
 
 ```
-curl -fsSL https://raw.githubusercontent.com/bam-browser/bam/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/bun-browser/bun/main/install.sh | bash
 ```
 
-Options: `--system` (install `.deb` via apt or `.rpm` via dnf/zypper/yum), `--appimage`, `--version x.y.z`, `--dir <path>`, `--uninstall [--purge]`, `--dry-run`. The script reads `latest-linux.json` from the `updates` feed, downloads `BamSetup-<ver>-linux-x86_64.run`, verifies its SHA-256 and runs the installer silently.
+Options: `--system` (install `.deb` via apt or `.rpm` via dnf/zypper/yum), `--appimage`, `--version x.y.z`, `--dir <path>`, `--uninstall [--purge]`, `--dry-run`. The script reads `latest-linux.json` from the `updates` feed, downloads `BunSetup-<ver>-linux-x86_64.run`, verifies its SHA-256 and runs the installer silently.
 
 The in-browser updater uses `latest-linux.json` on Linux and `latest-windows.json` on Windows; per-version copies (`v<version>/…`) in the `updates` branch serve `install.sh --version`.

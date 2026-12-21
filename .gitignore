@@ -11,6 +11,10 @@ __pycache__/
 /site/downloads/
 /site-designs/*/downloads/
 
+# Wrangler / Cloudflare local state and generated release manifests
+/.wrangler/
+/site-deploy/release/
+
 # Local research/notes: never ship or accidentally commit
 /docs/research/
 
@@ -27,7 +31,7 @@ __pycache__/
 
 # Test artifacts / archives
 *.crx
-*.bam
+*.bun
 *.tmp
 
 # Installer build output

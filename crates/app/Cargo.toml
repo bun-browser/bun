@@ -1,7 +1,7 @@
 [package]
-# Must stay `bam`: cef's bundler runs `cargo build -p bam --lib` (sandbox
-# mode) and copies target/<profile>/bam.dll next to the bootstrap launcher.
-name = "bam"
+# Must stay `bun`: cef's bundler runs `cargo build -p bun --lib` (sandbox
+# mode) and copies target/<profile>/bun.dll next to the bootstrap launcher.
+name = "bun"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,19 +11,19 @@ publish.workspace = true
 # DLL and hands it the sandbox information block, so the CEF host lives in a
 # cdylib. This mirrors the upstream cef-rs `cefsimple` example.
 [lib]
-name = "bam"
+name = "bun"
 crate-type = ["cdylib"]
 
 # Development binary for non-sandbox runs (`--no-default-features`). Named
-# differently from the cdylib to avoid a `bam.pdb` filename collision warning.
+# differently from the cdylib to avoid a `bun.pdb` filename collision warning.
 # The sandbox bundle uses the cdylib + CEF's bootstrap.exe instead.
 [[bin]]
-name = "bam_dev"
+name = "bun_dev"
 path = "src/main.rs"
 
 [[bin]]
-name = "bam_helper"
-path = "src/bin/bam_helper.rs"
+name = "bun_helper"
+path = "src/bin/bun_helper.rs"
 
 [features]
 default = ["sandbox"]
@@ -31,15 +31,15 @@ sandbox = ["cef/sandbox"]
 linux-x11 = ["cef/linux-x11"]
 
 [package.metadata.cef.bundle]
-helper_name = "bam_helper"
+helper_name = "bun_helper"
 
 [dependencies]
 adblock.workspace = true
 cef.workspace = true
-bam-core = { path = "../core" }
-bam-ipc = { path = "../ipc" }
-bam-shell = { path = "../shell" }
-bam-transfer = { path = "../transfer" }
+bun-core = { path = "../core" }
+bun-ipc = { path = "../ipc" }
+bun-shell = { path = "../shell" }
+bun-transfer = { path = "../transfer" }
 serde.workspace = true
 serde_json.workspace = true
 zip = { version = "9", default-features = false, features = ["deflate"] }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Bam for Linux (X11/XWayland) and packages the installers.
+# Builds Bun for Linux (X11/XWayland) and packages the installers.
 #
 # Prerequisites on the build machine (Ubuntu/Debian example):
 #   sudo apt install build-essential cmake ninja-build pkg-config \
@@ -32,7 +32,7 @@ if [[ "${SKIP_UI:-0}" != "1" ]]; then
 fi
 
 echo "==> Rust + bundle (CEF Linux, X11)"
-cargo run -p bam-xtask -- bundle --release
+cargo run -p bun-xtask -- bundle --release
 
 echo "==> Packaging (run / deb / rpm / AppImage)"
 bash scripts/package-linux.sh

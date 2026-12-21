@@ -2,7 +2,7 @@
 //! and the Rust shell.
 //!
 //! * UI -> shell: [`UiCommand`], sent as JSON over `window.cefQuery`.
-//! * shell -> UI: [`ShellEvent`], pushed with `window.__bamEmit(event)` via
+//! * shell -> UI: [`ShellEvent`], pushed with `window.__bunEmit(event)` via
 //!   `Frame::execute_java_script`.
 //!
 //! Both are serialised with a `"type"` tag in camelCase, so the TypeScript
@@ -10,13 +10,13 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Layout preferences shared with the UI (defined in `bam-core` together
+/// Layout preferences shared with the UI (defined in `bun-core` together
 /// with their persistence).
-pub use bam_core::settings::{
+pub use bun_core::settings::{
     DohProvider, NetworkSettings, SearchEngine, SidebarSide, UiState,
 };
 
-/// Live status of Bam's local DNS / proxy router, shown in Privacy settings.
+/// Live status of Bun's local DNS / proxy router, shown in Privacy settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkStatus {
@@ -127,7 +127,7 @@ pub struct DownloadInfo {
     pub finished_at: Option<i64>,
 }
 
-/// One installed Bam extension (shown in the toolbar and on the Extensions
+/// One installed Bun extension (shown in the toolbar and on the Extensions
 /// page).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -263,7 +263,7 @@ pub enum UiCommand {
     /// Ask the shell to re-emit the current network / Tor status (used while
     /// Tor is bootstrapping).
     RequestNetworkStatus,
-    /// Check the update feed for a newer Bam version.
+    /// Check the update feed for a newer Bun version.
     CheckForUpdates,
     /// Download and install the update found by `CheckForUpdates`.
     InstallUpdate,
@@ -299,7 +299,7 @@ pub enum UiCommand {
     /// Pick a destination for the light settings key (native Save dialog) and
     /// write it. The result arrives as `TransferStatus`.
     PickExportKey,
-    /// Pick a `.bam` key (native Open dialog) and emit `TransferPreview`.
+    /// Pick a `.bun` key (native Open dialog) and emit `TransferPreview`.
     PickImportKey,
     /// Apply the key shown in the last `TransferPreview`.
     ApplyKey {
@@ -318,7 +318,7 @@ pub enum UiCommand {
     /// exporting. The window closes; the archive is written after CEF shut
     /// down and the app relaunches, reporting through `TransferStatus`.
     PickExportSnapshot { password: Option<String> },
-    /// Pick a `.bam` snapshot (native Open dialog) and emit `TransferPreview`
+    /// Pick a `.bun` snapshot (native Open dialog) and emit `TransferPreview`
     /// (`needsPassword` tells the UI whether to ask for the password first).
     PickImportSnapshot,
     /// Try to decrypt the picked snapshot with `password`.
@@ -435,7 +435,7 @@ pub struct TransferCounts {
     pub history: bool,
 }
 
-/// Preview of a picked `.bam` file, shown in Settings → Transfer.
+/// Preview of a picked `.bun` file, shown in Settings → Transfer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransferPreview {
@@ -524,7 +524,7 @@ pub enum ShellEvent {
     },
     /// Progress / result of the in-browser updater.
     UpdateStatus { status: UpdateStatus },
-    /// A `.bam` file was picked and parsed; show its preview / password prompt.
+    /// A `.bun` file was picked and parsed; show its preview / password prompt.
     TransferPreview { preview: TransferPreview },
     /// Result of a transfer operation (export/import success or an error).
     TransferStatus { status: TransferStatus },
@@ -679,13 +679,13 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_string(&UiCommand::Find {
-                text: "bam".into(),
+                text: "bun".into(),
                 forward: true,
                 match_case: true,
                 find_next: false,
             })
             .unwrap(),
-            r#"{"type":"find","text":"bam","forward":true,"matchCase":true,"findNext":false}"#
+            r#"{"type":"find","text":"bun","forward":true,"matchCase":true,"findNext":false}"#
         );
         assert_eq!(
             serde_json::to_string(&UiCommand::CloseFind).unwrap(),
@@ -785,8 +785,8 @@ mod tests {
         );
         let preview = TransferPreview {
             kind: "snapshot".into(),
-            file_name: "Bam-Snapshot.bam".into(),
-            path: r"C:\x\Bam-Snapshot.bam".into(),
+            file_name: "Bun-Snapshot.bun".into(),
+            path: r"C:\x\Bun-Snapshot.bun".into(),
             created_at: 10,
             app_version: "0.1.0".into(),
             encrypted: true,
@@ -889,8 +889,8 @@ mod tests {
                     always_show_tab_close: true,
                     show_support_button: false,
                     accent_color: "#ff8800".into(),
-                    surface_style: bam_core::settings::SurfaceStyle::Glass,
-                    pastel_mode: bam_core::settings::PastelMode::Dark,
+                    surface_style: bun_core::settings::SurfaceStyle::Glass,
+                    pastel_mode: bun_core::settings::PastelMode::Dark,
                 },
             },
             UiCommand::WindowControl {

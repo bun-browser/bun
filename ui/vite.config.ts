@@ -9,12 +9,12 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   base: './',
   plugins: [svelte()],
-  // `__BAM_DEV__` is a build-time constant: true only when building the
-  // developer edition (`BAM_DEV_BUILD=1 npm run build`). In the normal release
+  // `__BUN_DEV__` is a build-time constant: true only when building the
+  // developer edition (`BUN_DEV_BUILD=1 npm run build`). In the normal release
   // build it is `false`, so the minifier strips every developer-only string
   // (engine/framework labels, pre-release tag) out of the shipped bundle.
   define: {
-    __BAM_DEV__: JSON.stringify(process.env.BAM_DEV_BUILD === '1'),
+    __BUN_DEV__: JSON.stringify(process.env.BUN_DEV_BUILD === '1'),
   },
   build: {
     outDir: 'dist',

@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/assets/banner.png" alt="Bam — a quiet browser" width="100%">
+  <img src="docs/assets/banner.png" alt="Bun — a quiet browser" width="100%">
 </div>
 
 <p align="center">
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/bam-browser/bam/releases/latest"><img src="docs/assets/btn-windows.svg" alt="Download for Windows" height="60"></a>
+  <a href="https://github.com/bun-browser/bun/releases/latest"><img src="docs/assets/btn-windows.svg" alt="Download for Windows" height="60"></a>
   &nbsp;&nbsp;
   <a href="#linux"><img src="docs/assets/btn-linux.svg" alt="Install on Linux" height="60"></a>
 </p>
@@ -30,10 +30,10 @@
 </p>
 
 <div align="center">
-  <img src="docs/assets/hero.png" alt="Bam browser — new tab with a glass sidebar" width="100%">
+  <img src="docs/assets/hero.png" alt="Bun browser — new tab with a glass sidebar" width="100%">
 </div>
 
-## Why Bam
+## Why Bun
 
 <table>
 <tr>
@@ -75,7 +75,7 @@
 ## Private by default.
 
 <div align="center">
-  <img src="docs/assets/privacy.png" alt="Bam Privacy & Security settings with Shield, DNS-over-HTTPS and Tor mode" width="100%">
+  <img src="docs/assets/privacy.png" alt="Bun Privacy & Security settings with Shield, DNS-over-HTTPS and Tor mode" width="100%">
 </div>
 
 - **Shield** — six filter lists, custom rules and an element picker. Pause it per site or everywhere.
@@ -87,7 +87,7 @@
 ## Quiet, by design.
 
 <div align="center">
-  <img src="docs/assets/themes.png" alt="Bam new tab in Matte dark and Pastel light themes" width="100%">
+  <img src="docs/assets/themes.png" alt="Bun new tab in Matte dark and Pastel light themes" width="100%">
 </div>
 
 - **Layouts** — top tabs or a sidebar on either side, plus split view.
@@ -95,24 +95,24 @@
 - **Tabs** — sleeping tabs, session restore, bookmarks, history, downloads, find bar and extensions.
 
 <div align="center">
-  <img src="docs/assets/personalize.png" alt="Bam Appearance and Widgets settings" width="100%">
+  <img src="docs/assets/personalize.png" alt="Bun Appearance and Widgets settings" width="100%">
 </div>
 
-## Get Bam
+## Get Bun
 
 ### Windows
 
-<a href="https://github.com/bam-browser/bam/releases/latest"><img src="docs/assets/btn-windows.svg" alt="Download for Windows" height="56"></a>
+<a href="https://github.com/bun-browser/bun/releases/latest"><img src="docs/assets/btn-windows.svg" alt="Download for Windows" height="56"></a>
 
-Download the latest `BamSetup-<version>.exe` from [Releases](https://github.com/bam-browser/bam/releases/latest). Per-user install, no admin rights. Updates itself.
+Download the latest `BunSetup-<version>.exe` from [Releases](https://github.com/bun-browser/bun/releases/latest). Per-user install, no admin rights. Updates itself.
 
 ### Linux
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/bam-browser/bam/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/bun-browser/bun/main/install.sh | bash
 ```
 
-No root. Installs to `~/.local/opt/bam` and adds Bam to your app menu. Add `--system` for `.deb`/`.rpm`, `--appimage`, `--version`, `--dir`, or `--uninstall [--purge]`.
+No root. Installs to `~/.local/opt/bun` and adds Bun to your app menu. Add `--system` for `.deb`/`.rpm`, `--appimage`, `--version`, `--dir`, or `--uninstall [--purge]`.
 
 X11 / XWayland, x86_64. Every download is verified with SHA-256.
 

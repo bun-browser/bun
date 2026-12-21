@@ -1,6 +1,6 @@
 param([string]$AdvisoryDb = "")
 
-# Dependency vulnerability audit for Bam (Rust crates + UI packages).
+# Dependency vulnerability audit for Bun (Rust crates + UI packages).
 #
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\audit-deps.ps1
 # Requires: cargo-audit (`cargo install cargo-audit --locked`) and npm.

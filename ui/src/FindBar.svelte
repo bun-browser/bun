@@ -71,14 +71,14 @@
     // The popup is a separate document: pick up the theme from the URL.
     applyThemeFromParams(document.documentElement)
 
-    window.__bamFindFocus = () => {
+    window.__bunFindFocus = () => {
       inputEl?.focus()
       inputEl?.select()
     }
-    window.__bamFindNext = (direction: number) => {
+    window.__bunFindNext = (direction: number) => {
       if (query) step(direction >= 0)
     }
-    window.__bamFindResult = (nextCount: number, nextActive: number) => {
+    window.__bunFindResult = (nextCount: number, nextActive: number) => {
       count = nextCount
       active = nextActive
     }
@@ -90,9 +90,9 @@
 
     return () => {
       if (timer) clearTimeout(timer)
-      window.__bamFindFocus = undefined
-      window.__bamFindNext = undefined
-      window.__bamFindResult = undefined
+      window.__bunFindFocus = undefined
+      window.__bunFindNext = undefined
+      window.__bunFindResult = undefined
     }
   })
 </script>

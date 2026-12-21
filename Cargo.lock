@@ -172,69 +172,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bam"
-version = "0.1.0"
-dependencies = [
- "adblock",
- "bam-core",
- "bam-ipc",
- "bam-shell",
- "bam-transfer",
- "cef",
- "getrandom 0.2.17",
- "png",
- "reqwest",
- "ring",
- "serde",
- "serde_json",
- "windows-sys 0.61.2",
- "x11rb",
- "zip",
-]
-
-[[package]]
-name = "bam-core"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "bam-ipc"
-version = "0.1.0"
-dependencies = [
- "bam-core",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "bam-shell"
-version = "0.1.0"
-
-[[package]]
-name = "bam-transfer"
-version = "0.1.0"
-dependencies = [
- "argon2",
- "bam-core",
- "chacha20poly1305",
- "getrandom 0.2.17",
- "serde",
- "serde_json",
- "zip",
-]
-
-[[package]]
-name = "bam-xtask"
-version = "0.1.0"
-dependencies = [
- "cef",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -290,6 +227,69 @@ name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
+
+[[package]]
+name = "bun"
+version = "0.1.0"
+dependencies = [
+ "adblock",
+ "bun-core",
+ "bun-ipc",
+ "bun-shell",
+ "bun-transfer",
+ "cef",
+ "getrandom 0.2.17",
+ "png",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+ "x11rb",
+ "zip",
+]
+
+[[package]]
+name = "bun-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "bun-ipc"
+version = "0.1.0"
+dependencies = [
+ "bun-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "bun-shell"
+version = "0.1.0"
+
+[[package]]
+name = "bun-transfer"
+version = "0.1.0"
+dependencies = [
+ "argon2",
+ "bun-core",
+ "chacha20poly1305",
+ "getrandom 0.2.17",
+ "serde",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
+name = "bun-xtask"
+version = "0.1.0"
+dependencies = [
+ "cef",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "bytes"

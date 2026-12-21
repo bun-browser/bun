@@ -1,5 +1,5 @@
 [package]
-name = "bam-shell"
+name = "bun-shell"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

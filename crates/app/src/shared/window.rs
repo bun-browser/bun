@@ -58,11 +58,11 @@ mod imp {
         WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
 
-    use bam_shell::Rect;
+    use bun_shell::Rect;
 
     use super::super::host;
 
-    const CLASS_NAME: &str = "BamMainWindow";
+    const CLASS_NAME: &str = "BunMainWindow";
 
     /// Resize grip in logical pixels (scaled by the window DPI).
     const RESIZE_GRIP: i32 = 6;
@@ -490,7 +490,7 @@ mod imp {
     }
 
     /// Explicit AppUserModelID: groups the taskbar button, jump list and
-    /// notifications under Bam's own identity instead of the CEF bootstrap
+    /// notifications under Bun's own identity instead of the CEF bootstrap
     /// launcher's. Must be called before the first window is created.
     pub fn set_app_user_model_id(id: &str) {
         unsafe {
@@ -886,10 +886,10 @@ mod imp {
         }
     }
 
-    // ── Native file dialogs (transfer .bam files) ───────────────────────
+    // ── Native file dialogs (transfer .bun files) ───────────────────────
 
     fn dialog_filter(label: &str, pattern: &str) -> Vec<u16> {
-        // "Label (*.bam)\0*.bam\0All files (*.*)\0*.*\0\0"
+        // "Label (*.bun)\0*.bun\0All files (*.*)\0*.*\0\0"
         let mut out = Vec::new();
         for part in [
             format!("{label} ({pattern})"),
@@ -913,18 +913,18 @@ mod imp {
         }
     }
 
-    /// Dev/test hook: `BAM_DIALOG_PATH=<file>` makes both transfer dialogs
+    /// Dev/test hook: `BUN_DIALOG_PATH=<file>` makes both transfer dialogs
     /// return that path without showing the native common dialog.
     fn dialog_override() -> Option<PathBuf> {
         if !super::super::dev_hooks_enabled() {
             return None;
         }
-        std::env::var_os("BAM_DIALOG_PATH")
+        std::env::var_os("BUN_DIALOG_PATH")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
     }
 
-    /// Native "Open" dialog for `.bam` transfer files. Modal to `owner`.
+    /// Native "Open" dialog for `.bun` transfer files. Modal to `owner`.
     pub fn open_file_dialog(owner: isize, title: &str, label: &str, pattern: &str) -> Option<PathBuf> {
         if let Some(path) = dialog_override() {
             return Some(path);
@@ -932,7 +932,7 @@ mod imp {
         let mut buffer = vec![0u16; 1024];
         let filter = dialog_filter(label, pattern);
         let title_w = wide(title);
-        let ext_w = wide("bam");
+        let ext_w = wide("bun");
         let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
         ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
         ofn.hwndOwner = owner as HWND;
@@ -954,7 +954,7 @@ mod imp {
         buffer_to_path(&buffer)
     }
 
-    /// Native "Save" dialog for `.bam` transfer files. Modal to `owner`.
+    /// Native "Save" dialog for `.bun` transfer files. Modal to `owner`.
     pub fn save_file_dialog(
         owner: isize,
         title: &str,
@@ -972,7 +972,7 @@ mod imp {
         let filter = dialog_filter(label, pattern);
         let title_w = wide(title);
         // Default extension: taken from the suggested file name when it has
-        // one (e.g. `.pdf` for downloads, `.bam` for transfer files).
+        // one (e.g. `.pdf` for downloads, `.bun` for transfer files).
         let derived_ext = default_name
             .rsplit('.')
             .next()
@@ -981,7 +981,7 @@ mod imp {
                     && ext.len() <= 10
                     && ext.chars().all(|c| c.is_ascii_alphanumeric())
             })
-            .unwrap_or("bam")
+            .unwrap_or("bun")
             .to_string();
         let ext_w = wide(&derived_ext);
         let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
@@ -1007,7 +1007,7 @@ mod imp {
 
     // ── "⋮" menu popup window ───────────────────────────────────────────
 
-    const MENU_CLASS_NAME: &str = "BamMenuWindow";
+    const MENU_CLASS_NAME: &str = "BunMenuWindow";
     static MENU_REGISTERED: AtomicBool = AtomicBool::new(false);
 
     /// Popup background before its page paints: RGB(18, 20, 29).
@@ -1102,7 +1102,7 @@ mod imp {
                 }
             }
             let class_name = wide(MENU_CLASS_NAME);
-            let title = wide("Bam menu");
+            let title = wide("Bun menu");
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW,
                 class_name.as_ptr(),
@@ -1153,7 +1153,7 @@ mod imp {
 
     // ── Find-in-page bar popup window ────────────────────────────────────
 
-    const FINDBAR_CLASS_NAME: &str = "BamFindBarWindow";
+    const FINDBAR_CLASS_NAME: &str = "BunFindBarWindow";
     static FINDBAR_REGISTERED: AtomicBool = AtomicBool::new(false);
 
     /// WndProc of the frameless find bar popup. Unlike the menu it does NOT
@@ -1217,7 +1217,7 @@ mod imp {
                 }
             }
             let class_name = wide(FINDBAR_CLASS_NAME);
-            let title = wide("Bam find bar");
+            let title = wide("Bun find bar");
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW,
                 class_name.as_ptr(),
@@ -1267,7 +1267,7 @@ mod imp {
 
     // ── Bookmarks popup window ────────────────────────────────────────────
 
-    const BOOKMARKS_POPUP_CLASS_NAME: &str = "BamBookmarksWindow";
+    const BOOKMARKS_POPUP_CLASS_NAME: &str = "BunBookmarksWindow";
     static BOOKMARKS_POPUP_REGISTERED: AtomicBool = AtomicBool::new(false);
 
     /// WndProc of the frameless bookmarks popup: closes on loss of activation
@@ -1336,7 +1336,7 @@ mod imp {
                 }
             }
             let class_name = wide(BOOKMARKS_POPUP_CLASS_NAME);
-            let title = wide("Bam bookmarks");
+            let title = wide("Bun bookmarks");
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW,
                 class_name.as_ptr(),
@@ -1401,7 +1401,7 @@ mod imp {
 
     // ── Extension popup window ───────────────────────────────────────────
 
-    const EXT_POPUP_CLASS_NAME: &str = "BamExtPopupWindow";
+    const EXT_POPUP_CLASS_NAME: &str = "BunExtPopupWindow";
     static EXT_POPUP_REGISTERED: AtomicBool = AtomicBool::new(false);
 
     /// WndProc of the frameless extension popup: closes when it loses
@@ -1470,7 +1470,7 @@ mod imp {
                 }
             }
             let class_name = wide(EXT_POPUP_CLASS_NAME);
-            let title = wide("Bam extension");
+            let title = wide("Bun extension");
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW,
                 class_name.as_ptr(),
@@ -1518,7 +1518,7 @@ mod imp {
     }
 
     /// Native folder picker (used for "Load unpacked extension"). Honours the
-    /// `BAM_DIALOG_PATH` dev/test hook.
+    /// `BUN_DIALOG_PATH` dev/test hook.
     pub fn open_folder_dialog(owner: isize, title: &str) -> Option<PathBuf> {
         if let Some(path) = dialog_override() {
             return Some(path);

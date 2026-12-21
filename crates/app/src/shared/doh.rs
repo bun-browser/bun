@@ -1,6 +1,6 @@
-//! DNS-over-HTTPS (RFC 8484) resolver for Bam's local network router.
+//! DNS-over-HTTPS (RFC 8484) resolver for Bun's local network router.
 //!
-//! CEF 156 does not expose Chromium's DoH preferences, so Bam resolves
+//! CEF 156 does not expose Chromium's DoH preferences, so Bun resolves
 //! destination hostnames itself (from the local SOCKS5/HTTP router) using
 //! HTTPS requests to a DoH endpoint. Only A/AAAA records are queried; TTL
 //! caching and negative caching keep browsing fast. When DoH fails and
@@ -12,7 +12,7 @@ use std::net::{IpAddr, ToSocketAddrs};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use bam_core::settings::{DohProvider, NetworkSettings};
+use bun_core::settings::{DohProvider, NetworkSettings};
 
 const MAX_CACHE_ENTRIES: usize = 2048;
 const MAX_TTL_SECS: u64 = 3600;
@@ -32,12 +32,12 @@ pub fn provider_url(provider: DohProvider, custom: &str) -> String {
 }
 
 /// Effective DoH endpoint. Test/automation builds started with
-/// `--remote-debugging-port` may set `BAM_DOH_TEST_URL` to a local mock DoH
+/// `--remote-debugging-port` may set `BUN_DOH_TEST_URL` to a local mock DoH
 /// server (including plain `http://127.0.0.1`); normal release launches ignore
 /// the variable.
 fn resolver_url(cfg: &NetworkSettings) -> String {
     if super::dev_hooks_enabled() {
-        if let Ok(value) = std::env::var("BAM_DOH_TEST_URL") {
+        if let Ok(value) = std::env::var("BUN_DOH_TEST_URL") {
             let text = value.trim();
             if text.starts_with("https://") || text.starts_with("http://") {
                 return text.to_string();
@@ -324,7 +324,7 @@ mod http_client {
     pub fn post_dns(url: &str, wire: &[u8]) -> Result<Vec<u8>, String> {
         let (secure, host, port, path) = parse_https_url(url)?;
         unsafe {
-            let agent = wide("Bam/0.1");
+            let agent = wide("Bun/0.1");
             let session = Handle(WinHttpOpen(
                 agent.as_ptr(),
                 WINHTTP_ACCESS_TYPE_NO_PROXY,
@@ -493,7 +493,7 @@ mod http_client {
             .redirect(Policy::none())
             .connect_timeout(Duration::from_secs(4))
             .timeout(Duration::from_secs(6))
-            .user_agent("Bam/0.1");
+            .user_agent("Bun/0.1");
         match crate::shared::net_router::http_proxy_url() {
             Some(proxy) => {
                 let proxy = reqwest::Proxy::all(&proxy)

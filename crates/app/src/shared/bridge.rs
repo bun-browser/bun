@@ -2,7 +2,7 @@
 //!
 //! * UI -> shell: `window.cefQuery({ request: JSON(UiCommand) })`. Only the
 //!   UI browser may drive the shell; queries from web content are ignored.
-//! * shell -> UI: [`push_event`] executes `window.__bamEmit(JSON(ShellEvent))`
+//! * shell -> UI: [`push_event`] executes `window.__bunEmit(JSON(ShellEvent))`
 //!   in the UI browser.
 
 use std::sync::{Arc, Mutex, OnceLock};
@@ -12,7 +12,7 @@ use cef::wrapper::message_router::{
     MessageRouterBrowserSideHandlerCallbacks, MessageRouterConfig,
 };
 use cef::*;
-use bam_ipc::{ShellEvent, UiCommand};
+use bun_ipc::{ShellEvent, UiCommand};
 
 // Runs a `cefQuery` command outside of the router callback.
 //
@@ -101,7 +101,7 @@ pub fn push_event(window: tabs::WindowId, event: ShellEvent) {
     let Ok(json) = serde_json::to_string(&event) else {
         return;
     };
-    let js = format!("window.__bamEmit && window.__bamEmit({json});");
+    let js = format!("window.__bunEmit && window.__bunEmit({json});");
     super::host::ui_eval(window, &js);
 }
 
@@ -111,7 +111,7 @@ pub fn broadcast(event: ShellEvent) {
     let Ok(json) = serde_json::to_string(&event) else {
         return;
     };
-    let js = format!("window.__bamEmit && window.__bamEmit({json});");
+    let js = format!("window.__bunEmit && window.__bunEmit({json});");
     super::host::broadcast_eval(&js);
 }
 
@@ -277,7 +277,7 @@ impl BrowserSideHandler for CosmeticHandler {
                 .as_ref()
                 .map(|frame| CefString::from(&frame.url()).to_string())
                 .unwrap_or_default();
-            let host = bam_core::url::host_of(&page_url).unwrap_or_default();
+            let host = bun_core::url::host_of(&page_url).unwrap_or_default();
             let mut task = AddFilterTask::new(callback, token, rule, host);
             post_task(ThreadId::UI, Some(&mut task));
             return true;
@@ -387,7 +387,7 @@ wrap_task! {
 /// Handles queries from extension surfaces and web content:
 /// * `{"type":"extRpc",...}` — chrome.* API calls from popup / background
 ///   pages and injected content scripts (extension and content browsers only);
-/// * `{"type":"storeInstall","id":"<ext id>"}` — the "Install in Bam" button
+/// * `{"type":"storeInstall","id":"<ext id>"}` — the "Install in Bun" button
 ///   on chromewebstore.google.com (content browsers only).
 struct ExtRpcHandler;
 

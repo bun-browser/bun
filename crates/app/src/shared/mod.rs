@@ -33,7 +33,7 @@ fn switch_value(cmd: &CommandLine, name: &str) -> String {
     CefString::from(&cmd.switch_value(Some(&key))).to_string()
 }
 
-/// Development-only overrides (`--ui`, `--lists`, `BAM_UI_DIR`, ...) are
+/// Development-only overrides (`--ui`, `--lists`, `BUN_UI_DIR`, ...) are
 /// honoured in debug builds or when the process was explicitly launched with
 /// remote debugging enabled (automation/tests). A normal release launch
 /// ignores environment variables so a hostile local environment can never
@@ -49,7 +49,7 @@ pub fn dev_hooks_enabled() -> bool {
 
 /// Directory with the built Svelte UI (contains `index.html`).
 ///
-/// Priority: `--ui=<dir|index.html>` / `BAM_UI_DIR` (dev only), `<exe dir>/ui`
+/// Priority: `--ui=<dir|index.html>` / `BUN_UI_DIR` (dev only), `<exe dir>/ui`
 /// (written by `xtask bundle`), then a relative `ui/dist` dev build output.
 fn resolve_ui_dir(cmd: &CommandLine) -> PathBuf {
     if dev_hooks_enabled() {
@@ -57,7 +57,7 @@ fn resolve_ui_dir(cmd: &CommandLine) -> PathBuf {
         if !from_switch.as_os_str().is_empty() {
             return normalize_ui_dir(from_switch);
         }
-        if let Some(dir) = std::env::var_os("BAM_UI_DIR").filter(|v| !v.is_empty()) {
+        if let Some(dir) = std::env::var_os("BUN_UI_DIR").filter(|v| !v.is_empty()) {
             return normalize_ui_dir(PathBuf::from(dir));
         }
     }
@@ -82,7 +82,7 @@ fn normalize_ui_dir(path: PathBuf) -> PathBuf {
 
 /// Directory with the adblock filter lists (`*.txt`).
 ///
-/// Priority: `--lists=<dir>` / `BAM_LISTS_DIR` (dev only), `<exe dir>/lists`
+/// Priority: `--lists=<dir>` / `BUN_LISTS_DIR` (dev only), `<exe dir>/lists`
 /// (written by `xtask bundle`), then a relative `lists/` dev directory.
 fn resolve_lists_dir(cmd: &CommandLine) -> PathBuf {
     if dev_hooks_enabled() {
@@ -90,7 +90,7 @@ fn resolve_lists_dir(cmd: &CommandLine) -> PathBuf {
         if !from_switch.as_os_str().is_empty() {
             return from_switch;
         }
-        if let Some(dir) = std::env::var_os("BAM_LISTS_DIR").filter(|v| !v.is_empty()) {
+        if let Some(dir) = std::env::var_os("BUN_LISTS_DIR").filter(|v| !v.is_empty()) {
             return PathBuf::from(dir);
         }
     }
@@ -117,7 +117,7 @@ fn start_url(cmd: &CommandLine) -> Option<String> {
 
 /// Strips API-key-like variables from this process environment before CEF
 /// spawns renderer/GPU/utility child processes (they inherit the environment
-/// block). Bam itself never needs such variables; keeping them out of child
+/// block). Bun itself never needs such variables; keeping them out of child
 /// processes limits the blast radius of a renderer compromise or crash dump.
 fn sanitize_environment() {
     const SENSITIVE: &[&str] = &["KEY", "TOKEN", "SECRET", "PASS", "CREDENTIAL", "AUTH"];
@@ -125,7 +125,7 @@ fn sanitize_environment() {
         .map(|(name, _)| name)
         .filter(|name| {
             let upper = name.to_string_lossy().to_ascii_uppercase();
-            !upper.starts_with("BAM_")
+            !upper.starts_with("BUN_")
                 && SENSITIVE.iter().any(|needle| upper.contains(needle))
         })
         .collect();
@@ -134,8 +134,8 @@ fn sanitize_environment() {
     }
 }
 
-/// Removes `bam-ephemeral-*` directories left behind by crashed runs older
-/// than a week (recent ones might belong to another running Bam instance).
+/// Removes `bun-ephemeral-*` directories left behind by crashed runs older
+/// than a week (recent ones might belong to another running Bun instance).
 fn cleanup_stale_ephemeral_dirs() {
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
         return;
@@ -144,7 +144,7 @@ fn cleanup_stale_ephemeral_dirs() {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if !name.starts_with("bam-ephemeral-") {
+        if !name.starts_with("bun-ephemeral-") {
             continue;
         }
         let path = entry.path();
@@ -171,9 +171,9 @@ pub fn run_main(main_args: &MainArgs, cmd_line: &CommandLine, sandbox_info: *mut
     let is_browser_process = cmd_line.has_switch(Some(&switch)) != 1;
 
     // The application object must be handed to `execute_process` as well:
-    // renderer subprocesses need `BamApp::render_process_handler` to install
+    // renderer subprocesses need `BunApp::render_process_handler` to install
     // the renderer side of the message router (the JS `window.cefQuery`).
-    let mut app = host::BamApp::new();
+    let mut app = host::BunApp::new();
     let ret = execute_process(Some(main_args), Some(&mut app), sandbox_info);
 
     if is_browser_process {
@@ -181,15 +181,15 @@ pub fn run_main(main_args: &MainArgs, cmd_line: &CommandLine, sandbox_info: *mut
     } else {
         // Subprocess (renderer, GPU, utility): CEF takes over and exits.
         let process_type = CefString::from(&cmd_line.switch_value(Some(&switch)));
-        eprintln!("[bam] helper process: {process_type}");
+        eprintln!("[bun] helper process: {process_type}");
         assert!(ret >= 0, "cannot execute non-browser process");
         return;
     }
 
-    // Set Bam's own taskbar/notification identity before any window exists
+    // Set Bun's own taskbar/notification identity before any window exists
     // (the launcher is CEF's bootstrap.exe, which has no AUMID of its own).
     #[cfg(target_os = "windows")]
-    window::set_app_user_model_id("Bam.Browser");
+    window::set_app_user_model_id("Bun.Browser");
 
     // `--ephemeral` (alias `--private`): a throw-away profile in the temp
     // directory, wiped after shutdown. Nothing is read from or written to the
@@ -202,25 +202,25 @@ pub fn run_main(main_args: &MainArgs, cmd_line: &CommandLine, sandbox_info: *mut
     }
     let ephemeral_root = ephemeral.then(|| {
         std::env::temp_dir().join(format!(
-            "bam-ephemeral-{}-{}",
+            "bun-ephemeral-{}-{}",
             std::process::id(),
             ui_server::random_hex(4)
         ))
     });
     let profile = match &ephemeral_root {
-        Some(root) => bam_core::ProfilePaths::under(root, "default"),
-        None => bam_core::ProfilePaths::default_profile(),
+        Some(root) => bun_core::ProfilePaths::under(root, "default"),
+        None => bun_core::ProfilePaths::default_profile(),
     };
-    bam_core::ProfilePaths::set_active(profile.clone());
+    bun_core::ProfilePaths::set_active(profile.clone());
     host::set_ephemeral(ephemeral);
     if let Err(err) = profile.ensure() {
-        eprintln!("[bam] failed to create profile directories: {err}");
+        eprintln!("[bun] failed to create profile directories: {err}");
     }
 
-    // Local SOCKS5/HTTP router for CEF, DoH resolution and Bam's internal
+    // Local SOCKS5/HTTP router for CEF, DoH resolution and Bun's internal
     // HTTP clients. Started before CEF initialises so the proxy switches in
     // on_before_command_line_processing already know the loopback port.
-    let boot_settings = bam_core::settings::Settings::load(&profile.settings_file());
+    let boot_settings = bun_core::settings::Settings::load(&profile.settings_file());
     match net_router::start(boot_settings.network.clone()) {
         Ok((socks_port, http_port)) => host::host_log(&format!(
             "network router: socks=127.0.0.1:{socks_port} http=127.0.0.1:{http_port} doh={} provider={} strict={}",

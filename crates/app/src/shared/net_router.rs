@@ -1,8 +1,8 @@
-//! Local loopback network router for Bam.
+//! Local loopback network router for Bun.
 //!
 //! Two listeners on 127.0.0.1 (random ports):
 //! * a SOCKS5 proxy used by CEF (`--proxy-server=socks5://...`);
-//! * an HTTP CONNECT/forward proxy used by Bam's own Rust HTTP clients
+//! * an HTTP CONNECT/forward proxy used by Bun's own Rust HTTP clients
 //!   (favicons, filter lists, extension downloads) so they never bypass the
 //!   active DNS mode via WinHTTP's automatic proxy.
 //!
@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
-use bam_core::settings::NetworkSettings;
-use bam_ipc::NetworkStatus;
+use bun_core::settings::NetworkSettings;
+use bun_ipc::NetworkStatus;
 
 use super::doh::DohResolver;
 
@@ -66,12 +66,12 @@ pub fn start(initial: NetworkSettings) -> Result<(u16, u16), String> {
     });
     let socks_router = Arc::clone(&router);
     std::thread::Builder::new()
-        .name("bam-socks5".into())
+        .name("bun-socks5".into())
         .spawn(move || accept_loop(socks_listener, socks_router, handle_socks))
         .map_err(|err| format!("socks thread: {err}"))?;
     let http_router = Arc::clone(&router);
     std::thread::Builder::new()
-        .name("bam-http-proxy".into())
+        .name("bun-http-proxy".into())
         .spawn(move || accept_loop(http_listener, http_router, handle_http))
         .map_err(|err| format!("http proxy thread: {err}"))?;
     let _ = ROUTER.set(router);
@@ -177,7 +177,7 @@ where
         let r = Arc::clone(&router);
         let h = Arc::clone(&handler);
         let spawned = std::thread::Builder::new()
-            .name("bam-proxy-conn".into())
+            .name("bun-proxy-conn".into())
             .spawn(move || {
                 struct Guard(Arc<Router>);
                 impl Drop for Guard {
@@ -328,7 +328,7 @@ fn tunnel(router: &Router, a: TcpStream, b: TcpStream) {
         }
     }
     let forward = std::thread::Builder::new()
-        .name("bam-proxy-fwd".into())
+        .name("bun-proxy-fwd".into())
         .spawn(move || {
             let mut r = &a_read;
             let mut w = &b_write;

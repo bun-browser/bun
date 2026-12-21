@@ -138,7 +138,7 @@ impl SearchEngine {
         }
     }
 
-    /// URL prefix (query string encoded and appended by `bam_core::url`).
+    /// URL prefix (query string encoded and appended by `bun_core::url`).
     pub const fn search_prefix(&self) -> &'static str {
         match self {
             SearchEngine::Google => "https://www.google.com/search?q=",
@@ -304,7 +304,7 @@ pub fn normalize_doh_url(input: &str) -> String {
     text.to_string()
 }
 
-/// Network / DNS privacy preferences (DNS-over-HTTPS via Bam's local router).
+/// Network / DNS privacy preferences (DNS-over-HTTPS via Bun's local router).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct NetworkSettings {
@@ -415,7 +415,7 @@ impl Default for CustomList {
 pub struct Settings {
     /// Master switch for the ad/tracker shield.
     pub adblock_enabled: bool,
-    /// Site keys (see `bam_core::url::site_key_of`) where the shield is paused.
+    /// Site keys (see `bun_core::url::site_key_of`) where the shield is paused.
     pub disabled_sites: Vec<String>,
     /// Bundled filter list file names (in the `lists/` directory) that the
     /// user switched off (e.g. `easyprivacy.txt`).
@@ -520,7 +520,7 @@ mod tests {
 
     fn temp_path(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "bam-settings-test-{}-{}-{}",
+            "bun-settings-test-{}-{}-{}",
             std::process::id(),
             name,
             std::time::SystemTime::now()
@@ -782,6 +782,17 @@ mod tests {
             out
         }
 
+        // The brand is the standalone token "Bun" (also "Bun's", "Bun."), not
+        // English words that merely start with those letters (e.g. "Bundled").
+        fn contains_bun_brand(text: &str) -> bool {
+            text.match_indices("Bun").any(|(i, _)| {
+                let before = text[..i].chars().next_back();
+                let after = text[i + 3..].chars().next();
+                !before.is_some_and(|c| c.is_ascii_alphabetic())
+                    && !after.is_some_and(|c| c.is_ascii_alphabetic())
+            })
+        }
+
         for code in SUPPORTED_LANGUAGES {
             let raw = std::fs::read_to_string(dir.join(format!("{code}.json"))).unwrap();
             let map: serde_json::Map<String, serde_json::Value> =
@@ -803,10 +814,10 @@ mod tests {
                 if key == "Shield" {
                     assert_eq!(text, "Shield", "{code}: Shield must stay the feature name");
                 }
-                if source.contains("Bam") {
+                if contains_bun_brand(source) {
                     assert!(
-                        text.contains("Bam"),
-                        "{code}: Bam brand missing in {key:?}: {text}"
+                        contains_bun_brand(text),
+                        "{code}: Bun brand missing in {key:?}: {text}"
                     );
                 }
                 if key == "New tab" && code != "en" {

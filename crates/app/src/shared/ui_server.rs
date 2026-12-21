@@ -1,6 +1,6 @@
 //! Serves the Svelte UI bundle over loopback HTTP.
 //!
-//! Why not a `bam://` custom scheme: in CEF 156/158 (tried both, sandbox and
+//! Why not a `bun://` custom scheme: in CEF 156/158 (tried both, sandbox and
 //! non-sandbox builds) registering *any* custom scheme makes the network
 //! service reject `NetworkContext` creation with
 //! `VALIDATION_ERROR_DESERIALIZATION_FAILED`, which breaks every page load.
@@ -13,7 +13,7 @@
 //! * every asset lives under a random per-launch token prefix `/s/<token>/`,
 //!   so other local processes cannot guess the URL;
 //! * only `GET`/`HEAD` are answered and paths are validated in
-//!   [`bam_core::assets::resolve_request_path`] (no traversal escapes).
+//!   [`bun_core::assets::resolve_request_path`] (no traversal escapes).
 
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -100,7 +100,7 @@ pub fn start(ui_dir: PathBuf) -> Result<UiServer, String> {
         let prefix = Arc::clone(&prefix);
         let host_header = Arc::clone(&host_header);
         thread::Builder::new()
-            .name(format!("bam-ui-worker-{worker}"))
+            .name(format!("bun-ui-worker-{worker}"))
             .spawn(move || {
                 while let Some(stream) = queue.pop() {
                     let _ = handle_connection(stream, &dir, &prefix, &host_header);
@@ -109,7 +109,7 @@ pub fn start(ui_dir: PathBuf) -> Result<UiServer, String> {
             .map_err(|err| format!("failed to spawn UI worker: {err}"))?;
     }
     thread::Builder::new()
-        .name("bam-ui-server".to_string())
+        .name("bun-ui-server".to_string())
         .spawn(move || {
             for stream in listener.incoming() {
                 if let Ok(stream) = stream {
@@ -153,7 +153,7 @@ pub fn start_extensions() -> Result<ExtServer, String> {
         let prefix = Arc::clone(&prefix);
         let host_header = Arc::clone(&host_header);
         thread::Builder::new()
-            .name(format!("bam-ext-worker-{worker}"))
+            .name(format!("bun-ext-worker-{worker}"))
             .spawn(move || {
                 while let Some(stream) = queue.pop() {
                     let _ = handle_extension_connection(stream, &prefix, &host_header);
@@ -162,7 +162,7 @@ pub fn start_extensions() -> Result<ExtServer, String> {
             .map_err(|err| format!("failed to spawn extension worker: {err}"))?;
     }
     thread::Builder::new()
-        .name("bam-ext-server".to_string())
+        .name("bun-ext-server".to_string())
         .spawn(move || {
             for stream in listener.incoming() {
                 if let Ok(stream) = stream {
@@ -240,13 +240,13 @@ fn handle_connection(
         return respond(&mut stream, 405, "Method Not Allowed", "text/plain", b"Method Not Allowed", head_only);
     }
 
-    let Some(asset) = bam_core::assets::resolve_request_path(raw_path, prefix) else {
+    let Some(asset) = bun_core::assets::resolve_request_path(raw_path, prefix) else {
         return respond(&mut stream, 404, "Not Found", "text/plain", b"Not found", head_only);
     };
 
     match std::fs::read(ui_dir.join(&asset)) {
         Ok(bytes) => {
-            let mime = bam_core::assets::mime_for(&asset);
+            let mime = bun_core::assets::mime_for(&asset);
             respond_ui(&mut stream, 200, "OK", mime, &bytes, head_only)
         }
         Err(_) => respond(&mut stream, 404, "Not Found", "text/plain", b"Not found", head_only),
@@ -310,7 +310,7 @@ fn respond_inner(
     head_only: bool,
     csp: Option<&str>,
 ) -> std::io::Result<()> {
-    let content_type = if bam_core::assets::is_textual(mime) {
+    let content_type = if bun_core::assets::is_textual(mime) {
         format!("{mime}; charset=utf-8")
     } else {
         mime.to_string()

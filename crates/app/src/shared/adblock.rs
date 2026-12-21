@@ -67,7 +67,7 @@ pub fn reload_with(disabled: Vec<String>, custom_filters: String, extra_lists: V
 }
 
 fn debug_logging() -> bool {
-    super::dev_hooks_enabled() && std::env::var_os("BAM_ADBLOCK_LOG").is_some()
+    super::dev_hooks_enabled() && std::env::var_os("BUN_ADBLOCK_LOG").is_some()
 }
 
 /// Which filter lists are enabled and which extra filter rules to apply.
@@ -147,7 +147,7 @@ pub fn init(lists_dir: PathBuf, config: ShieldLists) {
         *guard = Some(lists_dir.clone());
     }
     let spawn = std::thread::Builder::new()
-        .name("bam-adblock".to_string())
+        .name("bun-adblock".to_string())
         .spawn(move || match build_engine(&lists_dir, &config) {
             Ok(adblock) => {
                 let summary = format!(
@@ -176,7 +176,7 @@ pub fn init(lists_dir: PathBuf, config: ShieldLists) {
 pub fn reload(lists_dir: PathBuf, config: ShieldLists) {
     let started = Instant::now();
     let spawn = std::thread::Builder::new()
-        .name("bam-adblock-reload".to_string())
+        .name("bun-adblock-reload".to_string())
         .spawn(move || match build_engine(&lists_dir, &config) {
             Ok(adblock) => {
                 let summary = format!(
@@ -423,7 +423,7 @@ pub fn element_picker_script(token: &str, hostname: &str) -> String {
     let host_js = serde_json::to_string(hostname).unwrap_or_else(|_| "\"\"".to_string());
     format!(
         r#"(function () {{
-  if (window.__bamPicker && window.__bamPicker.cancel) {{ try {{ window.__bamPicker.cancel(); }} catch (e) {{}} }}
+  if (window.__bunPicker && window.__bunPicker.cancel) {{ try {{ window.__bunPicker.cancel(); }} catch (e) {{}} }}
   var TOKEN = {token_js};
   var HOST = {host_js};
   var box = document.createElement('div');
@@ -443,7 +443,7 @@ pub fn element_picker_script(token: &str, hostname: &str) -> String {
     document.removeEventListener('pointerdown', onBlock, true);
     document.removeEventListener('pointerup', onBlock, true);
     try {{ box.remove(); tip.remove(); }} catch (e) {{}}
-    window.__bamPicker = null;
+    window.__bunPicker = null;
   }}
   function esc(v) {{ try {{ return CSS.escape(v); }} catch (e) {{ return String(v).replace(/[^A-Za-z0-9_-]/g, '\\$&'); }} }}
   function cssPath(el) {{
@@ -568,7 +568,7 @@ pub fn element_picker_script(token: &str, hostname: &str) -> String {
   tip.style.display = 'block';
   tip.style.left = '12px';
   tip.style.top = '12px';
-  window.__bamPicker = {{ cancel: cleanup }};
+  window.__bunPicker = {{ cancel: cleanup }};
 }})();"#
     )
 }
@@ -581,8 +581,8 @@ pub fn element_picker_script(token: &str, hostname: &str) -> String {
 /// re-querying when the DOM changes.
 pub fn cosmetic_bootstrap_script() -> &'static str {
     r#"(function () {
-  if (window.__bamCosmetic) return;
-  window.__bamCosmetic = true;
+  if (window.__bunCosmetic) return;
+  window.__bunCosmetic = true;
   var style = null;
   var seenClasses = Object.create(null);
   var seenIds = Object.create(null);
@@ -594,10 +594,10 @@ pub fn cosmetic_bootstrap_script() -> &'static str {
 
   function ensureStyle() {
     if (style && style.isConnected) return style;
-    style = document.getElementById('bam-cosmetic');
+    style = document.getElementById('bun-cosmetic');
     if (!style) {
       style = document.createElement('style');
-      style.id = 'bam-cosmetic';
+      style.id = 'bun-cosmetic';
       (document.head || document.documentElement).appendChild(style);
     }
     return style;
@@ -838,9 +838,9 @@ pub fn cosmetic_bootstrap_script() -> &'static str {
       for (var j = 0; j < matched.length; j++) {
         var el = matched[j];
         try {
-          el.__bamProc = el.__bamProc || {};
-          if (el.__bamProc[key]) continue;
-          el.__bamProc[key] = 1;
+          el.__bunProc = el.__bunProc || {};
+          if (el.__bunProc[key]) continue;
+          el.__bunProc[key] = 1;
           applyAction(el, filter.action);
         } catch (e) {}
       }
@@ -931,7 +931,7 @@ mod tests {
         );
         // `$removeparam` applies to document/subdocument/xhr requests.
         let req = Request::new(
-            "http://127.0.0.1:8765/track.js?utm_source=bamtest",
+            "http://127.0.0.1:8765/track.js?utm_source=buntest",
             page,
             "xhr",
             "GET",
@@ -961,7 +961,7 @@ mod tests {
             "{resources:?}"
         );
         assert!(
-            resources.injected_script.contains("bamSetConstant("),
+            resources.injected_script.contains("bunSetConstant("),
             "{}",
             resources.injected_script
         );

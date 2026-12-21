@@ -1,12 +1,12 @@
-//! One-time "Welcome to Bam" marker.
+//! One-time "Welcome to Bun" marker.
 //!
 //! The fact that the welcome screen has already been shown is stored in the
-//! Windows registry (`HKCU\Software\Bam` -> `WelcomeVersion`), **not** in the
+//! Windows registry (`HKCU\Software\Bun` -> `WelcomeVersion`), **not** in the
 //! browser profile. Clearing the profile, resetting settings, importing a
 //! snapshot or running `--ephemeral` therefore never brings the welcome screen
 //! back; only a fresh installation / Windows user sees it again.
 
-/// Registry value name under `HKCU\Software\Bam`.
+/// Registry value name under `HKCU\Software\Bun`.
 const VALUE_NAME: &str = "WelcomeVersion";
 /// Current welcome screen revision.
 const CURRENT_VERSION: u32 = 1;
@@ -25,7 +25,7 @@ mod imp {
     }
 
     fn seen() -> bool {
-        let subkey = wide("Software\\Bam");
+        let subkey = wide("Software\\Bun");
         let value = wide(VALUE_NAME);
         unsafe {
             let mut key: HKEY = std::ptr::null_mut();
@@ -60,7 +60,7 @@ mod imp {
     }
 
     pub(super) fn mark_shown() {
-        let subkey = wide("Software\\Bam");
+        let subkey = wide("Software\\Bun");
         let value = wide(VALUE_NAME);
         unsafe {
             let mut key: HKEY = std::ptr::null_mut();
@@ -94,7 +94,7 @@ mod imp {
 }
 
 /// On Linux/Unix the "already shown" marker lives in the per-user config
-/// directory (`$XDG_CONFIG_HOME/Bam/welcome-<version>`), outside the browser
+/// directory (`$XDG_CONFIG_HOME/Bun/welcome-<version>`), outside the browser
 /// profile, so clearing/importing a profile never brings the welcome back.
 #[cfg(not(target_os = "windows"))]
 mod imp {
@@ -111,7 +111,7 @@ mod imp {
                     .map(|h| PathBuf::from(h).join(".config"))
             })
             .unwrap_or_else(|| PathBuf::from("."));
-        base.join("Bam")
+        base.join("Bun")
             .join(format!("welcome-{CURRENT_VERSION}"))
     }
 

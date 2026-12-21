@@ -1,5 +1,5 @@
 [package]
-name = "bam-core"
+name = "bun-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

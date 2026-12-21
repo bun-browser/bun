@@ -400,7 +400,7 @@ mod tests {
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "bam-library-test-{}-{}-{}",
+            "bun-library-test-{}-{}-{}",
             std::process::id(),
             name,
             std::time::SystemTime::now()

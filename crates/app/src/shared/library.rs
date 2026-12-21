@@ -7,12 +7,12 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use cef::*;
-use bam_core::library::{
+use bun_core::library::{
     append_history, clear_history, load_history, prune_history, remove_history_entry, BookmarkIcons,
     Bookmarks, DownloadRecord, Downloads, HistoryEntry, BOOKMARK_ICONS_FILE, HISTORY_KEEP_ENTRIES,
     HISTORY_MAX_BYTES,
 };
-use bam_ipc::{BookmarkInfo, DownloadInfo, HistoryEntryInfo, ShellEvent};
+use bun_ipc::{BookmarkInfo, DownloadInfo, HistoryEntryInfo, ShellEvent};
 
 use super::tabs::WindowId;
 use super::{bridge, host, tabs, window};
@@ -25,7 +25,7 @@ static LAST_DOWNLOAD_EMIT: Mutex<Option<Instant>> = Mutex::new(None);
 static LAST_VISIT: Mutex<Option<(String, i64)>> = Mutex::new(None);
 
 fn root() -> PathBuf {
-    bam_core::ProfilePaths::active().root.clone()
+    bun_core::ProfilePaths::active().root.clone()
 }
 
 pub fn bookmarks_path() -> PathBuf {
@@ -89,7 +89,7 @@ pub fn downloads_path() -> PathBuf {
 }
 
 fn unix_now() -> i64 {
-    bam_transfer::unix_now()
+    bun_transfer::unix_now()
 }
 
 // ── Bookmarks ───────────────────────────────────────────────────────────
@@ -299,7 +299,7 @@ pub(crate) fn host_is_local_or_private(host: &str) -> bool {
     if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
         return is_private_ip(ip);
     }
-    // Resolve through Bam's active resolver (DoH / system) instead of the
+    // Resolve through Bun's active resolver (DoH / system) instead of the
     // system DNS directly: a `to_socket_addrs()` here would leak the queried
     // hostname into the OS resolver even when DoH is enabled.
     match super::net_router::resolve_host(&bare) {
@@ -309,7 +309,7 @@ pub(crate) fn host_is_local_or_private(host: &str) -> bool {
 }
 
 /// A page may point its favicon to a third-party CDN, but a public site must
-/// not be able to make Bam issue requests to localhost/private-network hosts.
+/// not be able to make Bun issue requests to localhost/private-network hosts.
 fn icon_url_allowed(page_url: &str, icon_url: &str) -> bool {
     let Some((_, icon_host, _)) = url_authority(icon_url) else {
         return false;
@@ -415,7 +415,7 @@ fn schedule_icon_fetches(targets: Vec<(u64, String)>) {
         return;
     }
     let spawn = std::thread::Builder::new()
-        .name("bam-bookmark-icons".to_string())
+        .name("bun-bookmark-icons".to_string())
         .spawn(move || {
             // Fetch several bookmarks at once (bounded fan-out) using the
             // shared WinHTTP session, then deliver each icon to the UI thread.
@@ -444,7 +444,7 @@ fn schedule_icon_fetches(targets: Vec<(u64, String)>) {
 }
 
 /// Fetches icons for existing bookmarks that were saved before icons were
-/// cached (or by an older Bam version). Called when the bookmarks window opens.
+/// cached (or by an older Bun version). Called when the bookmarks window opens.
 pub fn ensure_bookmark_icons() {
     let (bookmarks, icons) = load_bookmarks_and_icons();
     let targets: Vec<(u64, String)> = bookmarks
@@ -990,7 +990,7 @@ mod tests {
             icon_origin("http://127.0.0.1:8765/page.html").as_deref(),
             Some("http://127.0.0.1:8765/")
         );
-        assert_eq!(icon_origin("bam://newtab"), None);
+        assert_eq!(icon_origin("bun://newtab"), None);
         assert_eq!(icon_origin("file:///C:/x.html"), None);
         remember_page_icon(
             "https://icons-test.example/page",

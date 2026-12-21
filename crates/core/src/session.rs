@@ -146,7 +146,7 @@ mod tests {
 
     fn temp_path(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "bam-session-test-{}-{}-{}",
+            "bun-session-test-{}-{}-{}",
             std::process::id(),
             name,
             std::time::SystemTime::now()
@@ -190,7 +190,7 @@ mod tests {
                     ],
                     320,
                 ),
-                sample_window(0, &[("Bam", "https://bam.example/")], 400),
+                sample_window(0, &[("Bun", "https://bun.example/")], 400),
             ],
         }
     }
@@ -291,7 +291,7 @@ mod tests {
             vec![
                 "https://example.com/",
                 "https://www.rust-lang.org/",
-                "https://bam.example/"
+                "https://bun.example/"
             ]
         );
         assert_eq!(session.primary().unwrap().tabs.len(), 2);

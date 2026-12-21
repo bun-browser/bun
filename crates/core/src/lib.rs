@@ -1,4 +1,4 @@
-//! Core domain logic for Bam: profile locations, settings, and (from M1 on)
+//! Core domain logic for Bun: profile locations, settings, and (from M1 on)
 //! the tab/session model and privacy policy types.
 //!
 //! This crate is deliberately free of CEF and Win32 dependencies so it can be
@@ -14,10 +14,10 @@ pub mod settings;
 pub mod url;
 
 /// Human-readable application name (window titles, profile directory).
-pub const APP_NAME: &str = "Bam";
+pub const APP_NAME: &str = "Bun";
 
 /// Prefix for every profile directory on disk.
-pub const APP_DIR: &str = "Bam";
+pub const APP_DIR: &str = "Bun";
 
 /// Directories belonging to a single profile.
 ///
@@ -36,7 +36,7 @@ impl ProfilePaths {
     /// Builds the layout for a named profile below `base`.
     ///
     /// Example: `base = C:\Users\x\AppData\Local`, `profile = "default"` gives
-    /// `...\AppData\Local\Bam\profiles\default\{cache,data,logs}`.
+    /// `...\AppData\Local\Bun\profiles\default\{cache,data,logs}`.
     pub fn under(base: impl AsRef<Path>, profile: &str) -> Self {
         let root = base
             .as_ref()
@@ -112,7 +112,7 @@ mod tests {
     fn layout_is_nested_under_base() {
         let base = PathBuf::from(r"C:\Users\test\AppData\Local");
         let p = ProfilePaths::under(&base, "default");
-        assert_eq!(p.root, base.join("Bam").join("profiles").join("default"));
+        assert_eq!(p.root, base.join("Bun").join("profiles").join("default"));
         assert_eq!(p.cache, p.root.join("cache"));
         assert_eq!(p.data, p.root.join("data"));
         assert_eq!(p.logs, p.root.join("logs"));
@@ -130,7 +130,7 @@ mod tests {
     #[test]
     fn ensure_creates_every_directory() {
         let base = std::env::temp_dir().join(format!(
-            "bam-core-test-{}-{}",
+            "bun-core-test-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

@@ -10,7 +10,7 @@
 //! The registry holds the global settings plus every open browser window
 //! (`TabsState`) with its own tabs, active tab, overlay flag and split view.
 //! Tabs are one of:
-//! * a **new-tab page** (`url == bam://newtab`, no browser);
+//! * a **new-tab page** (`url == bun://newtab`, no browser);
 //! * a **live tab** owning exactly one content browser;
 //! * a **sleeping tab** (restored from the previous session, or unloaded after
 //!   being idle): title/url are known, no browser exists, and the browser is
@@ -22,9 +22,9 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
 use cef::*;
-use bam_core::session::{Session, SessionTab, SessionWindow, WindowState};
-use bam_core::settings::{NetworkSettings, Settings, UiState};
-use bam_ipc::{
+use bun_core::session::{Session, SessionTab, SessionWindow, WindowState};
+use bun_core::settings::{NetworkSettings, Settings, UiState};
+use bun_ipc::{
     CustomListInfo, MenuAction, SearchEngine, ShellEvent, ShieldConfig, ShieldListInfo, SplitInfo,
     SplitSide, TabId, TabInfo, UiCommand, WindowAction,
 };
@@ -32,10 +32,10 @@ use bam_ipc::{
 use super::{adblock, bridge, extensions, host, window};
 
 pub const NEWTAB_TITLE: &str = "New tab";
-pub const DONATE_TITLE: &str = "Support Bam";
+pub const DONATE_TITLE: &str = "Support Bun";
 
 /// Inactive tabs are unloaded after this many seconds (overridable through
-/// `BAM_TAB_IDLE_SECS`, handy for manual testing). Tabs that are playing
+/// `BUN_TAB_IDLE_SECS`, handy for manual testing). Tabs that are playing
 /// audio/video are never unloaded while they remain audible.
 const TAB_IDLE_SUSPEND_SECS: u64 = 120;
 
@@ -81,7 +81,7 @@ impl Tab {
         Self {
             id,
             title: NEWTAB_TITLE.to_string(),
-            url: bam_core::url::NEWTAB_URL.to_string(),
+            url: bun_core::url::NEWTAB_URL.to_string(),
             loading: false,
             can_go_back: false,
             can_go_forward: false,
@@ -289,7 +289,7 @@ pub fn set_audible(browser_id: i32, audible: bool) {
 
 /// Location of the persisted session (`session.json` in the active profile).
 pub fn session_file() -> std::path::PathBuf {
-    bam_core::ProfilePaths::active().session_file()
+    bun_core::ProfilePaths::active().session_file()
 }
 
 fn session_path() -> std::path::PathBuf {
@@ -297,7 +297,7 @@ fn session_path() -> std::path::PathBuf {
 }
 
 fn settings_file() -> std::path::PathBuf {
-    bam_core::ProfilePaths::active().settings_file()
+    bun_core::ProfilePaths::active().settings_file()
 }
 
 fn save_settings_to_disk(settings: &Settings) {
@@ -488,10 +488,10 @@ pub fn language_preference() -> String {
         .ok()
         .and_then(|guard| {
             guard.as_ref().map(|reg| {
-                bam_core::settings::normalize_language(&reg.settings.language)
+                bun_core::settings::normalize_language(&reg.settings.language)
             })
         })
-        .unwrap_or_else(|| bam_core::settings::DEFAULT_LANGUAGE.to_string())
+        .unwrap_or_else(|| bun_core::settings::DEFAULT_LANGUAGE.to_string())
 }
 
 /// Configured update feed URL (empty string means the built-in feed).
@@ -509,7 +509,7 @@ pub fn update_feed_url() -> String {
 
 /// Chooses the UI/help language, persists it and broadcasts the change.
 pub fn set_language(language: String) -> Result<(), String> {
-    let normalized = bam_core::settings::normalize_language(&language);
+    let normalized = bun_core::settings::normalize_language(&language);
     let settings = {
         let mut guard = REGISTRY.lock().map_err(|_| "tabs state poisoned")?;
         let reg = guard.as_mut().ok_or("tabs not initialized")?;
@@ -748,7 +748,7 @@ pub fn init(start_url: Option<String>, session: Option<Session>) -> Vec<WindowBo
                 let tab_id = next_tab_id;
                 next_tab_id += 1;
                 let mut tab = Tab::new_tab(tab_id);
-                if allowed_restored_url(&saved_tab.url) && saved_tab.url != bam_core::url::NEWTAB_URL {
+                if allowed_restored_url(&saved_tab.url) && saved_tab.url != bun_core::url::NEWTAB_URL {
                     tab.title = if saved_tab.title.is_empty() {
                         saved_tab.url.clone()
                     } else {
@@ -757,7 +757,7 @@ pub fn init(start_url: Option<String>, session: Option<Session>) -> Vec<WindowBo
                     tab.url = saved_tab.url.clone();
                     tab.suspended = true;
                 } else if !saved_tab.url.trim().is_empty()
-                    && saved_tab.url != bam_core::url::NEWTAB_URL
+                    && saved_tab.url != bun_core::url::NEWTAB_URL
                 {
                     host::host_log("session tab skipped: unsupported URL scheme");
                 }
@@ -890,7 +890,7 @@ pub fn open_start_url(window: WindowId) {
         }
     });
     if let Some(url) = start {
-        if bam_core::url::normalize_input(&url).is_some() {
+        if bun_core::url::normalize_input(&url).is_some() {
             let _ = navigate_active(window, &url);
             return;
         }
@@ -1031,10 +1031,10 @@ pub fn save_session() {
 /// changed, that page is reloaded so the counters/filters match at once.
 fn allowed_restored_url(url: &str) -> bool {
     let url = url.trim();
-    url.starts_with("http://") || url.starts_with("https://") || url == bam_core::url::NEWTAB_URL
+    url.starts_with("http://") || url.starts_with("https://") || url == bun_core::url::NEWTAB_URL
 }
 
-/// Removes scriptlet rules from settings imported from an untrusted `.bam`
+/// Removes scriptlet rules from settings imported from an untrusted `.bun`
 /// file: a key/snapshot could otherwise inject arbitrary JavaScript into every
 /// page via `##+js(...)` / AdGuard `#%#` rules.
 pub(crate) fn sanitize_imported_settings(mut settings: Settings) -> Settings {
@@ -1135,7 +1135,7 @@ pub fn import_tabs(session: &Session, replace: bool) -> Result<usize, String> {
             }
             let id = reg.fresh_tab_id();
             let mut tab = Tab::new_tab(id);
-            if url != bam_core::url::NEWTAB_URL {
+            if url != bun_core::url::NEWTAB_URL {
                 tab.title = if saved.title.is_empty() {
                     url.to_string()
                 } else {
@@ -1178,9 +1178,9 @@ fn update_window_title(hwnd: isize, title: &str) {
         return;
     }
     let full = if title.is_empty() || title == NEWTAB_TITLE {
-        bam_core::APP_NAME.to_string()
+        bun_core::APP_NAME.to_string()
     } else {
-        format!("{title} — {}", bam_core::APP_NAME)
+        format!("{title} — {}", bun_core::APP_NAME)
     };
     window::set_title(hwnd, &full);
 }
@@ -1246,11 +1246,11 @@ pub fn handle_command(window: WindowId, cmd: UiCommand) -> Result<(), String> {
             Ok(())
         }
         UiCommand::OpenProfileFolder => {
-            let profile = bam_core::ProfilePaths::active();
+            let profile = bun_core::ProfilePaths::active();
             open_folder(profile.root.clone())
         }
         UiCommand::OpenLogsFolder => {
-            let profile = bam_core::ProfilePaths::active();
+            let profile = bun_core::ProfilePaths::active();
             open_folder(profile.logs.clone())
         }
         UiCommand::OpenLicenses => open_licenses(),
@@ -1547,7 +1547,7 @@ pub fn open_page(window: WindowId, name: &str) -> Result<(), String> {
     let clean: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     host::ui_eval(
         window,
-        &format!("window.__bamOpenPage && window.__bamOpenPage('{clean}');"),
+        &format!("window.__bunOpenPage && window.__bunOpenPage('{clean}');"),
     );
     Ok(())
 }
@@ -1575,7 +1575,7 @@ pub fn open_settings(window: WindowId, section: &str) -> Result<(), String> {
     let section: String = section.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     host::ui_eval(
         window,
-        &format!("window.__bamOpenSettings && window.__bamOpenSettings('{section}');"),
+        &format!("window.__bunOpenSettings && window.__bunOpenSettings('{section}');"),
     );
     Ok(())
 }
@@ -1614,7 +1614,7 @@ fn custom_list_cache_path(url: &str) -> std::path::PathBuf {
         hash ^= *byte as u64;
         hash = hash.wrapping_mul(0x1000_0000_01b3);
     }
-    bam_core::ProfilePaths::active()
+    bun_core::ProfilePaths::active()
         .root
         .join("lists-cache")
         .join(format!("{hash:016x}.txt"))
@@ -1749,13 +1749,13 @@ fn set_custom_lists(lists: Vec<CustomListInfo>) -> Result<(), String> {
     let settings = {
         let mut guard = REGISTRY.lock().map_err(|_| "tabs state poisoned")?;
         let reg = guard.as_mut().ok_or("tabs not initialized")?;
-        let mut custom: Vec<bam_core::settings::CustomList> = Vec::new();
+        let mut custom: Vec<bun_core::settings::CustomList> = Vec::new();
         for list in lists {
             let url = list.url.trim().to_string();
             if url.is_empty() || custom.iter().any(|existing| existing.url == url) {
                 continue;
             }
-            custom.push(bam_core::settings::CustomList {
+            custom.push(bun_core::settings::CustomList {
                 url,
                 enabled: list.enabled,
             });
@@ -1777,7 +1777,7 @@ fn custom_list_url_allowed(url: &str) -> bool {
     if !https && !trimmed.starts_with("http://") {
         return false;
     }
-    let Some(host) = bam_core::url::host_of(trimmed) else {
+    let Some(host) = bun_core::url::host_of(trimmed) else {
         return false;
     };
     let bare = host.trim_start_matches('[').trim_end_matches(']');
@@ -1821,7 +1821,7 @@ pub fn refresh_custom_lists_async() {
         return;
     }
     let spawn = std::thread::Builder::new()
-        .name("bam-lists".to_string())
+        .name("bun-lists".to_string())
         .spawn(move || {
             for url in urls {
                 match super::http::get_checked(&url, 8 * 1024 * 1024, |target| {
@@ -1885,7 +1885,7 @@ fn reload_shield_from_settings() {
 /// Whether the shield should be active on a page with `url`. Non-web pages
 /// (the new-tab page) follow only the master switch.
 fn shield_enabled_for(settings: &Settings, url: &str) -> bool {
-    match bam_core::url::site_key_of(url) {
+    match bun_core::url::site_key_of(url) {
         Some(site) => settings.shield_enabled_for_site(&site),
         None => settings.adblock_enabled,
     }
@@ -1897,7 +1897,7 @@ pub fn shield_active_for_url(page_url: &str) -> bool {
     let Some(snapshot) = shield_snapshot() else {
         return true;
     };
-    match bam_core::url::site_key_of(page_url) {
+    match bun_core::url::site_key_of(page_url) {
         Some(site) => snapshot.adblock_enabled && !snapshot.disabled_sites.contains(&site),
         None => snapshot.adblock_enabled,
     }
@@ -1915,7 +1915,7 @@ pub fn toggle_shield(window: WindowId) -> Result<(), String> {
             let tab = state.tab(active).ok_or("no active tab")?;
             (tab.url.clone(), tab.browser.clone())
         };
-        let Some(site) = bam_core::url::site_key_of(&url) else {
+        let Some(site) = bun_core::url::site_key_of(&url) else {
             // New-tab page or other non-web page: nothing to toggle.
             return Ok(());
         };
@@ -1988,7 +1988,7 @@ pub fn active_web_page(window: WindowId) -> Option<(String, String)> {
     let tab = state.tab(state.active)?;
     if tab.url.starts_with("http://") || tab.url.starts_with("https://") {
         let title = if tab.title.trim().is_empty() {
-            bam_core::url::host_of(&tab.url).unwrap_or_else(|| tab.url.clone())
+            bun_core::url::host_of(&tab.url).unwrap_or_else(|| tab.url.clone())
         } else {
             tab.title.clone()
         };
@@ -2068,7 +2068,7 @@ pub fn extension_new_tab(window: WindowId, url: Option<&str>) -> Option<(u32, St
             let _ = navigate_active(window, target);
             target.clone()
         }
-        None => bam_core::url::NEWTAB_URL.to_string(),
+        None => bun_core::url::NEWTAB_URL.to_string(),
     };
     Some((tab_id, opened))
 }
@@ -2132,8 +2132,8 @@ fn resume_active_if_suspended(window: WindowId) -> bool {
     true
 }
 
-/// Turns the active tab of `window` into an internal UI page (`bam://newtab` or
-/// `bam://donate`) that has no content browser: any live browser is destroyed,
+/// Turns the active tab of `window` into an internal UI page (`bun://newtab` or
+/// `bun://donate`) that has no content browser: any live browser is destroyed,
 /// a split view closes, and the UI is focused so it can render the page.
 fn turn_active_into_page(window: WindowId, url: &str, title: &str) -> Result<(), String> {
     let (old_browser, old_browser_id, hide) = {
@@ -2182,15 +2182,15 @@ pub fn navigate_active(window: WindowId, input: &str) -> Result<(), String> {
         .ok()
         .and_then(|guard| guard.as_ref().map(|reg| reg.settings.search_engine))
         .unwrap_or_default();
-    let Some(url) = bam_core::url::normalize_input_with(input, engine) else {
+    let Some(url) = bun_core::url::normalize_input_with(input, engine) else {
         return Err("empty address".to_string());
     };
 
-    if url == bam_core::url::NEWTAB_URL {
-        return turn_active_into_page(window, bam_core::url::NEWTAB_URL, NEWTAB_TITLE);
+    if url == bun_core::url::NEWTAB_URL {
+        return turn_active_into_page(window, bun_core::url::NEWTAB_URL, NEWTAB_TITLE);
     }
-    if url == bam_core::url::DONATE_URL {
-        return turn_active_into_page(window, bam_core::url::DONATE_URL, DONATE_TITLE);
+    if url == bun_core::url::DONATE_URL {
+        return turn_active_into_page(window, bun_core::url::DONATE_URL, DONATE_TITLE);
     }
 
     let (existing, tab_id) = {
@@ -2327,7 +2327,7 @@ pub fn activate_tab(window: WindowId, tab_id: TabId) {
                 }
                 let missing = state
                     .tab(tab_id)
-                    .filter(|t| t.browser.is_none() && t.url != bam_core::url::NEWTAB_URL)
+                    .filter(|t| t.browser.is_none() && t.url != bun_core::url::NEWTAB_URL)
                     .map(|t| (t.id, t.url.clone()));
                 if let Some(tab) = state.tab_mut(tab_id) {
                     if missing.is_some() {
@@ -2356,7 +2356,7 @@ pub fn activate_tab(window: WindowId, tab_id: TabId) {
                 let tab = state.tab(tab_id);
                 let browser = tab.and_then(|t| t.browser.clone());
                 let missing = tab
-                    .filter(|t| t.browser.is_none() && t.url != bam_core::url::NEWTAB_URL)
+                    .filter(|t| t.browser.is_none() && t.url != bun_core::url::NEWTAB_URL)
                     .map(|t| (t.id, t.url.clone()));
                 if missing.is_some() {
                     if let Some(tab) = state.tab_mut(tab_id) {
@@ -2483,7 +2483,7 @@ pub fn close_tab(window: WindowId, tab_id: TabId) {
         let mut missing = None;
         if layout_touched && show.is_none() {
             if let Some(tab) = state.tab(state.active) {
-                if tab.browser.is_none() && tab.url != bam_core::url::NEWTAB_URL {
+                if tab.browser.is_none() && tab.url != bun_core::url::NEWTAB_URL {
                     missing = Some((tab.id, tab.url.clone()));
                 }
             }
@@ -2527,7 +2527,7 @@ pub fn close_tab(window: WindowId, tab_id: TabId) {
 
 fn idle_suspend_secs() -> u64 {
     if super::dev_hooks_enabled() {
-        if let Some(secs) = std::env::var("BAM_TAB_IDLE_SECS")
+        if let Some(secs) = std::env::var("BUN_TAB_IDLE_SECS")
             .ok()
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|secs| *secs > 0)
@@ -2695,7 +2695,7 @@ pub fn activate_index(window: WindowId, index: i32) {
 pub fn focus_omnibox(window: WindowId) {
     host::close_menu(window);
     host::focus_ui(window);
-    host::ui_eval(window, "window.__bamFocusOmnibox && window.__bamFocusOmnibox();");
+    host::ui_eval(window, "window.__bunFocusOmnibox && window.__bunFocusOmnibox();");
 }
 
 fn window_control(window: WindowId, action: WindowAction) {
@@ -2767,7 +2767,7 @@ pub fn split_tab(
             };
             if let Some(browser) = tab.browser.clone() {
                 show_browsers.push((id, browser));
-            } else if tab.url != bam_core::url::NEWTAB_URL {
+            } else if tab.url != bun_core::url::NEWTAB_URL {
                 tab.suspended = false;
                 tab.loading = true;
                 to_create.push((id, tab.url.clone()));
@@ -3170,10 +3170,10 @@ mod tests {
     fn restored_tab_urls_are_limited_to_web_and_newtab() {
         assert!(allowed_restored_url("https://example.com/a"));
         assert!(allowed_restored_url("http://example.com/"));
-        assert!(allowed_restored_url(bam_core::url::NEWTAB_URL));
+        assert!(allowed_restored_url(bun_core::url::NEWTAB_URL));
         assert!(!allowed_restored_url("file:///C:/Windows/win.ini"));
         assert!(!allowed_restored_url("javascript:alert(1)"));
         assert!(!allowed_restored_url("data:text/html,x"));
-        assert!(!allowed_restored_url("bam://evil"));
+        assert!(!allowed_restored_url("bun://evil"));
     }
 }

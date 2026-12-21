@@ -1,7 +1,7 @@
 param([switch]$Force)
 
 # Downloads the pinned Tor Expert Bundle (tor.exe + geoip databases) used by
-# Bam's built-in Tor mode. The archive is verified against a pinned SHA-256;
+# Bun's built-in Tor mode. The archive is verified against a pinned SHA-256;
 # the extracted runtime lives in vendor/tor (ignored by git, refreshed by
 # build-release.ps1 when missing).
 
@@ -22,7 +22,7 @@ if (-not $Force -and (Test-Path -LiteralPath $stamp) -and (Test-Path -LiteralPat
   }
 }
 
-$tmp = Join-Path $env:TEMP ("bam-tor-" + [guid]::NewGuid().ToString('N'))
+$tmp = Join-Path $env:TEMP ("bun-tor-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 try {
   $archive = Join-Path $tmp 'tor-expert-bundle.tar.gz'

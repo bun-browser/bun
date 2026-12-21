@@ -20,7 +20,7 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT};
 
-use bam_shell::Rect;
+use bun_shell::Rect;
 
 use super::super::host;
 
@@ -458,7 +458,7 @@ impl XState {
             win,
             AtomEnum::WM_CLASS,
             AtomEnum::STRING,
-            b"Bam\0Bam\0",
+            b"Bun\0Bun\0",
         );
         self.windows.insert(
             win,
@@ -575,7 +575,7 @@ pub fn create_main_window(
             win,
             AtomEnum::WM_CLASS,
             AtomEnum::STRING,
-            b"Bam\0Bam\0",
+            b"Bun\0Bun\0",
         );
         set_title_raw(x, win, title);
         let grips = x.create_grips(win)?;
@@ -642,8 +642,8 @@ pub fn show_main_window_maximized(hwnd: isize) {
 }
 
 pub fn set_window_icon(hwnd: isize, ico_path: &Path) {
-    // The bundled UI directory ships bam-icon-256.png next to bam.ico.
-    let png_path = ico_path.with_file_name("bam-icon-256.png");
+    // The bundled UI directory ships bun-icon-256.png next to bun.ico.
+    let png_path = ico_path.with_file_name("bun-icon-256.png");
     let path = if png_path.is_file() {
         png_path
     } else {
@@ -1240,7 +1240,7 @@ fn dialog_override() -> Option<PathBuf> {
     if !super::super::dev_hooks_enabled() {
         return None;
     }
-    std::env::var_os("BAM_DIALOG_PATH")
+    std::env::var_os("BUN_DIALOG_PATH")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
 }

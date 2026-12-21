@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Generates release manifests for the in-browser updater and install.sh:
-#   <dist>/latest-linux.json   (always, from BamSetup-<ver>-linux-x86_64.run)
-#   <dist>/latest-windows.json (when BamSetup-<ver>.exe is present)
+#   <dist>/latest-linux.json   (always, from BunSetup-<ver>-linux-x86_64.run)
+#   <dist>/latest-windows.json (when BunSetup-<ver>.exe is present)
 #   <dist>/SHA256SUMS          (checksums of all release assets)
 #
 # These files are internal: the release workflow publishes them to the
@@ -16,7 +16,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST="${1:-${ROOT}/dist/release}"
 VERSION="${2:-$(awk -F'"' '/^version = /{print $2; exit}' "${ROOT}/Cargo.toml")}"
 NOTES_FILE="${3:-}"
-REPO="${4:-bam-browser/bam}"
+REPO="${4:-bun-browser/bun}"
 # Base URL used for asset download links inside the manifests.
 RELEASE_BASE="${RELEASE_BASE:-https://github.com/${REPO}/releases}"
 
@@ -80,14 +80,14 @@ EOF
   echo "  created ${out}"
 }
 
-RUN_NAME="BamSetup-${VERSION}-linux-x86_64.run"
+RUN_NAME="BunSetup-${VERSION}-linux-x86_64.run"
 if [[ -f "${DIST}/${RUN_NAME}" ]]; then
   write_manifest "${DIST}/${RUN_NAME}" "${RUN_NAME}" "${DIST}/latest-linux.json"
 else
   echo "  warning: ${DIST}/${RUN_NAME} not found, skipping latest-linux.json" >&2
 fi
 
-WIN_NAME="BamSetup-${VERSION}.exe"
+WIN_NAME="BunSetup-${VERSION}.exe"
 if [[ -f "${DIST}/${WIN_NAME}" ]]; then
   write_manifest "${DIST}/${WIN_NAME}" "${WIN_NAME}" "${DIST}/latest-windows.json"
 elif [[ -f "${DIST}/latest-windows.json" ]]; then

@@ -1,6 +1,6 @@
-//! Portable Bam transfer files (`.bam`).
+//! Portable Bun transfer files (`.bun`).
 //!
-//! A `.bam` file is a zip archive with a readable `manifest.json` plus the
+//! A `.bun` file is a zip archive with a readable `manifest.json` plus the
 //! payload. Two kinds exist:
 //!
 //! * **Settings key** (`key`): `settings.json` + `session.json` (layout,
@@ -29,17 +29,17 @@ use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use bam_core::session::Session;
-use bam_core::settings::Settings;
+use bun_core::session::Session;
+use bun_core::settings::Settings;
 
 /// Marker written into every manifest.
-pub const FORMAT: &str = "bam-transfer";
+pub const FORMAT: &str = "bun-transfer";
 /// Version of the container / manifest schema understood by this build.
 pub const FORMAT_VERSION: u32 = 1;
 /// File extension suggested by the save/open dialogs.
-pub const FILE_EXTENSION: &str = "bam";
+pub const FILE_EXTENSION: &str = "bun";
 
-const AEAD_AAD: &[u8] = b"bam-transfer-v1";
+const AEAD_AAD: &[u8] = b"bun-transfer-v1";
 /// Seconds between the Windows/CEF basetime epoch (1601-01-01) and the Unix
 /// epoch (1970-01-01).
 pub const CEF_UNIX_EPOCH_OFFSET: i64 = 11_644_473_600;
@@ -63,9 +63,9 @@ pub const CONTENTS_KEY: &[&str] = &["settings", "session"];
 pub const SNAPSHOT_DIRS: &[&str] = &["Local Storage", "IndexedDB", "Session Storage", "WebStorage"];
 /// SQLite history database (copied as a single file after a clean shutdown).
 pub const HISTORY_FILE: &str = "History";
-/// Reserved snapshot storage folder for Bam's own root-level library files
+/// Reserved snapshot storage folder for Bun's own root-level library files
 /// (bookmarks, history log, downloads list).
-pub const LIBRARY_DIR: &str = "Bam Library";
+pub const LIBRARY_DIR: &str = "Bun Library";
 /// Root-level profile files included in a full snapshot.
 pub const LIBRARY_FILES: &[&str] = &["bookmarks.json", "history.jsonl", "downloads.json"];
 /// File name of the bundled bookmarks list inside a settings key.
@@ -355,7 +355,7 @@ fn parse_json<T: for<'de> Deserialize<'de>>(bytes: &[u8], what: &str) -> Res<T> 
 
 fn allowed_session_url(url: &str) -> bool {
     let url = url.trim();
-    url == bam_core::url::NEWTAB_URL
+    url == bun_core::url::NEWTAB_URL
         || url.starts_with("http://")
         || url.starts_with("https://")
 }
@@ -363,7 +363,7 @@ fn allowed_session_url(url: &str) -> bool {
 fn validate_session(session: &Session) -> Res<()> {
     if session.version != Session::VERSION {
         return Err(format!(
-            "unsupported session version {} (this Bam supports {})",
+            "unsupported session version {} (this Bun supports {})",
             session.version,
             Session::VERSION
         ));
@@ -385,23 +385,23 @@ fn validate_session(session: &Session) -> Res<()> {
     Ok(())
 }
 
-/// Parses and validates the manifest of a `.bam` archive.
+/// Parses and validates the manifest of a `.bun` archive.
 pub fn read_manifest(archive_bytes: &[u8]) -> Res<Manifest> {
     let mut zip = ZipArchive::new(Cursor::new(archive_bytes)).map_err(zip_err)?;
     let file = zip
         .by_name("manifest.json")
-        .map_err(|_| "not a Bam transfer file (no manifest.json)".to_string())?;
+        .map_err(|_| "not a Bun transfer file (no manifest.json)".to_string())?;
     let mut bytes = Vec::new();
     file.take(1024 * 1024)
         .read_to_end(&mut bytes)
         .map_err(zip_err)?;
     let manifest: Manifest = parse_json(&bytes, "manifest")?;
     if manifest.format != FORMAT {
-        return Err("not a Bam transfer file".into());
+        return Err("not a Bun transfer file".into());
     }
     if manifest.format_version != FORMAT_VERSION {
         return Err(format!(
-            "unsupported transfer file version {} (this Bam supports {})",
+            "unsupported transfer file version {} (this Bun supports {})",
             manifest.format_version, FORMAT_VERSION
         ));
     }
@@ -462,7 +462,7 @@ pub fn export_key_with_bookmarks(
     now: i64,
 ) -> Res<Vec<u8>> {
     if let Some(bytes) = bookmarks_json {
-        serde_json::from_slice::<bam_core::library::Bookmarks>(bytes)
+        serde_json::from_slice::<bun_core::library::Bookmarks>(bytes)
             .map_err(|e| format!("bookmarks: {e}"))?;
     }
     let mut contents: Vec<String> = CONTENTS_KEY.iter().map(|c| c.to_string()).collect();
@@ -518,7 +518,7 @@ pub fn read_key(archive_bytes: &[u8]) -> Res<KeyBundle> {
     validate_session(&session)?;
     let bookmarks = match entry(&entries, KEY_BOOKMARKS_FILE) {
         Some(bytes) => {
-            serde_json::from_slice::<bam_core::library::Bookmarks>(bytes)
+            serde_json::from_slice::<bun_core::library::Bookmarks>(bytes)
                 .map_err(|e| format!("bookmarks: {e}"))?;
             Some(bytes.to_vec())
         }
@@ -729,7 +729,7 @@ pub fn validate_storage_path(rel: &str) -> Res<String> {
     Ok(safe)
 }
 
-/// CEF's `Default` profile directory inside a [`bam_core::ProfilePaths`].
+/// CEF's `Default` profile directory inside a [`bun_core::ProfilePaths`].
 pub fn cef_default_dir(profile_data_dir: &Path) -> PathBuf {
     profile_data_dir.join("Default")
 }
@@ -817,7 +817,7 @@ pub fn apply_profile_data(default_dir: &Path, files: &[StorageFile]) -> Res<()> 
     Ok(())
 }
 
-/// Collects Bam's own root-level library files (bookmarks, history log,
+/// Collects Bun's own root-level library files (bookmarks, history log,
 /// downloads list) from the profile root for a full snapshot.
 pub fn collect_library_files(profile_root: &Path) -> Res<Vec<StorageFile>> {
     let mut out = Vec::new();
@@ -866,7 +866,7 @@ pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> Res<()> {
     let file_name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "transfer.bam".to_string());
+        .unwrap_or_else(|| "transfer.bun".to_string());
     let tmp = path.with_file_name(format!("{file_name}.tmp"));
     fs::write(&tmp, bytes).map_err(|e| format!("write file: {e}"))?;
     fs::rename(&tmp, path).map_err(|e| {
@@ -880,12 +880,12 @@ pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bam_core::session::SessionTab;
-    use bam_core::settings::{SidebarSide, UiState};
+    use bun_core::session::SessionTab;
+    use bun_core::settings::{SidebarSide, UiState};
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "bam-transfer-test-{}-{}-{}",
+            "bun-transfer-test-{}-{}-{}",
             std::process::id(),
             name,
             SystemTime::now()
@@ -915,8 +915,8 @@ mod tests {
     fn sample_session() -> Session {
         Session {
             version: Session::VERSION,
-            windows: vec![bam_core::session::SessionWindow {
-                window: Some(bam_core::session::WindowState {
+            windows: vec![bun_core::session::SessionWindow {
+                window: Some(bun_core::session::WindowState {
                     x: 100,
                     y: 80,
                     w: 1200,
@@ -1207,14 +1207,14 @@ mod tests {
         let mut session = sample_session();
         session.windows[0].tabs.push(SessionTab {
             title: "new".into(),
-            url: bam_core::url::NEWTAB_URL.into(),
+            url: bun_core::url::NEWTAB_URL.into(),
         });
         assert!(validate_session(&session).is_ok());
         for bad in [
             "file:///C:/Windows/win.ini",
             "javascript:alert(1)",
             "data:text/html,x",
-            "bam://evil",
+            "bun://evil",
             "ftp://example.com/x",
         ] {
             let mut bad_session = sample_session();
@@ -1282,10 +1282,10 @@ mod tests {
         assert!(validate_storage_path("History").is_ok());
         assert!(validate_storage_path("Network/Cookies").is_err());
         assert!(validate_storage_path("../x").is_err());
-        assert!(validate_storage_path("Bam Library/bookmarks.json").is_ok());
-        assert!(validate_storage_path("Bam Library/history.jsonl").is_ok());
-        assert!(validate_storage_path("Bam Library/evil.exe").is_err());
-        assert!(validate_storage_path("Bam Library/sub/bookmarks.json").is_err());
+        assert!(validate_storage_path("Bun Library/bookmarks.json").is_ok());
+        assert!(validate_storage_path("Bun Library/history.jsonl").is_ok());
+        assert!(validate_storage_path("Bun Library/evil.exe").is_err());
+        assert!(validate_storage_path("Bun Library/sub/bookmarks.json").is_err());
     }
 
     #[test]
@@ -1350,9 +1350,9 @@ mod tests {
         let collected = collect_library_files(&profile).unwrap();
         let names: Vec<&str> = collected.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(names.len(), 3);
-        assert!(names.contains(&"Bam Library/bookmarks.json"));
-        assert!(names.contains(&"Bam Library/history.jsonl"));
-        assert!(names.contains(&"Bam Library/downloads.json"));
+        assert!(names.contains(&"Bun Library/bookmarks.json"));
+        assert!(names.contains(&"Bun Library/history.jsonl"));
+        assert!(names.contains(&"Bun Library/downloads.json"));
 
         // A snapshot carrying library files round-trips and marks "library".
         let mut storage = sample_storage();
@@ -1373,7 +1373,7 @@ mod tests {
         let library: Vec<StorageFile> = payload
             .storage
             .iter()
-            .filter(|f| f.path.starts_with("Bam Library/"))
+            .filter(|f| f.path.starts_with("Bun Library/"))
             .cloned()
             .collect();
         assert_eq!(library.len(), 3);
@@ -1384,7 +1384,7 @@ mod tests {
         fs::write(target.join("history.jsonl"), b"old").unwrap();
         fs::write(target.join("downloads.json"), b"old-dl").unwrap();
         let only_bookmarks = vec![StorageFile {
-            path: "Bam Library/bookmarks.json".into(),
+            path: "Bun Library/bookmarks.json".into(),
             bytes: b"new-bookmarks".to_vec(),
         }];
         apply_library_files(&target, &only_bookmarks).unwrap();
@@ -1395,7 +1395,7 @@ mod tests {
         // apply_profile_data never touches the library folder inside Default.
         let default = root.join("Default");
         apply_profile_data(&default, &storage).unwrap();
-        assert!(!default.join("Bam Library").exists());
+        assert!(!default.join("Bun Library").exists());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1421,11 +1421,11 @@ mod tests {
     #[test]
     fn atomic_write_replaces_file() {
         let root = temp_dir("atomic");
-        let path = root.join("out.bam");
+        let path = root.join("out.bun");
         write_file_atomic(&path, b"one").unwrap();
         write_file_atomic(&path, b"two").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"two");
-        assert!(!root.join("out.bam.tmp").exists());
+        assert!(!root.join("out.bun.tmp").exists());
         let _ = fs::remove_dir_all(&root);
     }
 }

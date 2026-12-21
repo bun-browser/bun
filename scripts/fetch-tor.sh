@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Downloads the pinned Tor Expert Bundle for Linux (x86_64) used by Bam's
+# Downloads the pinned Tor Expert Bundle for Linux (x86_64) used by Bun's
 # built-in Tor mode. The archive is verified against a pinned SHA-256; the
 # extracted runtime lives in vendor/tor-linux (gitignored).
 set -euo pipefail

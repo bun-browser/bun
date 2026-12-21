@@ -1,4 +1,4 @@
-//! Bam Extensions: a small extension runtime on top of CEF's content layer.
+//! Bun Extensions: a small extension runtime on top of CEF's content layer.
 //!
 //! CEF 156 does not expose Chrome's extension system, so this module
 //! implements a pragmatic subset for simple extensions installed from the
@@ -14,7 +14,7 @@
 //!   from the extension folder through the loopback UI server;
 //! * background pages in hidden CEF browsers;
 //! * a store helper injected on chromewebstore.google.com that adds an
-//!   "Install in Bam" button and downloads the CRX from Google's update
+//!   "Install in Bun" button and downloads the CRX from Google's update
 //!   service, followed by an in-UI confirmation prompt.
 //!
 //! Extension pages are served from a separate loopback origin with their own
@@ -31,7 +31,7 @@ use std::time::Instant;
 
 use cef::wrapper::message_router::BrowserSideCallback;
 use cef::*;
-use bam_ipc::{ExtensionInfo, ExtensionInstallPrompt, MenuAnchor, ShellEvent};
+use bun_ipc::{ExtensionInfo, ExtensionInstallPrompt, MenuAnchor, ShellEvent};
 
 use super::tabs::WindowId;
 use super::{bridge, host, tabs, ui_server, window};
@@ -51,7 +51,7 @@ const POPUP_HEIGHT_CSS: i32 = 480;
 // ── Files & state ────────────────────────────────────────────────────────
 
 fn root() -> PathBuf {
-    bam_core::ProfilePaths::active().root.clone()
+    bun_core::ProfilePaths::active().root.clone()
 }
 
 fn extensions_dir() -> PathBuf {
@@ -67,7 +67,7 @@ fn storage_dir() -> PathBuf {
 }
 
 fn now_unix() -> i64 {
-    bam_transfer::unix_now()
+    bun_transfer::unix_now()
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1252,7 +1252,7 @@ const EXT_SHIM_BODY: &str = r#"
   var CAP = CFG.cap || '';
   var CTX = CFG.ctx;
   if (CTX !== 'content') {
-    var SHIM_GUARD = '__bamExtShim_' + EXT_ID;
+    var SHIM_GUARD = '__bunExtShim_' + EXT_ID;
     if (window[SHIM_GUARD]) return;
     window[SHIM_GUARD] = true;
   }
@@ -1261,12 +1261,12 @@ const EXT_SHIM_BODY: &str = r#"
   var MANIFEST = CFG.manifest || {};
   var RPC_COUNTER = 1;
   var RPC_PENDING = {};
-  var __bamCefQuery = window.cefQuery;
+  var __bunCefQuery = window.cefQuery;
   function rpc(method, params, cb) {
     var id = RPC_COUNTER++;
     if (cb) RPC_PENDING[id] = cb;
-    if (typeof __bamCefQuery !== 'function') { if (cb) cb(null); return; }
-    __bamCefQuery.call(window, {
+    if (typeof __bunCefQuery !== 'function') { if (cb) cb(null); return; }
+    __bunCefQuery.call(window, {
       request: JSON.stringify({ type: 'extRpc', ext: EXT_ID, ctx: CTX, cap: CAP, callId: id, method: method, params: params || {} }),
       onSuccess: function (response) {
         var value = null;
@@ -1397,7 +1397,7 @@ const EXT_SHIM_BODY: &str = r#"
     contextMenus: { create: function () {}, removeAll: dual(function (args, done) { done(); }), onClicked: makeEvent() },
     scripting: { executeScript: dual(function (args, done) { done([]); }) }
   };
-  var __bamChrome = chromeObj;
+  var __bunChrome = chromeObj;
   if (CTX !== 'content') {
     try { if (!window.chrome) window.chrome = {}; } catch (e) {}
     try { if (!window.chrome) Object.defineProperty(window, 'chrome', { value: {}, configurable: true, writable: true }); } catch (e) {}
@@ -1469,7 +1469,7 @@ const EXT_SHIM_BODY: &str = r#"
       } catch (e) {}
     }
   } else {
-    window.__bamExtDispatchMessage = function (ext, message, token) {
+    window.__bunExtDispatchMessage = function (ext, message, token) {
       if (ext !== EXT_ID) return;
       dispatchTo(listeners, 'runtime.reply', message, token);
     };
@@ -1622,7 +1622,7 @@ fn read_extension_file(ext_id: &str, file: &str) -> Option<(Vec<u8>, String)> {
         return None;
     }
     let bytes = std::fs::read(&path).ok()?;
-    Some((bytes, bam_core::assets::mime_for(file).to_string()))
+    Some((bytes, bun_core::assets::mime_for(file).to_string()))
 }
 
 fn inject_shim_into_page(ext_id: &str, file: &str, path_prefix: &str) -> Option<String> {
@@ -1844,7 +1844,7 @@ pub fn inject_for_page(browser_id: i32, frame: &Frame, page_url: &str) {
             ContentCap {
                 ext_id: ext_id.clone(),
                 cap: ui_server::random_hex(16),
-                recv_key: format!("__bamRecv_{}", ui_server::random_hex(8)),
+                recv_key: format!("__bunRecv_{}", ui_server::random_hex(8)),
                 recv_secret: ui_server::random_hex(16),
             },
         );
@@ -1864,7 +1864,7 @@ pub fn inject_for_page(browser_id: i32, frame: &Frame, page_url: &str) {
         let base = format!("{prefix}x/{secret}/ext-asset/");
         if !css.is_empty() {
             let css_js = format!(
-                "(function(){{var s=document.createElement('style');s.setAttribute('data-bam-ext','{ext_id}');s.textContent={};var h=document.head||document.documentElement;if(h)h.appendChild(s);}})();",
+                "(function(){{var s=document.createElement('style');s.setAttribute('data-bun-ext','{ext_id}');s.textContent={};var h=document.head||document.documentElement;if(h)h.appendChild(s);}})();",
                 serde_json::to_string(&css).unwrap_or_else(|_| "\"\"".to_string())
             );
             let code = CefString::from(css_js.as_str());
@@ -1878,7 +1878,7 @@ pub fn inject_for_page(browser_id: i32, frame: &Frame, page_url: &str) {
                 recv_secret: String::new(),
             });
             let script = format!(
-                "(function(){{\nvar CFG = {{ id: {id}, ctx: 'content', prefix: {prefix}, base: {base}, manifest: {manifest}, cap: {cap}, recvKey: {recv_key}, recvSecret: {recv_secret} }};\n{body}\n;(function(){{ var chrome = __bamChrome; var browser = __bamChrome; {code} }})();\n}})();",
+                "(function(){{\nvar CFG = {{ id: {id}, ctx: 'content', prefix: {prefix}, base: {base}, manifest: {manifest}, cap: {cap}, recvKey: {recv_key}, recvSecret: {recv_secret} }};\n{body}\n;(function(){{ var chrome = __bunChrome; var browser = __bunChrome; {code} }})();\n}})();",
                 id = serde_json::to_string(&ext_id).unwrap_or_default(),
                 prefix = serde_json::to_string(&prefix).unwrap_or_default(),
                 base = serde_json::to_string(&base).unwrap_or_default(),
@@ -1897,8 +1897,8 @@ pub fn inject_for_page(browser_id: i32, frame: &Frame, page_url: &str) {
 
 fn store_helper_script() -> &'static str {
     r#"(function () {
-  if (window.__bamStoreHelper) { if (window.__bamStoreRefresh) window.__bamStoreRefresh(); return; }
-  window.__bamStoreHelper = true;
+  if (window.__bunStoreHelper) { if (window.__bunStoreRefresh) window.__bunStoreRefresh(); return; }
+  window.__bunStoreHelper = true;
   function extIdFromUrl() {
     var m = location.pathname.match(/\/([a-p]{32})(?:[\/?]|$)/);
     if (m) return m[1];
@@ -1906,37 +1906,37 @@ fn store_helper_script() -> &'static str {
     return m2 ? m2[1] : '';
   }
   function setLabel(text) {
-    var btn = document.getElementById('bam-store-install');
+    var btn = document.getElementById('bun-store-install');
     if (btn) btn.textContent = text;
   }
   function onClick() {
-    var btn = document.getElementById('bam-store-install');
+    var btn = document.getElementById('bun-store-install');
     if (!btn) return;
     var id = btn.dataset.extId;
     if (!id) return;
     setLabel('Preparing…');
-    if (typeof window.cefQuery !== 'function') { setLabel('Install in Bam (unavailable)'); return; }
+    if (typeof window.cefQuery !== 'function') { setLabel('Install in Bun (unavailable)'); return; }
     window.cefQuery({
       request: JSON.stringify({ type: 'storeInstall', id: id }),
       onSuccess: function (resp) {
         resp = String(resp || '');
-        if (resp === 'prompt') setLabel('Confirm in the Bam window');
+        if (resp === 'prompt') setLabel('Confirm in the Bun window');
         else if (resp.indexOf('error:') === 0) setLabel('Failed: ' + resp.slice(6).slice(0, 90));
-        else setLabel('Install in Bam');
+        else setLabel('Install in Bun');
       },
       onFailure: function () { setLabel('Failed'); }
     });
   }
   function ensureButton() {
     var id = extIdFromUrl();
-    var btn = document.getElementById('bam-store-install');
+    var btn = document.getElementById('bun-store-install');
     if (!id) {
       if (btn) btn.style.display = 'none';
       return;
     }
     if (!btn) {
       btn = document.createElement('button');
-      btn.id = 'bam-store-install';
+      btn.id = 'bun-store-install';
       btn.type = 'button';
       btn.style.cssText = 'position:fixed;right:24px;bottom:24px;z-index:2147483640;display:flex;align-items:center;gap:8px;padding:12px 18px;border:0;border-radius:16px;background:#1f2430;color:#e8eaf2;font:600 14px system-ui,sans-serif;cursor:pointer;box-shadow:0 10px 30px rgba(0,0,0,.45),inset 0 0 0 1px rgba(255,255,255,.12);';
       btn.addEventListener('click', onClick);
@@ -1944,9 +1944,9 @@ fn store_helper_script() -> &'static str {
     }
     btn.style.display = 'flex';
     btn.dataset.extId = id;
-    if (btn.textContent === '' || btn.textContent.indexOf('Preparing') === 0) setLabel('Install in Bam');
+    if (btn.textContent === '' || btn.textContent.indexOf('Preparing') === 0) setLabel('Install in Bun');
   }
-  window.__bamStoreRefresh = ensureButton;
+  window.__bunStoreRefresh = ensureButton;
   ensureButton();
   var lastHref = location.href;
   setInterval(function () {
@@ -2024,7 +2024,7 @@ fn take_queued_messages(ext_id: &str) -> Vec<QueuedBgMessage> {
 
 fn dispatch_background_message(browser: &Browser, message: QueuedBgMessage) {
     let js = format!(
-        "window.__bamExtDispatchMessage && window.__bamExtDispatchMessage({ext}, {message}, {token});",
+        "window.__bunExtDispatchMessage && window.__bunExtDispatchMessage({ext}, {message}, {token});",
         ext = serde_json::to_string(&message.ext_id).unwrap_or_default(),
         message = json_for_js(&message.message),
         token = serde_json::to_string(&message.token).unwrap_or_default()
@@ -2104,7 +2104,7 @@ fn spawn_background(window: WindowId, hwnd: isize, ext_id: &str) {
     .set_as_child(host::cef_window(hwnd), &bounds);
     let browser_settings = BrowserSettings::default();
     let url = CefString::from(url.as_str());
-    let mut client = host::BamClient::new(host::Role::ExtBackground(window, fnv64(ext_id)));
+    let mut client = host::BunClient::new(host::Role::ExtBackground(window, fnv64(ext_id)));
     browser_host_create_browser(
         Some(&window_info),
         Some(&mut client),
@@ -2315,7 +2315,7 @@ pub fn open_popup(window: WindowId, ext_id: &str, anchor: Option<MenuAnchor>) ->
     .set_as_child(host::cef_window(hwnd), &bounds);
     let browser_settings = BrowserSettings::default();
     let url = CefString::from(url.as_str());
-    let mut client = host::BamClient::new(host::Role::ExtPopup(window, fnv64(ext_id)));
+    let mut client = host::BunClient::new(host::Role::ExtPopup(window, fnv64(ext_id)));
     browser_host_create_browser(
         Some(&window_info),
         Some(&mut client),
@@ -2428,7 +2428,7 @@ pub fn resize_popup(width_css: i32, height_css: i32) {
     if browser_hwnd != 0 {
         window::move_child(
             browser_hwnd,
-            &bam_shell::Rect {
+            &bun_shell::Rect {
                 x: 0,
                 y: 0,
                 w: width,
@@ -3199,14 +3199,14 @@ pub fn install_from_store(
     }
     let thread_callback = Arc::clone(&callback);
     let spawn = std::thread::Builder::new()
-        .name("bam-ext-download".to_string())
+        .name("bun-ext-download".to_string())
         .spawn(move || {
             let url = format!(
                 "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=156.0.0.0&acceptformat=crx2,crx3&x=id%3D{ext_id}%26uc"
             );
             let allowed = |target: &str| {
                 target.starts_with("https://")
-                    && bam_core::url::host_of(target)
+                    && bun_core::url::host_of(target)
                         .map(|host| !super::library::host_is_local_or_private(&host))
                         .unwrap_or(false)
             };
@@ -3675,7 +3675,7 @@ mod tests {
 
     #[test]
     fn parses_minimal_manifest() {
-        let dir = std::env::temp_dir().join(format!("bam-ext-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("bun-ext-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         std::fs::write(
             dir.join("manifest.json"),
@@ -3705,7 +3705,7 @@ mod tests {
                 caps: vec![ContentCap {
                     ext_id: "ext-a".into(),
                     cap: "secret-cap".into(),
-                    recv_key: "__bamRecv_test".into(),
+                    recv_key: "__bunRecv_test".into(),
                     recv_secret: "recv-secret".into(),
                 }],
             });

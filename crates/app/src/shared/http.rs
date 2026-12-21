@@ -102,9 +102,9 @@ mod imp {
 
     fn shared_session() -> Result<*mut core::ffi::c_void, String> {
         let raw = *SESSION.get_or_init(|| unsafe {
-            let agent = wide("Bam/0.1");
+            let agent = wide("Bun/0.1");
             // Internal fetches (favicons, filter lists, extension downloads)
-            // must use Bam's local HTTP proxy so they resolve through DoH /
+            // must use Bun's local HTTP proxy so they resolve through DoH /
             // Tor and never bypass the browser's network privacy mode via
             // WinHTTP's automatic proxy / system DNS.
             let proxy = crate::shared::net_router::http_proxy_url();
@@ -547,7 +547,7 @@ mod imp {
             .redirect(Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(60))
-            .user_agent("Bam/0.1");
+            .user_agent("Bun/0.1");
         match crate::shared::net_router::http_proxy_url() {
             Some(proxy) => {
                 let proxy = reqwest::Proxy::all(&proxy)

@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Bam for Linux — one-line installer.
+# Bun for Linux — one-line installer.
 #
-#   curl -fsSL https://raw.githubusercontent.com/bam-browser/bam/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/bun-browser/bun/main/install.sh | bash
 #
 # Default mode installs the per-user self-extracting build (no root):
-#   ~/.local/opt/bam, ~/.local/bin/bam, desktop entry and icon.
+#   ~/.local/opt/bun, ~/.local/bin/bun, desktop entry and icon.
 #
 # Options:
 #   --system            install a system package (.deb via apt, .rpm via dnf/zypper/yum)
 #   --deb | --rpm       force a package type for --system
-#   --appimage          install the AppImage to ~/.local/bin/Bam.AppImage
+#   --appimage          install the AppImage to ~/.local/bin/Bun.AppImage
 #   --version <x.y.z>   install a specific release instead of the latest
 #   --dir <path>        install directory for the per-user build
 #   --uninstall         remove the per-user installation (--purge also removes the profile)
@@ -17,16 +17,16 @@
 #   -h, --help          show this help
 #
 # Environment overrides (for mirrors/tests):
-#   BAM_BASE_URL      release download base (default https://github.com/bam-browser/bam/releases)
-#   BAM_FEED_URL      update feed base (default https://raw.githubusercontent.com/bam-browser/bam/updates)
-#   BAM_MANIFEST_URL  direct URL of latest-linux.json
+#   BUN_BASE_URL      release download base (default https://github.com/bun-browser/bun/releases)
+#   BUN_FEED_URL      update feed base (default https://raw.githubusercontent.com/bun-browser/bun/updates)
+#   BUN_MANIFEST_URL  direct URL of latest-linux.json
 set -euo pipefail
 
-REPO="${BAM_REPO:-bam-browser/bam}"
-BASE_URL="${BAM_BASE_URL:-https://github.com/${REPO}/releases}"
-FEED_URL="${BAM_FEED_URL:-https://raw.githubusercontent.com/${REPO}/updates}"
-MANIFEST_URL="${BAM_MANIFEST_URL:-}"
-DEFAULT_DIR="${HOME}/.local/opt/bam"
+REPO="${BUN_REPO:-bun-browser/bun}"
+BASE_URL="${BUN_BASE_URL:-https://github.com/${REPO}/releases}"
+FEED_URL="${BUN_FEED_URL:-https://raw.githubusercontent.com/${REPO}/updates}"
+MANIFEST_URL="${BUN_MANIFEST_URL:-}"
+DEFAULT_DIR="${HOME}/.local/opt/bun"
 
 MODE="run"
 FORCE_PKG=""
@@ -42,16 +42,16 @@ die() {
 
 usage() {
   cat <<'EOF'
-Bam for Linux installer
+Bun for Linux installer
 
 Usage:
-  curl -fsSL https://raw.githubusercontent.com/bam-browser/bam/main/install.sh | bash
-  curl -fsSL https://raw.githubusercontent.com/bam-browser/bam/main/install.sh | bash -s -- [options]
+  curl -fsSL https://raw.githubusercontent.com/bun-browser/bun/main/install.sh | bash
+  curl -fsSL https://raw.githubusercontent.com/bun-browser/bun/main/install.sh | bash -s -- [options]
 
 Options:
   --system            install a system package (.deb via apt, .rpm via dnf/zypper/yum)
   --deb | --rpm       force a package type for --system
-  --appimage          install the AppImage to ~/.local/bin/Bam.AppImage
+  --appimage          install the AppImage to ~/.local/bin/Bun.AppImage
   --version <x.y.z>   install a specific release instead of the latest
   --dir <path>        install directory for the per-user build
   --uninstall         remove the per-user installation (--purge also removes the profile)
@@ -144,7 +144,7 @@ if [[ "${MODE}" == "uninstall" ]]; then
   target_dir="${INSTALL_DIR:-${DEFAULT_DIR}}"
   uninstaller="${target_dir}/uninstall.sh"
   if [[ ! -x "${uninstaller}" ]]; then
-    die "Bam does not look installed in ${target_dir} (use --dir <path> if installed elsewhere)"
+    die "Bun does not look installed in ${target_dir} (use --dir <path> if installed elsewhere)"
   fi
   args=()
   [[ "${PURGE}" == "1" ]] && args+=(--purge)
@@ -155,8 +155,8 @@ if [[ "${MODE}" == "uninstall" ]]; then
   exec "${uninstaller}" "${args[@]}"
 fi
 
-OS_NAME="${BAM_TEST_OS:-$(uname -s)}"
-ARCH_NAME="${BAM_TEST_ARCH:-$(uname -m)}"
+OS_NAME="${BUN_TEST_OS:-$(uname -s)}"
+ARCH_NAME="${BUN_TEST_ARCH:-$(uname -m)}"
 [[ "${OS_NAME}" == "Linux" ]] || die "this installer is for Linux only"
 [[ "${ARCH_NAME}" == "x86_64" ]] || die "only x86_64 is supported right now (detected ${ARCH_NAME})"
 
@@ -193,24 +193,24 @@ asset_sha() {
 }
 
 if [[ "${MODE}" == "run" ]]; then
-  filename="BamSetup-${LATEST_VERSION}-linux-x86_64.run"
+  filename="BunSetup-${LATEST_VERSION}-linux-x86_64.run"
   dest="${TMP}/${filename}"
   target_dir="${INSTALL_DIR:-${DEFAULT_DIR}}"
   if [[ "${DRY_RUN}" == "1" ]]; then
-    echo "Bam ${LATEST_VERSION} (per-user install)"
+    echo "Bun ${LATEST_VERSION} (per-user install)"
     echo "  manifest: ${MANIFEST}"
     echo "  download: ${RUN_URL}"
     echo "  verify:   sha256 ${RUN_SHA}"
     echo "  install:  ${filename} --silent --dir ${target_dir}"
     exit 0
   fi
-  echo "Downloading Bam ${LATEST_VERSION}..."
+  echo "Downloading Bun ${LATEST_VERSION}..."
   fetch "${RUN_URL}" "${dest}"
   verify_sha256 "${dest}" "${RUN_SHA}"
   args=(--silent)
   [[ -n "${INSTALL_DIR}" ]] && args+=(--dir "${INSTALL_DIR}")
   bash "${dest}" "${args[@]}"
-  echo "Bam ${LATEST_VERSION} installed to ${target_dir}."
+  echo "Bun ${LATEST_VERSION} installed to ${target_dir}."
   case ":${PATH}:" in
     *":${HOME}/.local/bin:"*) ;;
     *)
@@ -218,7 +218,7 @@ if [[ "${MODE}" == "run" ]]; then
       echo "      Add this to your shell profile:  export PATH=\"\$HOME/.local/bin:\$PATH\""
       ;;
   esac
-  echo "Run: bam"
+  echo "Run: bun"
   exit 0
 fi
 
@@ -235,8 +235,8 @@ if [[ "${MODE}" == "system" ]]; then
   fi
   filename=""
   case "${pkg}" in
-    deb) filename="bam_${LATEST_VERSION}_amd64.deb" ;;
-    rpm) filename="bam-${LATEST_VERSION}-1.x86_64.rpm" ;;
+    deb) filename="bun_${LATEST_VERSION}_amd64.deb" ;;
+    rpm) filename="bun-${LATEST_VERSION}-1.x86_64.rpm" ;;
     *) die "unknown package type: ${pkg}" ;;
   esac
   url="${ASSET_BASE}/${filename}"
@@ -244,7 +244,7 @@ if [[ "${MODE}" == "system" ]]; then
   [[ -n "${sha}" ]] || die "no checksum for ${filename} in the update feed"
   dest="${TMP}/${filename}"
   if [[ "${DRY_RUN}" == "1" ]]; then
-    echo "Bam ${LATEST_VERSION} (system package ${pkg})"
+    echo "Bun ${LATEST_VERSION} (system package ${pkg})"
     echo "  download: ${url}"
     echo "  verify:   sha256 ${sha}"
     exit 0
@@ -266,22 +266,22 @@ if [[ "${MODE}" == "system" ]]; then
   else
     ${sudo_cmd} yum install -y "${dest}"
   fi
-  echo "Bam ${LATEST_VERSION} installed."
+  echo "Bun ${LATEST_VERSION} installed."
   exit 0
 fi
 
 if [[ "${MODE}" == "appimage" ]]; then
-  filename="Bam-${LATEST_VERSION}-x86_64.AppImage"
+  filename="Bun-${LATEST_VERSION}-x86_64.AppImage"
   url="${ASSET_BASE}/${filename}"
   sha="$(asset_sha "${filename}" || true)"
   [[ -n "${sha}" ]] || die "no AppImage checksum for ${filename} in the update feed"
   bin_dir="${INSTALL_DIR:-${HOME}/.local/bin}"
-  appimage="${bin_dir}/Bam.AppImage"
+  appimage="${bin_dir}/Bun.AppImage"
   if [[ "${DRY_RUN}" == "1" ]]; then
-    echo "Bam ${LATEST_VERSION} (AppImage)"
+    echo "Bun ${LATEST_VERSION} (AppImage)"
     echo "  download: ${url}"
     echo "  verify:   sha256 ${sha}"
-    echo "  install:  ${appimage} (+ symlink ${bin_dir}/bam)"
+    echo "  install:  ${appimage} (+ symlink ${bin_dir}/bun)"
     exit 0
   fi
   mkdir -p "${bin_dir}"
@@ -291,8 +291,8 @@ if [[ "${MODE}" == "appimage" ]]; then
   verify_sha256 "${tmp_file}" "${sha}"
   mv -f "${tmp_file}" "${appimage}"
   chmod 755 "${appimage}"
-  ln -sfn "${appimage}" "${bin_dir}/bam"
-  echo "Bam ${LATEST_VERSION} AppImage installed to ${appimage}."
-  echo "Run: ${bin_dir}/bam"
+  ln -sfn "${appimage}" "${bin_dir}/bun"
+  echo "Bun ${LATEST_VERSION} AppImage installed to ${appimage}."
+  echo "Run: ${bin_dir}/bun"
   exit 0
 fi
