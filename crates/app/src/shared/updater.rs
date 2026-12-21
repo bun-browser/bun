@@ -1,8 +1,8 @@
 //! In-browser updater.
 //!
-//! Fetches a small `latest.json` manifest, compares semantic versions and —
-//! on request — downloads the new installer, verifies its SHA-256, launches
-//! the per-user Inno Setup installer silently and relaunches Bam afterwards.
+//! Fetches a small platform manifest (`latest-windows.json` / `latest-linux.json`),
+//! compares semantic versions and — on request — downloads the new installer,
+//! verifies its SHA-256, launches the installer silently and relaunches Bam afterwards.
 //! All network I/O goes through Bam's local HTTP router (so Tor/DoH settings
 //! apply); the browser UI never blocks: checks and downloads run on a
 //! background thread and report progress via `UpdateStatus` events.
@@ -18,14 +18,16 @@ use cef::*;
 use serde::Deserialize;
 
 /// Release feed compiled into the browser (platform-specific manifest).
+/// Manifests live on the dedicated `updates` branch, not among the download
+/// assets on the public Releases page.
 /// Release builds can override it via `settings.json` → `updates.feedUrl`;
 /// dev/test runs can use `BAM_UPDATE_FEED`.
 #[cfg(target_os = "windows")]
 pub const BUILTIN_UPDATE_FEED: &str =
-    "https://github.com/bam-browser/bam/releases/latest/download/latest-windows.json";
+    "https://raw.githubusercontent.com/bam-browser/bam/updates/latest-windows.json";
 #[cfg(not(target_os = "windows"))]
 pub const BUILTIN_UPDATE_FEED: &str =
-    "https://github.com/bam-browser/bam/releases/latest/download/latest-linux.json";
+    "https://raw.githubusercontent.com/bam-browser/bam/updates/latest-linux.json";
 
 const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;

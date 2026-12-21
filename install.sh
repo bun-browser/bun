@@ -17,12 +17,14 @@
 #   -h, --help          show this help
 #
 # Environment overrides (for mirrors/tests):
-#   BAM_BASE_URL      release base URL (default https://github.com/bam-browser/bam/releases)
+#   BAM_BASE_URL      release download base (default https://github.com/bam-browser/bam/releases)
+#   BAM_FEED_URL      update feed base (default https://raw.githubusercontent.com/bam-browser/bam/updates)
 #   BAM_MANIFEST_URL  direct URL of latest-linux.json
 set -euo pipefail
 
 REPO="${BAM_REPO:-bam-browser/bam}"
 BASE_URL="${BAM_BASE_URL:-https://github.com/${REPO}/releases}"
+FEED_URL="${BAM_FEED_URL:-https://raw.githubusercontent.com/${REPO}/updates}"
 MANIFEST_URL="${BAM_MANIFEST_URL:-}"
 DEFAULT_DIR="${HOME}/.local/opt/bam"
 
@@ -164,12 +166,12 @@ trap 'rm -rf "${TMP}"' EXIT
 if [[ -n "${VERSION}" ]]; then
   VERSION="${VERSION#v}"
   TAG="v${VERSION}"
-  RELEASE_URL="${BASE_URL}/download/${TAG}"
+  FEED_VERSION_URL="${FEED_URL}/${TAG}"
 else
-  RELEASE_URL="${BASE_URL}/latest/download"
+  FEED_VERSION_URL=""
 fi
 
-MANIFEST="${MANIFEST_URL:-${RELEASE_URL}/latest-linux.json}"
+MANIFEST="${MANIFEST_URL:-${FEED_VERSION_URL:-${FEED_URL}}/latest-linux.json}"
 MANIFEST_FILE="${TMP}/latest-linux.json"
 fetch "${MANIFEST}" "${MANIFEST_FILE}" || die "cannot download update manifest ${MANIFEST}"
 
@@ -179,12 +181,13 @@ RUN_SHA="$(json_get "${MANIFEST_FILE}" sha256)"
 [[ -n "${LATEST_VERSION}" ]] || die "malformed update manifest (missing version)"
 [[ -n "${RUN_URL}" ]] || die "malformed update manifest (missing url)"
 ASSET_BASE="${BASE_URL}/download/v${LATEST_VERSION}"
+ASSET_FEED_URL="${FEED_VERSION_URL:-${FEED_URL}/v${LATEST_VERSION}}"
 
 # Optional SHA256SUMS lookup for .deb/.rpm/AppImage assets.
 asset_sha() {
   local filename="$1"
   if [[ ! -f "${TMP}/SHA256SUMS" ]]; then
-    fetch "${ASSET_BASE}/SHA256SUMS" "${TMP}/SHA256SUMS" 2>/dev/null || return 1
+    fetch "${ASSET_FEED_URL}/SHA256SUMS" "${TMP}/SHA256SUMS" 2>/dev/null || return 1
   fi
   awk -v f="${filename}" '$2==f || $2=="*"f {print $1}' "${TMP}/SHA256SUMS" | head -n 1
 }
@@ -238,7 +241,7 @@ if [[ "${MODE}" == "system" ]]; then
   esac
   url="${ASSET_BASE}/${filename}"
   sha="$(asset_sha "${filename}" || true)"
-  [[ -n "${sha}" ]] || die "no checksum for ${filename} in ${ASSET_BASE}/SHA256SUMS"
+  [[ -n "${sha}" ]] || die "no checksum for ${filename} in the update feed"
   dest="${TMP}/${filename}"
   if [[ "${DRY_RUN}" == "1" ]]; then
     echo "Bam ${LATEST_VERSION} (system package ${pkg})"
@@ -271,7 +274,7 @@ if [[ "${MODE}" == "appimage" ]]; then
   filename="Bam-${LATEST_VERSION}-x86_64.AppImage"
   url="${ASSET_BASE}/${filename}"
   sha="$(asset_sha "${filename}" || true)"
-  [[ -n "${sha}" ]] || die "no AppImage checksum for ${filename} in ${ASSET_BASE}/SHA256SUMS"
+  [[ -n "${sha}" ]] || die "no AppImage checksum for ${filename} in the update feed"
   bin_dir="${INSTALL_DIR:-${HOME}/.local/bin}"
   appimage="${bin_dir}/Bam.AppImage"
   if [[ "${DRY_RUN}" == "1" ]]; then

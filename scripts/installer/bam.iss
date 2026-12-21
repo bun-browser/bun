@@ -8,9 +8,14 @@
 ; Per-user install (no admin prompt), with a dark wizard styled after Bam.
 
 #define AppName "Bam"
-#define AppVersion "0.1"
+#ifndef AppVersion
+#define AppVersion "0.1.0"
+#endif
 #define AppPublisher "Bam"
 #define AppExeName "bam.exe"
+#ifndef OutputDir
+#define OutputDir "Output"
+#endif
 #define BamDark "#14161f"
 
 [Setup]
@@ -23,7 +28,7 @@ DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 ; Per-user install by default (no UAC); users can still change the folder.
 PrivilegesRequired=lowest
-OutputDir=Output
+OutputDir={#OutputDir}
 OutputBaseFilename=BamSetup-{#AppVersion}
 Compression=lzma2/ultra64
 SolidCompression=yes
@@ -46,8 +51,8 @@ UninstallDisplayName={#AppName}
 DisableProgramGroupPage=yes
 ; Third-party license attribution (Agree to continue).
 LicenseFile=..\..\LICENSES.txt
-VersionInfoVersion=0.1.0.0
-VersionInfoProductVersion=0.1.0.0
+VersionInfoVersion={#AppVersion}.0
+VersionInfoProductVersion={#AppVersion}
 VersionInfoProductName={#AppName}
 VersionInfoCompany={#AppPublisher}
 VersionInfoDescription={#AppName} Setup

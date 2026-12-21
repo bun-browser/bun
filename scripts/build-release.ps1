@@ -11,7 +11,9 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
-  $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+  # Preserve PATH additions from the current session (CI toolchains) while
+  # picking up freshly installed machine/user entries.
+  $env:Path = $env:Path + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
 
   & (Join-Path $PSScriptRoot 'fetch-tor.ps1')
   if ($LASTEXITCODE -ne 0) { throw "Tor runtime fetch failed (exit $LASTEXITCODE)" }

@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
-  $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+  $env:Path = $env:Path + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
 
   & (Join-Path $PSScriptRoot 'build-release.ps1') @(if ($SkipUi) { '-SkipUi' })
   if ($LASTEXITCODE -ne 0) { throw "release build failed (exit $LASTEXITCODE)" }
@@ -29,9 +29,13 @@ try {
     throw "Inno Setup compiler (ISCC.exe) not found. Install Inno Setup 6 from https://jrsoftware.org/isinfo.php"
   }
 
+  $cargoToml = Get-Content -Raw (Join-Path $root 'Cargo.toml')
+  if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw "cannot read workspace version from Cargo.toml" }
+  $appVersion = $Matches[1]
+
   Push-Location (Join-Path $PSScriptRoot 'installer')
   try {
-    & $iscc 'bam.iss'
+    & $iscc "/DAppVersion=$appVersion" 'bam.iss'
     if ($LASTEXITCODE -ne 0) { throw "ISCC failed (exit $LASTEXITCODE)" }
   } finally {
     Pop-Location

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="28" viewBox="0 0 100 28" role="img" aria-label="Linux x64">
+  <rect x="0.5" y="0.5" width="99" height="27" rx="14" fill="#12151f" stroke="#343b56"/>
+  <circle cx="18" cy="14.0" r="3.5" fill="#9db8ff"/>
+  <text x="29" y="18.5" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#cdd4ea">Linux x64</text>
+</svg>

@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
 # Generates release manifests for the in-browser updater and install.sh:
-#   dist/linux/latest-linux.json   (always, from BamSetup-<ver>-linux-x86_64.run)
-#   dist/linux/latest-windows.json (when BamSetup-<ver>.exe is present)
-#   dist/linux/SHA256SUMS          (checksums of all release assets)
+#   <dist>/latest-linux.json   (always, from BamSetup-<ver>-linux-x86_64.run)
+#   <dist>/latest-windows.json (when BamSetup-<ver>.exe is present)
+#   <dist>/SHA256SUMS          (checksums of all release assets)
+#
+# These files are internal: the release workflow publishes them to the
+# `updates` branch (raw.githubusercontent.com/<repo>/updates/...), not as
+# assets on the public GitHub Release page.
 #
 # Usage:
-#   scripts/linux/gen-manifests.sh [dist-dir] [version] [notes-file] [repo]
+#   scripts/gen-manifests.sh [dist-dir] [version] [notes-file] [repo]
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-DIST="${1:-${ROOT}/dist/linux}"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DIST="${1:-${ROOT}/dist/release}"
 VERSION="${2:-$(awk -F'"' '/^version = /{print $2; exit}' "${ROOT}/Cargo.toml")}"
 NOTES_FILE="${3:-}"
 REPO="${4:-bam-browser/bam}"
+# Base URL used for asset download links inside the manifests.
 RELEASE_BASE="${RELEASE_BASE:-https://github.com/${REPO}/releases}"
 
 VERSION="${VERSION#v}"

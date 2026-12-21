@@ -346,8 +346,9 @@ impl NetworkSettings {
     }
 }
 
-/// Validates an update feed URL (`latest.json`). Only `https://` URLs with a
-/// host are accepted; anything else returns an empty string (use built-in).
+/// Validates an update feed URL (platform manifest, e.g. `latest-linux.json`).
+/// Only `https://` URLs with a host are accepted; anything else returns an
+/// empty string (use the built-in feed).
 pub fn normalize_update_url(input: &str) -> String {
     let text = input.trim();
     if text.is_empty() || text.len() > 512 {
@@ -370,8 +371,8 @@ pub fn normalize_update_url(input: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UpdateSettings {
-    /// `https://` URL of the `latest.json` manifest. Empty means the built-in
-    /// release feed compiled into the browser.
+    /// `https://` URL of the platform update manifest. Empty means the
+    /// built-in release feed compiled into the browser.
     pub feed_url: String,
 }
 
