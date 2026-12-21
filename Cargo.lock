@@ -230,7 +230,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "bun"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "adblock",
  "bun-core",
@@ -251,7 +251,7 @@ dependencies = [
 
 [[package]]
 name = "bun-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -259,7 +259,7 @@ dependencies = [
 
 [[package]]
 name = "bun-ipc"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "bun-core",
  "serde",
@@ -268,11 +268,11 @@ dependencies = [
 
 [[package]]
 name = "bun-shell"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "bun-transfer"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "argon2",
  "bun-core",
@@ -285,7 +285,7 @@ dependencies = [
 
 [[package]]
 name = "bun-xtask"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "cef",
  "windows-sys 0.61.2",

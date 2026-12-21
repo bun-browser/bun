@@ -47,8 +47,8 @@ updates/
 
 Файл: [`.github/workflows/release.yml`](../.github/workflows/release.yml). Запускается:
 
-- пушем тега `v*` (например, `v0.1.0`);
-- вручную через **Actions → Release → Run workflow** с указанием версии без `v` (например, `0.1.0`).
+- пушем тега `v*` (например, `v1.0.0`);
+- вручную через **Actions → Release → Run workflow** с указанием версии без `v` (например, `1.0.0`).
 
 Шаги:
 
@@ -73,7 +73,7 @@ updates/
 
 ```bash
 RELEASE_BASE="https://github.com/bun-browser/bun/releases" \
-  bash scripts/gen-manifests.sh dist/release 0.1.0 "" bun-browser/bun
+  bash scripts/gen-manifests.sh dist/release 1.0.0 "" bun-browser/bun
 ```
 
 `install.sh` можно прогнать без GitHub: поднять локальный HTTP-сервер с раскладкой

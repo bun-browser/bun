@@ -9,7 +9,7 @@
 
 #define AppName "Bun"
 #ifndef AppVersion
-#define AppVersion "0.1.0"
+#define AppVersion "1.0.0"
 #endif
 #define AppPublisher "Bun"
 #define AppExeName "bun.exe"

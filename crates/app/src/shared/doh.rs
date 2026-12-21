@@ -324,7 +324,7 @@ mod http_client {
     pub fn post_dns(url: &str, wire: &[u8]) -> Result<Vec<u8>, String> {
         let (secure, host, port, path) = parse_https_url(url)?;
         unsafe {
-            let agent = wide("Bun/0.1");
+            let agent = wide("Bun/1.0");
             let session = Handle(WinHttpOpen(
                 agent.as_ptr(),
                 WINHTTP_ACCESS_TYPE_NO_PROXY,
@@ -493,7 +493,7 @@ mod http_client {
             .redirect(Policy::none())
             .connect_timeout(Duration::from_secs(4))
             .timeout(Duration::from_secs(6))
-            .user_agent("Bun/0.1");
+            .user_agent("Bun/1.0");
         match crate::shared::net_router::http_proxy_url() {
             Some(proxy) => {
                 let proxy = reqwest::Proxy::all(&proxy)

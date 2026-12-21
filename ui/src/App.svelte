@@ -668,8 +668,8 @@
       group: 'About',
       kind: 'status',
       label: 'Version',
-      hint: '0.1',
-      status: 'Bun 0.1',
+      hint: '1.0',
+      status: 'Bun 1.0',
       tone: 'ok',
       keywords: 'version about',
     },
@@ -1122,7 +1122,7 @@
 
   function copyDiagnostics() {
     const lines = [
-      `Bun 0.1${__BUN_DEV__ ? ' (pre-release)' : ''}`,
+      `Bun 1.0${__BUN_DEV__ ? ' (pre-release)' : ''}`,
       ...(__BUN_DEV__
         ? [
             `Engine: Chromium 156 via CEF 156.7.0`,
@@ -2447,7 +2447,7 @@
                     </div>
                     <div class="about-hero-text">
                       <h3>Bun</h3>
-                      <span class="about-version">0.1{#if __BUN_DEV__} · Pre-release{/if}</span>
+                      <span class="about-version">1.0{#if __BUN_DEV__} · Pre-release{/if}</span>
                       <p>{t('Bun is free software built with care. No account, no telemetry, no cloud.')}</p>
                     </div>
                   </div>
