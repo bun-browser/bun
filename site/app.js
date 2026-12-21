@@ -173,9 +173,15 @@
   });
 
   const copyStatus = $('#copy-status');
+  const tr = (key, fallback) => (window.BunI18n ? window.BunI18n.t(key) : fallback);
+  function copyLabel(btn) {
+    const key = btn.dataset.copyLabelKey;
+    if (key) return tr(key, btn.dataset.copyLabel || 'Скопировать адрес');
+    return btn.dataset.copyLabel || 'Скопировать адрес';
+  }
   function resetCopy(btn) {
     btn.classList.remove('is-done');
-    $('.copy-text', btn).textContent = btn.dataset.copyLabel || 'Скопировать адрес';
+    $('.copy-text', btn).textContent = copyLabel(btn);
     copyStatus.textContent = '';
   }
   const selectNode = (node) => {
@@ -202,11 +208,15 @@
     const node = document.getElementById(btn.dataset.copy);
     const ok = await copyText(node);
     clearTimeout(copyTimers.get(btn));
-    $('.copy-text', btn).textContent = ok ? 'Скопировано' : 'Выделено — Ctrl+C';
+    $('.copy-text', btn).textContent = ok ? tr('copy.copied', 'Скопировано') : tr('copy.selected', 'Выделено — Ctrl+C');
     btn.classList.toggle('is-done', ok);
     copyStatus.textContent = ok
-      ? (btn.dataset.copyStatus || 'Адрес скопирован в буфер обмена')
-      : (btn.dataset.copyStatusFail || 'Адрес выделен, нажмите Ctrl+C');
+      ? (btn.dataset.copyStatusKey
+        ? tr(btn.dataset.copyStatusKey, 'Адрес скопирован в буфер обмена')
+        : (btn.dataset.copyStatus || 'Адрес скопирован в буфер обмена'))
+      : (btn.dataset.copyStatusFailKey
+        ? tr(btn.dataset.copyStatusFailKey, 'Адрес выделен, нажмите Ctrl+C')
+        : (btn.dataset.copyStatusFail || 'Адрес выделен, нажмите Ctrl+C'));
     if (!ok) selectNode(node);
     copyTimers.set(btn, setTimeout(() => resetCopy(btn), 2400));
   }));

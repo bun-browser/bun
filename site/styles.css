@@ -172,6 +172,33 @@ main { position: relative; z-index: 1; outline: none; }
 .icon-btn--heart:hover { border-color: rgba(255, 111, 132, .6); background: rgba(255, 111, 132, .18); color: var(--heart-strong); }
 .icon-btn--github:hover { border-color: rgba(157, 184, 255, .6); background: rgba(157, 184, 255, .12); color: var(--accent); }
 
+/* Переключатель языка */
+.lang { position: relative; }
+.lang-btn { font-size: .75rem; font-weight: 600; letter-spacing: .04em; color: var(--text-soft); }
+.lang-btn:hover, .lang-btn[aria-expanded="true"] { border-color: rgba(157, 184, 255, .6); background: rgba(157, 184, 255, .12); color: var(--accent); }
+.lang-code { line-height: 1; }
+.lang-menu {
+  position: absolute; top: calc(100% + 8px); right: 0; z-index: 70; min-width: 156px; margin: 0; padding: 6px; list-style: none;
+  display: flex; flex-direction: column; gap: 2px;
+  border: 1px solid var(--line-strong); border-radius: 14px; background: var(--surface);
+  box-shadow: 0 24px 60px -18px rgba(0, 0, 0, .8);
+}
+.lang-menu[hidden] { display: none; }
+.lang-menu li { margin: 0; }
+.lang-menu button {
+  display: flex; align-items: center; width: 100%; padding: .55rem .75rem; border: 0; border-radius: 9px; background: none;
+  color: var(--text-soft); font-size: .9375rem; line-height: 1.2; text-align: left; white-space: nowrap; cursor: pointer;
+  transition: background-color .15s, color .15s;
+}
+.lang-menu button:hover { background: rgba(255, 255, 255, .07); color: var(--text); }
+.lang-menu button[aria-checked="true"] { background: rgba(157, 184, 255, .14); color: var(--accent); font-weight: 500; }
+.lang-menu button:focus-visible { outline-offset: -2px; border-radius: 9px; }
+
+/* CJK font fallbacks: keep Rubik for Latin, use locale-appropriate glyphs for Japanese / Chinese */
+html:lang(ja) body { font-family: 'Rubik', 'Yu Gothic UI', 'Meiryo', 'Noto Sans JP', 'Segoe UI', sans-serif; }
+html:lang(zh) body { font-family: 'Rubik', 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans SC', 'Segoe UI', sans-serif; }
+html:lang(ja) h1, html:lang(ja) h2, html:lang(zh) h1, html:lang(zh) h2 { letter-spacing: -.015em; line-height: 1.18; }
+
 /* ---------- Шапка ---------- */
 .site-header {
   position: sticky; top: 0; z-index: 40;
@@ -483,7 +510,7 @@ h3 { font-size: 1.25rem; font-weight: 500; letter-spacing: -.02em; line-height: 
   .site-header { position: relative; }
   .bar { grid-template-columns: 1fr auto; grid-template-areas: "brand actions" "nav nav"; gap: .25rem 1rem; min-height: 0; padding-top: .75rem; }
   .brand { grid-area: brand; }
-  .bar-actions { grid-area: actions; }
+  .bar-actions { grid-area: actions; gap: .45rem; }
   .nav { grid-area: nav; justify-content: space-between; margin-inline: -.5rem; padding-block: .1rem .35rem; }
   .nav a { padding: .55rem .6rem; }
   .hero { padding-top: 2.25rem; }
@@ -501,8 +528,13 @@ h3 { font-size: 1.25rem; font-weight: 500; letter-spacing: -.02em; line-height: 
   .grid { grid-template-columns: minmax(0, 1fr); }
   .feat-ico { margin-bottom: 1.5rem; }
   .get-bunny { width: 62%; right: -12%; }
-  .bar-actions .btn { padding-inline: .95rem; }
+  .bar-actions .btn { padding-inline: .8rem; }
   .addr { font-size: .6875rem; }
+}
+@media (max-width: 380px) {
+  .bar-actions { gap: .3rem; }
+  .bar-actions .btn { padding-inline: .65rem; }
+  .legal h1 { overflow-wrap: anywhere; }
 }
 @media (max-width: 1260px) {
   body::before { display: none; }

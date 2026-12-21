@@ -13,7 +13,7 @@
     .then((response) => (response.ok ? response.json() : null))
     .then((data) => {
       if (!data || typeof data.visits !== 'number') return;
-      const text = data.visits.toLocaleString('ru-RU');
+      const text = data.visits.toLocaleString(document.documentElement.lang || 'ru');
       countEls.forEach((el) => { el.textContent = text; });
       wrapEls.forEach((el) => { el.hidden = false; });
     })
