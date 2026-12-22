@@ -51,6 +51,33 @@ enum Source {
     Request(NativeClient),
 }
 
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[tokio::test]
+async fn cancelled_download_cleans_up_after_the_writer_releases_its_handle() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir_in(root.path()).unwrap();
+    let writing = std::fs::File::options()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(directory.path().join("payload.crdownload"))
+        .unwrap();
+    let native = NativeFile {
+        directory,
+        progress: watch::channel(Progress::Failed).1,
+    };
+    let (_tx, commands) = watch::channel(Control::Cancelled);
+    let path = root.path().join("cancelled.bin");
+    // The WebView can report interruption ahead of the actual file close.
+    let (result, ()) = tokio::join!(native.save(&path, commands, |_, _| {}), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(writing);
+    });
+    assert_eq!(result.unwrap_err().to_string(), "cancelled");
+    assert_eq!(root.path().read_dir().unwrap().count(), 0);
+}
+
 impl NativeFile {
     fn start(transfer: &mut dyn PageDownload, path: &Path) -> Result<Self> {
         let mut builder = tempfile::Builder::new();
@@ -71,6 +98,34 @@ impl NativeFile {
 
     async fn save(
         mut self,
+        path: &Path,
+        commands: watch::Receiver<Control>,
+        report: impl FnMut(i64, i64),
+    ) -> Result<i64> {
+        let result = self.receive(path, commands, report).await;
+        // WebView2's terminal callback may race the close of its .crdownload
+        // file. TempDir's implicit cleanup ignores a sharing violation.
+        #[cfg(windows)]
+        if result.is_err() {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while let Err(e) = std::fs::remove_dir_all(self.directory.path()) {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    eprintln!("Bun download cleanup: {e}");
+                    return result;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            // The directory is already gone. Do not remove the same path twice.
+            let _ = self.directory.keep();
+        }
+        result
+    }
+
+    async fn receive(
+        &mut self,
         path: &Path,
         mut commands: watch::Receiver<Control>,
         mut report: impl FnMut(i64, i64),
@@ -334,9 +389,11 @@ impl Manager {
                     }
                 })
             };
+            // Keep the command receiver alive through cleanup and the history
+            // write so an import cannot race a finishing download.
             let result = match source {
-                Source::WebView(native) => native.save(&path, rx, report).await,
-                Source::Request(client) => save(&client, &url, &path, rx, report).await,
+                Source::WebView(native) => native.save(&path, rx.clone(), report).await,
+                Source::Request(client) => save(&client, &url, &path, rx.clone(), report).await,
             };
             items.send_modify(|items| {
                 if let Some(d) = items.get_mut(id) {
@@ -354,6 +411,7 @@ impl Manager {
                 if let Err(e) = store.save_downloads(items) {
                     eprintln!("Bun download history: {e}");
                 }
+                drop(rx);
             });
         });
         Ok(())
