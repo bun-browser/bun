@@ -21,6 +21,14 @@ runtime via `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`. Bun does not download one.
 sudo apt install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev libcairo2-dev libssl-dev libxdo-dev libx11-dev libxkbcommon-dev libdbus-1-dev libayatana-appindicator3-dev xdg-utils xdg-desktop-portal xdg-desktop-portal-gtk
 ```
 
+For the **prebuilt x86_64 executable** on a Debian 12 desktop, the runtime
+packages suffice. Use the portal backend for your desktop environment, for
+example GTK:
+
+```text
+sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libsoup-3.0-0 libssl3 libxdo3 ca-certificates xdg-utils xdg-desktop-portal xdg-desktop-portal-gtk
+```
+
 For unattended tests also install `xvfb`, `xauth` and `dbus-daemon`. Wry uses
 GTK/X11 here; on Wayland enable XWayland. Native file dialogs use the desktop
 portal. Without the matching shared libraries the ELF loader can fail before

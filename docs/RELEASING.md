@@ -79,6 +79,11 @@ descriptors without changing system defaults. For a Linux registration check,
 point `HOME`, `XDG_DATA_HOME` and `XDG_CONFIG_HOME` at a disposable test
 profile and run `bun-browser --register`. Inspect the desktop entry in
 `$XDG_DATA_HOME/applications` and the icon in `$XDG_DATA_HOME/icons/hicolor`.
+To test `--set-default`, use an isolated account or a disposable VM with a
+private XDG configuration. On Debian, check both associations using
+`xdg-mime query default x-scheme-handler/http` and
+`xdg-mime query default x-scheme-handler/https`. Both should return
+`bun-browser.desktop`; unrelated associations should be preserved.
 Real MCP client evidence is
 tracked separately in [MCP.md](MCP.md).
 
