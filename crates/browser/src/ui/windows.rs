@@ -44,7 +44,7 @@ impl Desktop {
         );
         let (changes, _) = broadcast::channel(24);
         let settings = db.settings()?;
-        let route = crate::network::Route::new(&settings.network)?;
+        let route = crate::network::Route::for_profile(&settings.network, &db.root)?;
         let policy = crate::shield::Policy::new(&settings, db.extra_lists(&settings)?);
         Ok(Rc::new(Self {
             pages: crate::engine::PageProfile::new(

@@ -1,4 +1,6 @@
 {
+  "Tor error: {detail}": "Tor error: {detail}",
+  "Connecting to the Tor network… {progress}%": "Connecting to the Tor network… {progress}%",
   "Save": "சேமி",
   "Open a web page first": "முதலில் ஓர் இணையப் பக்கத்தைத் திறக்கவும்",
   "Replace current settings and tabs?": "தற்போதைய அமைப்புகளையும் தாவல்களையும் மாற்றவா?",

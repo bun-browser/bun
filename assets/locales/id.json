@@ -1,4 +1,6 @@
 {
+  "Tor error: {detail}": "Tor error: {detail}",
+  "Connecting to the Tor network… {progress}%": "Connecting to the Tor network… {progress}%",
   "Save": "Simpan",
   "Open a web page first": "Buka halaman web terlebih dahulu",
   "Replace current settings and tabs?": "Ganti setelan dan tab saat ini?",

@@ -1,4 +1,6 @@
 {
+  "Tor error: {detail}": "Tor error: {detail}",
+  "Connecting to the Tor network… {progress}%": "Connecting to the Tor network… {progress}%",
   "Save": "సేవ్ చేయండి",
   "Open a web page first": "ముందుగా వెబ్ పేజీని తెరవండి",
   "Replace current settings and tabs?": "ప్రస్తుత సెట్టింగ్‌లు, ట్యాబ్‌లను భర్తీ చేయాలా?",

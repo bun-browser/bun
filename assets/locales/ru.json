@@ -1,4 +1,6 @@
 {
+  "Tor error: {detail}": "Ошибка Tor: {detail}",
+  "Connecting to the Tor network… {progress}%": "Подключение к сети Tor… {progress}%",
   "Save": "Сохранить",
   "Open a web page first": "Сначала откройте веб-страницу",
   "Replace current settings and tabs?": "Заменить текущие настройки и вкладки?",

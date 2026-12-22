@@ -1,4 +1,6 @@
 {
+  "Tor error: {detail}": "Tor error: {detail}",
+  "Connecting to the Tor network… {progress}%": "Connecting to the Tor network… {progress}%",
   "Save": "সংরক্ষণ করুন",
   "Open a web page first": "প্রথমে একটি ওয়েব পৃষ্ঠা খুলুন",
   "Replace current settings and tabs?": "বর্তমান সেটিংস ও ট্যাবগুলো প্রতিস্থাপন করবেন?",

@@ -1,4 +1,6 @@
 {
+  "Tor error: {detail}": "Tor error: {detail}",
+  "Connecting to the Tor network… {progress}%": "Connecting to the Tor network… {progress}%",
   "Save": "Opslaan",
   "Open a web page first": "Open eerst een webpagina",
   "Replace current settings and tabs?": "Huidige instellingen en tabbladen vervangen?",

@@ -1,4 +1,6 @@
 {
+  "Tor error: {detail}": "Tor error: {detail}",
+  "Connecting to the Tor network… {progress}%": "Connecting to the Tor network… {progress}%",
   "Save": "محفوظ کریں",
   "Open a web page first": "پہلے کوئی ویب صفحہ کھولیں",
   "Replace current settings and tabs?": "موجودہ ترتیبات اور ٹیبز تبدیل کریں؟",

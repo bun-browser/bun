@@ -1,4 +1,6 @@
 {
+  "Tor error: {detail}": "Tor error: {detail}",
+  "Connecting to the Tor network… {progress}%": "Connecting to the Tor network… {progress}%",
   "Save": "保存",
   "Open a web page first": "请先打开网页",
   "Replace current settings and tabs?": "替换当前设置和标签页？",

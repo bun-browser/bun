@@ -1,4 +1,6 @@
 {
+  "Tor error: {detail}": "Tor error: {detail}",
+  "Connecting to the Tor network… {progress}%": "Connecting to the Tor network… {progress}%",
   "Save": "Kaydet",
   "Open a web page first": "Önce bir web sayfası açın",
   "Replace current settings and tabs?": "Geçerli ayarlar ve sekmeler değiştirilsin mi?",

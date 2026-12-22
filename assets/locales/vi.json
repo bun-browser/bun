@@ -1,4 +1,6 @@
 {
+  "Tor error: {detail}": "Tor error: {detail}",
+  "Connecting to the Tor network… {progress}%": "Connecting to the Tor network… {progress}%",
   "Save": "Lưu",
   "Open a web page first": "Hãy mở một trang web trước",
   "Replace current settings and tabs?": "Thay thế chế độ cài đặt và các thẻ hiện tại?",

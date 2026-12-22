@@ -40,7 +40,7 @@ serde_json.workspace = true
 sys-locale = "0.3"
 tempfile.workspace = true
 time = { version = "0.3", features = ["local-offset"] }
-tokio.workspace = true
+tokio = { workspace = true, features = ["process"] }
 url.workspace = true
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
@@ -69,4 +69,3 @@ miniz_oxide.workspace = true
 [dev-dependencies]
 toml = "1"
 png = "0.18"
-tokio = { workspace = true, features = ["process"] }

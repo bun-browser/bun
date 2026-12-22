@@ -1,4 +1,6 @@
 {
+  "Tor error: {detail}": "Tor error: {detail}",
+  "Connecting to the Tor network… {progress}%": "Connecting to the Tor network… {progress}%",
   "Save": "Enregistrer",
   "Open a web page first": "Ouvrez d’abord une page web",
   "Replace current settings and tabs?": "Remplacer les paramètres et les onglets actuels ?",

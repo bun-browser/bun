@@ -4,6 +4,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use bun_core::settings::{DohProvider, NetworkSettings};
 use dns_parser::{Packet, QueryType, RData, ResponseCode};
+mod tor;
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::Arc,
@@ -21,6 +22,7 @@ pub struct Route {
     pub settings: NetworkSettings,
     port: Option<u16>,
     task: Option<JoinHandle<()>>,
+    pub(crate) tor_status: Option<tokio::sync::watch::Receiver<tor::Status>>,
 }
 
 impl Drop for Route {
@@ -32,11 +34,25 @@ impl Drop for Route {
 }
 
 impl Route {
+    pub(crate) fn for_profile(settings: &NetworkSettings, root: &std::path::Path) -> Result<Self> {
+        let mut route = Self::new(settings)?;
+        if settings.tor_enabled {
+            if let Some(dir) = std::env::var_os("BUN_TOR_DIR") {
+                let (port, status, task) = tor::relay(tor::helper(dir.as_ref(), root))?;
+                route.port = Some(port);
+                route.tor_status = Some(status);
+                route.task = Some(task);
+            }
+        }
+        Ok(route)
+    }
+
     pub fn new(settings: &NetworkSettings) -> Result<Self> {
         let mut route = Self {
             settings: settings.clone(),
             port: None,
             task: None,
+            tor_status: None,
         };
         if !settings.tor_enabled && !settings.doh_enabled {
             return Ok(route);

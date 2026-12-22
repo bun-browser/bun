@@ -1,4 +1,6 @@
 {
+  "Tor error: {detail}": "Tor error: {detail}",
+  "Connecting to the Tor network… {progress}%": "Connecting to the Tor network… {progress}%",
   "Save": "સાચવો",
   "Open a web page first": "પહેલાં વેબ પેજ ખોલો",
   "Replace current settings and tabs?": "હાલનાં સેટિંગ અને ટૅબ બદલવાં છે?",

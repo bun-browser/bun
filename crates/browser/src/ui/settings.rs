@@ -314,6 +314,42 @@ fn Privacy() -> Element {
     let mut endpoint = use_signal(|| prefs.network.doh_url.clone());
     let mut refreshing = use_signal(|| false);
     let active = &ui.desktop.route.settings;
+    let tor_hint = if std::env::var_os("BUN_TOR_DIR").is_some() {
+        "Tor Expert Bundle · BUN_TOR_DIR"
+    } else {
+        "Requires a local Tor SOCKS service at 127.0.0.1:9050"
+    };
+    let mut bootstrap = use_signal(|| {
+        ui.desktop
+            .route
+            .tor_status
+            .as_ref()
+            .map(|s| s.borrow().clone())
+    });
+    use_hook(move || {
+        if let Some(mut updates) = state.peek().desktop.route.tor_status.clone() {
+            spawn(async move {
+                while updates.changed().await.is_ok() {
+                    bootstrap.set(Some(updates.borrow_and_update().clone()));
+                }
+            });
+        }
+    });
+    let (status_class, route) = match bootstrap() {
+        Some(Ok(100)) => ("ok", "Tor · 100%".to_owned()),
+        Some(Ok(n)) => (
+            "warn",
+            l.t("Connecting to the Tor network… {progress}%")
+                .replace("{progress}", &n.to_string()),
+        ),
+        Some(Err(error)) => (
+            "bad",
+            l.t("Tor error: {detail}").replace("{detail}", &error),
+        ),
+        None if active.tor_enabled => ("", "SOCKS5 · 127.0.0.1:9050".to_owned()),
+        None if active.doh_enabled => ("", format!("DoH · {}", active.doh_provider.id())),
+        None => ("", l.t("System DNS (no DoH)").to_owned()),
+    };
     let restart = prefs.network != *active;
     #[cfg(windows)]
     let restart = restart || ui.desktop.pages.restrict_cookies != prefs.block_third_party_cookies;
@@ -379,11 +415,9 @@ fn Privacy() -> Element {
                 Row {label:"Shield",span {"{l.t(\"Cosmetic filters only\")}" }}
             }
                 Row {label:"Network & DNS",
-                    span {class:"network-status",class:if prefs.network!=*active {"warn"},
+                    span {class:"network-status {status_class}",class:if prefs.network!=*active {"warn"},role:"status",
                         span {class:"network-dot"}
-                        if active.tor_enabled {"SOCKS5 · 127.0.0.1:9050"}
-                        else if active.doh_enabled {"DoH · {active.doh_provider.id()}"}
-                        else {"{l.t(\"System DNS (no DoH)\")}"}
+                        "{route}"
                     }
                 }
                 Toggle {label:"Secure DNS (DoH)",on:prefs.network.doh_enabled,change:move |v|state.write().save_preferences(|p|{p.network.doh_enabled=v;if v{p.network.tor_enabled=false;}})}
@@ -404,7 +438,7 @@ fn Privacy() -> Element {
                     }
                     Toggle {label:"Strict mode (never fall back to system DNS)",on:prefs.network.doh_strict,change:move |v|state.write().save_preferences(|p|p.network.doh_strict=v)}
                 }
-                Toggle {label:"Tor · SOCKS5",hint:"Requires a local Tor SOCKS service at 127.0.0.1:9050",on:prefs.network.tor_enabled,
+                Toggle {label:"Tor · SOCKS5",hint:tor_hint,on:prefs.network.tor_enabled,
                     change:move |v|state.write().save_preferences(|p|{p.network.tor_enabled=v;if v{p.network.doh_enabled=false;}})}
                 if restart{
                     div {class:"set-row",role:"status","{l.t(\"Restart Bun to apply network settings.\")}"}
@@ -477,7 +511,9 @@ fn Help() -> Element {
                 p {{l.t("Bun is a quiet, fast browser with privacy on by default: no account, no telemetry and no cloud sync.")}}
                 p {"{l.t(\"docs.privacy.p2\")}"}
                 p {"{l.t(\"DNS-over-HTTPS is handled by Bun's local router (Quad9 by default). It protects DNS queries but does not hide your IP address.\")}"}
-                p {"Tor · "{l.t("Requires a local Tor SOCKS service at 127.0.0.1:9050")}}
+                if std::env::var_os("BUN_TOR_DIR").is_some() {
+                    p {"Tor Expert Bundle · BUN_TOR_DIR"}
+                }else{p {"Tor · "{l.t("Requires a local Tor SOCKS service at 127.0.0.1:9050")}}}
                 p {"{l.t(\"Restart Bun to apply network settings.\")}"}
             }
             if section=="extensions" {
