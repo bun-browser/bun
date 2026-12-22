@@ -38,6 +38,7 @@ pub(crate) struct PageProfile {
     data: PathBuf,
     context: RefCell<Option<WebContext>>,
     pending: RefCell<SiteData>,
+    import_revision: std::cell::Cell<u64>,
     writes: RefCell<std::collections::HashMap<String, std::rc::Weak<()>>>,
     live: RefCell<Vec<std::rc::Weak<SystemPage>>>,
     #[cfg(target_os = "linux")]
@@ -49,6 +50,52 @@ pub(crate) struct PageProfile {
     #[cfg(windows)]
     pub restrict_cookies: bool,
     proxy: Option<u16>,
+}
+
+#[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[tokio::test]
+async fn only_rejected_cookies_wait_for_another_view() {
+    let profile = PageProfile::new(
+        PathBuf::new(),
+        true,
+        Policy::new(&Default::default(), vec![]),
+        None,
+    );
+    let cookie = |name: &str| StoredCookie {
+        name: name.into(),
+        value: "fixture".into(),
+        domain: "example.test".into(),
+        path: "/".into(),
+        secure: true,
+        httponly: true,
+        expires: None,
+        same_site: None,
+    };
+    let import = |cookies| {
+        profile.restore_sites(SiteData {
+            cookies,
+            ..Default::default()
+        })
+    };
+    import(vec![cookie("ok"), cookie("retry")]);
+    assert!(!profile.apply_cookies(|c| c.name == "ok"));
+    assert_eq!(
+        profile.capture_sites().await.unwrap().cookies,
+        [cookie("retry")]
+    );
+    assert!(profile.apply_cookies(|c| c.name == "retry"));
+    assert!(profile.capture_sites().await.unwrap().cookies.is_empty());
+    // GTK may run the main loop in a synchronous cookie setter.
+    import(vec![cookie("old"), cookie("stale")]);
+    profile.apply_cookies(|c| {
+        assert_eq!(c.name, "old");
+        import(vec![cookie("new")]);
+        false
+    });
+    assert_eq!(
+        profile.capture_sites().await.unwrap().cookies,
+        [cookie("new")]
+    );
 }
 
 impl PageProfile {
@@ -67,6 +114,7 @@ impl PageProfile {
             data,
             context: RefCell::default(),
             pending: RefCell::default(),
+            import_revision: std::cell::Cell::new(0),
             writes: RefCell::default(),
             live: RefCell::default(),
             #[cfg(target_os = "linux")]
@@ -88,11 +136,22 @@ impl PageProfile {
             .iter()
             .filter_map(std::rc::Weak::upgrade)
             .collect();
-        let mut sites = SiteData::default();
+        // An imported origin may still be asleep or have rejected a write.
+        // Preserve the imported values until the WebView acknowledges them.
+        let revision = self.import_revision.get();
+        let mut sites = self.pending.borrow().clone();
         if let Some(page) = pages.first() {
-            sites.cookies = page.cookies()?;
+            let mut live = page.cookies()?;
+            if !sites.cookies.is_empty() {
+                fn key(c: &StoredCookie) -> (&str, &str, &str) {
+                    (&c.domain, &c.path, &c.name)
+                }
+                let waiting: std::collections::HashSet<_> = sites.cookies.iter().map(key).collect();
+                live.retain(|c| !waiting.contains(&key(c)));
+            }
+            sites.cookies.append(&mut live);
         }
-        let mut total = 0;
+        let mut total = serde_json::to_vec(&sites.local_storage)?.len();
         for page in pages {
             let Ok(url) = web_url(&page.web.url()?) else {
                 continue;
@@ -129,12 +188,32 @@ impl PageProfile {
                 sites.local_storage.insert(origin, rows);
             }
         }
+        ensure!(
+            self.import_revision.get() == revision,
+            "snapshot changed during export"
+        );
         Ok(sites)
     }
 
     pub fn restore_sites(&self, sites: SiteData) {
+        self.import_revision
+            .set(self.import_revision.get().wrapping_add(1));
         self.writes.borrow_mut().clear();
         self.pending.replace(sites);
+    }
+
+    fn apply_cookies(&self, mut write: impl FnMut(&StoredCookie) -> bool) -> bool {
+        // Wry may dispatch nested GTK events. Do not borrow the pending
+        // data while calling the engine or overwrite a more recent import.
+        let revision = self.import_revision.get();
+        let mut waiting = self.pending.borrow().cookies.clone();
+        waiting.retain(|c| self.import_revision.get() == revision && !write(c));
+        if self.import_revision.get() != revision {
+            return true;
+        }
+        let complete = waiting.is_empty();
+        self.pending.borrow_mut().cookies = waiting;
+        complete
     }
 
     /// Recheck the origin inside the document in case a redirect raced us.
@@ -340,13 +419,11 @@ impl Renderer for SystemRenderer {
             &profile.linux,
             blocked.clone(),
         )?;
-        let cookies = std::mem::take(&mut profile.pending.borrow_mut().cookies);
-        let mut rejected = false;
-        for item in cookies {
+        let accepted = profile.apply_cookies(|item| {
             use wry::cookie::{Cookie, SameSite};
-            let mut cookie = Cookie::build((item.name, item.value))
-                .domain(item.domain)
-                .path(item.path)
+            let mut cookie = Cookie::build((item.name.as_str(), item.value.as_str()))
+                .domain(item.domain.as_str())
+                .path(item.path.as_str())
                 .secure(item.secure)
                 .http_only(item.httponly);
             if let Some(expires) = item
@@ -355,18 +432,18 @@ impl Renderer for SystemRenderer {
             {
                 cookie = cookie.expires(expires);
             }
-            if let Some(site) = item.same_site {
+            if let Some(site) = &item.same_site {
                 cookie = cookie.same_site(match site.to_lowercase().as_str() {
                     "strict" => SameSite::Strict,
                     "none" | "norestriction" => SameSite::None,
                     _ => SameSite::Lax,
                 });
             }
-            rejected |= web.set_cookie(&cookie.build()).is_err();
-        }
-        if rejected {
+            web.set_cookie(&cookie.build()).is_ok()
+        });
+        if !accepted {
             let _ = self.events.send(Event::RestoreFailed(
-                "The WebView rejected one or more imported cookies.",
+                "Some cookies were rejected. Bun will retry when a new page view opens.",
             ));
         }
         // Install platform permission and resource handlers before navigation.

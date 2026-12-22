@@ -20,7 +20,7 @@ pub struct Profile {
 }
 
 /// Never put page storage or cookie values into the shell's SQLite documents.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct SiteData {
     pub cookies: Vec<bun_transfer::StoredCookie>,
     pub local_storage: std::collections::BTreeMap<String, Vec<(String, String)>>,

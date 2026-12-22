@@ -779,6 +779,10 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     .unwrap();
     *STEP.lock().unwrap() = "activate restored tab".into();
     assert!(state.read().tabs.active().suspended);
+    // Saving a second snapshot before waking a tab must preserve the import.
+    let waiting = desktop.pages.capture_sites().await.unwrap();
+    assert_eq!(waiting.local_storage, sites.local_storage);
+    assert_eq!(waiting.cookies, sites.cookies);
     assert!(desktop
         .pages
         .storage_script("https://example.net/")
@@ -834,6 +838,10 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     let blocked = writing().unwrap();
     assert!(writing().is_none(), "two simultaneous writes to one origin");
     assert!(blocked.await.is_err());
+    assert_eq!(
+        desktop.pages.capture_sites().await.unwrap().local_storage[origin][0].1,
+        "retry"
+    );
     evaluate(state, "(Storage.prototype.setItem=window.originalSet,true)").await;
     let retry = writing().expect("failed write retained");
     restore("newer snapshot");
