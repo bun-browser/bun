@@ -33,7 +33,7 @@ enabled. Avoid concurrent compiler workloads under software CPU emulation.
 
 `BUN_TEST_ISOLATED_CLIPBOARD=1` enables two Linux checks that overwrite the
 clipboard. Use it only inside a disposable X server. The test copies
-diagnostics and both support addresses, compares the pasted text with the
+diagnostics and all three donation addresses, compares the pasted text with the
 originals and checks that closing the panel or tab leaves the text available.
 On a regular desktop the suite checks the diagnostic fields without reading
 or writing the system clipboard.

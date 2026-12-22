@@ -182,8 +182,7 @@ pub struct UiState {
     /// Keep tab close buttons visible all the time (otherwise they show on
     /// hover and on the active tab).
     pub always_show_tab_close: bool,
-    /// Show the soft red heart button that opens the support dialog
-    /// (Bitcoin / Ethereum addresses). Can be hidden by the user.
+    /// Show the heart button that opens the donation page.
     pub show_support_button: bool,
     /// Accent color as lowercase `#rrggbb`.
     pub accent_color: String,

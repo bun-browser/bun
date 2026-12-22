@@ -949,9 +949,9 @@ pub(super) const STYLE: &str = sheet! {
     }
     ".donate-inner" => {
         "box-sizing": "border-box",
-        "width": "min(760px, 100%)",
+        "width": "min(950px, 100%)",
         "margin": "0 auto",
-        "padding": "44px 28px 48px",
+        "padding": "44px clamp(12px, 3vw, 28px) 48px",
         "display": "flex",
         "flex-direction": "column",
         "color": "var(--text)",
@@ -2800,12 +2800,16 @@ pub(super) const STYLE: &str = sheet! {
         "line-height": "1.5",
     }
     ".support-grid" => {
-        "display": "grid",
-        "grid-template-columns": "repeat(2, minmax(0, 1fr))",
+        "display": "flex",
+        "flex-wrap": "wrap",
+        "justify-content": "center",
         "gap": "12px",
     }
     ".support-card" => {
         "display": "flex",
+        "box-sizing": "border-box",
+        "flex": "1 1 232px",
+        "max-width": "336px",
         "flex-direction": "column",
         "align-items": "center",
         "gap": "10px",
@@ -2818,6 +2822,7 @@ pub(super) const STYLE: &str = sheet! {
     ".support-card-head" => {
         "display": "flex",
         "align-items": "center",
+        "min-height": "38px",
         "gap": "7px",
         "width": "100%",
     }
@@ -2838,6 +2843,16 @@ pub(super) const STYLE: &str = sheet! {
     ".support-coin.eth" => {
         "background": "#627eea",
     }
+    ".support-coin.usdt" => {
+        "background": "#12866c",
+    }
+    ".support-network" => {
+        "display": "block",
+        "margin-top": "3px",
+        "font-size": "12px",
+        "font-weight": "500",
+        "color": "var(--text-soft)",
+    }
     ".support-coin-name" => {
         "font-size": "13.5px",
         "font-weight": "600",
@@ -2850,8 +2865,8 @@ pub(super) const STYLE: &str = sheet! {
     }
     ".support-qr" => {
         "display": "block",
-        "width": "160px",
-        "height": "160px",
+        "width": "min(160px, 100%)",
+        "aspect-ratio": "1",
         "padding": "8px",
         "border-radius": "16px",
         "background": "#ffffff",
@@ -2876,17 +2891,15 @@ pub(super) const STYLE: &str = sheet! {
         "-webkit-user-select": "text",
     }
     ".support-copy" => {
+        "margin-top": "auto",
         "width": "100%",
+        "white-space": "normal",
+        "overflow-wrap": "anywhere",
     }
     ".support-copy.copied" => {
         "border-color": "color-mix(in srgb, var(--success) 45%, transparent)",
         "color": "var(--success)",
     }
-    "@media (max-width: 680px)" => [
-        ".support-grid" => {
-            "grid-template-columns": "1fr",
-        }
-    ]
     ".bookmarks-corner-btn:hover" => {
         "background": "var(--surface-hover)",
         "border-color": "var(--border-strong)",

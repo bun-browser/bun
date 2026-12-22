@@ -6,6 +6,26 @@ use bun_browser::{
 use bun_core::settings::SUPPORTED_LANGUAGES;
 
 #[test]
+fn support_identifies_the_usdt_network_in_every_language() {
+    for code in SUPPORTED_LANGUAGES {
+        let l = Language::new(code);
+        for key in [
+            "support.intro",
+            "support.buttonHint",
+            "docs.support.p1",
+            "support.usdtQr",
+        ] {
+            let text = l.t(key);
+            assert!(text.contains("USDT"), "{code}: {key}");
+            assert!(text.contains("BNB Smart Chain (BEP-20)"), "{code}: {key}");
+        }
+        for term in ["USDT", "BEP-20", "BNB Smart Chain"] {
+            assert!(Section::Appearance.matches(l, term), "{code}: {term}");
+        }
+    }
+}
+
+#[test]
 fn download_help_and_errors_are_localized_for_every_supported_language() {
     for code in SUPPORTED_LANGUAGES {
         let l = Language::new(code);

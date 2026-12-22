@@ -660,6 +660,7 @@ fn Popup() -> Element {
 
 #[component]
 fn Support() -> Element {
+    const USDT_NETWORK: &str = "BNB Smart Chain (BEP-20)";
     let mut state = use_context::<Signal<State>>();
     let notice = use_signal(|| None::<super::CopyNotice>);
     let copied = notice().map(|message| message.key);
@@ -669,21 +670,28 @@ fn Support() -> Element {
             div {class:"support-head",
                 span {class:"support-head-icon",Icon {name:"heart",size:24}}
                 h2 {class:"support-title","{l.t(\"Support Bun\")}"}
-                p {class:"support-lead","{l.t(\"Bun is free and built with care. If you would like to support its development, you can send Bitcoin or Ethereum to one of the addresses below.\")}"}
             }
+            p {class:"support-lead",{l.t("support.intro")}}
             div {class:"support-grid",
-                for (name,ticker,icon,qr,address) in [
-                    ("Bitcoin","BTC","₿",theme::BTC.as_str(),"bc1qa3m59rqdjmp9h9tqs0x9xvllm496qlmmkdqf6q"),
-                    ("Ethereum","ETH","◆",theme::ETH.as_str(),"0x1c3845135961be92b7586c32751B729B5d558fa3")
+                for (name,ticker,icon,qr,alt,address) in [
+                    ("Bitcoin","BTC","₿",theme::BTC.as_str(),"Bitcoin address QR code","bc1qa3m59rqdjmp9h9tqs0x9xvllm496qlmmkdqf6q"),
+                    ("Ethereum","ETH","◆",theme::ETH.as_str(),"Ethereum address QR code","0x1c3845135961be92b7586c32751B729B5d558fa3"),
+                    ("USDT","USDT","₮",theme::USDT_BEP20.as_str(),"support.usdtQr","0x14a7f48dbc93322d9CcB93B7d79d7Be079a3D2f5"),
                 ] {
-                    div {class:"support-card",
-                        div {class:"support-card-head",
-                            span {class:"support-coin {ticker.to_lowercase()}","{icon}"}
-                            span {class:"support-coin-name","{name}"} span {class:"support-ticker","{ticker}"}
+                    div {class:"support-card",key:"{ticker}",
+                        div {class:"support-card-head",dir:"ltr",id:"coin-{ticker}",
+                            span {class:"support-coin {ticker.to_lowercase()}",aria_hidden:"true","{icon}"}
+                            span {class:"support-coin-name","{name}"
+                                if ticker=="USDT" {
+                                    span {class:"support-network","{USDT_NETWORK}"}
+                                }
+                            }
+                            if ticker!="USDT" {span {class:"support-ticker","{ticker}"}}
                         }
-                        img {class:"support-qr",src:qr,alt:"{name} QR"}
+                        img {class:"support-qr",src:qr,alt:l.t(alt)}
                         code {class:"support-address",dir:"ltr","{address}"}
                         button {class:"btn support-copy",class:if copied==Some(ticker) {"copied"},
+                            id:"copy-{ticker}",aria_labelledby:"copy-{ticker} coin-{ticker}",
                             onclick:move |_|state.write().record(super::copy_text(address,notice,ticker,1600)),
                             if copied==Some(ticker) {"{l.t(\"Copied\")}"}else{"{l.t(\"Copy address\")}"}}
                     }

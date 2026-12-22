@@ -97,6 +97,7 @@ image!(ICON, "bun-icon.png");
 image!(LOGO, "bun-logo.png");
 image!(BTC, "support/bitcoin-qr.png");
 image!(ETH, "support/ethereum-qr.png");
+image!(USDT_BEP20, "support/usdt-bep20-qr.png");
 
 pub static FONTS: LazyLock<String> = LazyLock::new(|| {
     let mut result = String::new();

@@ -947,30 +947,36 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     extension_popup(state, &win).await;
     install_messenger(state);
     click(&win, ".support-corner-btn").await;
-    until(&win, "all('.support-qr').length===2").await;
-    #[cfg(target_os = "linux")]
-    if let Some(clipboard) = isolated_clipboard() {
-        for i in 1..=2 {
-            let card = format!(".support-card:nth-child({i})");
+    until(&win, "all('.support-qr').length===3 && all('.support-qr').every(img=>img.complete && img.naturalWidth>0)").await;
+    until(&win, "q('.support-card:last-child .support-network')?.textContent==='BNB Smart Chain (BEP-20)' && q('.support-card:last-child .support-qr')?.alt.includes('USDT')").await;
+    const ADDRESSES: [&str; 3] = [
+        "bc1qa3m59rqdjmp9h9tqs0x9xvllm496qlmmkdqf6q",
+        "0x1c3845135961be92b7586c32751B729B5d558fa3",
+        "0x14a7f48dbc93322d9CcB93B7d79d7Be079a3D2f5",
+    ];
+    for (index, address) in ADDRESSES.iter().enumerate() {
+        let card = format!(".support-card:nth-child({})", index + 1);
+        until(
+            &win,
+            &format!("q('{card} .support-address')?.textContent==='{address}'"),
+        )
+        .await;
+        #[cfg(target_os = "linux")]
+        if let Some(clipboard) = isolated_clipboard() {
             click(&win, &format!("{card} .support-copy")).await;
             until(&win, &format!("q('{card} .support-copy.copied')?.textContent==='Copied' && all('.support-copy.copied').length===1")).await;
-            let value = clipboard.wait_for_text().expect("missing copied address");
-            until(
-                &win,
-                &format!(
-                    "q('{card} .support-address').textContent==={}",
-                    serde_json::json!(value.as_str())
-                ),
-            )
-            .await;
+            assert_eq!(clipboard.wait_for_text().unwrap().as_str(), *address);
         }
+    }
+    #[cfg(target_os = "linux")]
+    if isolated_clipboard().is_some() {
         until(&win, "!q('.support-copy.copied')").await;
     }
     click(&win, ".tab.active .tab-close").await;
     until(&win, "all('.tab').length===1").await;
     #[cfg(target_os = "linux")]
     if let Some(clipboard) = isolated_clipboard() {
-        assert!(clipboard.wait_for_text().unwrap().starts_with("0x"));
+        assert_eq!(clipboard.wait_for_text().unwrap().as_str(), ADDRESSES[2]);
     }
     until(&win,&format!("(q('.omni-input').value='{url}',q('.omni-input').dispatchEvent(new Event('input',{{bubbles:true}})))")).await;
     until(&win,&format!("q('.omni-input').value==='{url}' && (q('.omni-input').dispatchEvent(new KeyboardEvent('keydown',{{key:'Enter',code:'Enter',bubbles:true}})),true)")).await;
