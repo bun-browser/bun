@@ -145,8 +145,8 @@ Out of scope:
 
 ## Supported versions
 
-Only the latest released version of Bun receives security fixes. This branch is
-a development build. Keep the system WebView updated separately.
+Only the [latest released version of Bun](https://github.com/bun-browser/bun/releases/latest)
+receives security fixes. Keep WebView2 or WebKitGTK updated separately.
 
 ## Safe harbour
 

@@ -22,7 +22,9 @@ before launching. See [platform coverage](docs/DEVELOPMENT.md#platforms).
 1. Save your work, finish downloads and **back up the profile with Bun closed**.
    The usual path is `%LOCALAPPDATA%\Bun\profiles\default` on Windows or
    `~/.local/share/Bun/profiles/default` on Linux.
-2. Reopen Bun and choose **Settings → About → Check for updates**.
+2. Check that [WebView2 on Windows](https://developer.microsoft.com/microsoft-edge/webview2/)
+   or the [Linux runtime libraries](docs/DEVELOPMENT.md#prerequisites) are installed.
+   Reopen Bun and choose **Settings → About → Check for updates**.
    On Windows or a per-user Linux installation, select **Download and install**.
    For a system package, install the new `.deb` or `.rpm` of the same type.
    For AppImage, close Bun and replace the old file. The downloads above
