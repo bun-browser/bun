@@ -31,13 +31,18 @@ impl Client {
 
     async fn with_profile(root: Option<&std::path::Path>) -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_bun-browser"));
+        // A release built on another host can be exercised with the same
+        // functional suite. Only use this override for a trusted executable.
+        let exe = std::env::var_os("BUN_TEST_BINARY")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_bun-browser").into());
+        let mut cmd = Command::new(exe);
         if let Some(dir) = root {
             cmd.arg("--profile-dir").arg(dir);
         } else {
             cmd.arg("--ephemeral");
         }
         let mut child = cmd
+            .env_remove("BUN_TOR_DIR")
             .env("TEMP", temp.path())
             .env("TMP", temp.path())
             .env("TMPDIR", temp.path())
