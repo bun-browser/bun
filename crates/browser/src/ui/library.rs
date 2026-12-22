@@ -1,8 +1,12 @@
-use super::{icons::Icon, Change, Panel, State};
+use super::{icons::Icon, menu, Change, Panel, State};
 use crate::{download::Control, tabs::internal};
 use bun_automation::Action;
 use dioxus::prelude::*;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 impl State {
     fn rename_bookmark(&mut self, id: u64, name: &str) {
@@ -90,17 +94,22 @@ pub(super) fn confirm(title: &str, body: &str) -> bool {
 #[component]
 pub(super) fn Bookmarks() -> Element {
     let mut state = use_context::<Signal<State>>();
+    let mut panel = use_signal(|| None::<Rc<MountedData>>);
+    let mut tiles = use_signal(HashMap::<u64, Rc<MountedData>>::new);
+    let menu = menu::use_menu_focus();
     let mut context = use_signal(|| None::<(u64, i32, i32)>);
     let mut rename = use_signal(|| None::<u64>);
     let mut name = use_signal(String::new);
     let ui = state.read();
     let l = ui.lang;
-    let list = &ui.bookmarks.items;
+    let mut list: Vec<_> = ui.bookmarks.items.iter().collect();
+    list.sort_by_key(|mark| std::cmp::Reverse(mark.created_at));
     let active = &ui.tabs.active().url;
     let saved = ui.bookmarks.contains(active);
     let action = if saved { "close" } else { "plus" };
     rsx! {
-        div {class:"bm-panel",role:"dialog",aria_label:l.t("Bookmarks"),onclick:move |_|context.set(None),
+        div {class:"bm-panel",role:"dialog",tabindex:"-1",aria_label:l.t("Bookmarks"),onclick:move |_|context.set(None),
+            onmounted:move |e|{panel.set(Some(e.data()));menu::focus(e.data());},
             div {class:"bm-head",
                 span {class:"bm-title","{l.t(\"Bookmarks\")}"}span {class:"bm-count","{list.len()}"}
                 button {class:"bm-add",disabled:internal(active),title:l.t("Add or remove the current page"),aria_label:l.t("Add or remove the current page"),
@@ -113,8 +122,10 @@ pub(super) fn Bookmarks() -> Element {
                     for mark in list {
                         {
                             let id=mark.id;
-                            let hue=mark.url.bytes().fold(0u32,|h,b|h.wrapping_mul(31).wrapping_add(b.into()))%360;
-                            let letter=mark.title.chars().next().unwrap_or('·').to_uppercase().to_string();
+                            let hue=mark.url.encode_utf16().fold(0u32,|h,b|h.wrapping_mul(31).wrapping_add(b.into()))%360;
+                            let letter=mark.title.trim().chars().next()
+                                .or_else(||url::Url::parse(&mark.url).ok()?.host_str()?.chars().next())
+                                .unwrap_or('·').to_uppercase().to_string();
                             let url=mark.url.clone();
                             let icon=mark.icon.as_deref().filter(|s|s.starts_with("data:image/png;base64,")&&s.len()<131072);
                             let symbol=rsx! {span {class:"bm-icon",class:if icon.is_some() {"has-icon"},style:"--tile-hue:{hue}",
@@ -125,19 +136,43 @@ pub(super) fn Bookmarks() -> Element {
                                     if rename()==Some(id){
                                         div {class:"bm-tile renaming",
                                             {symbol}
-                                            input {class:"bm-rename",aria_label:l.t("Bookmark name"),value:"{name}",autofocus:true,
+                                            input {class:"bm-rename",aria_label:l.t("Bookmark name"),value:"{name}",
+                                                onmounted:move |e|menu::focus(e.data()),
+                                                onfocus:move |_|{let _=state.read().window.webview.evaluate_script("document.querySelector('.bm-rename')?.select()");},
                                                 oninput:move |e|name.set(e.value()),
                                                 onblur:move |_|if rename.take()==Some(id){state.write().rename_bookmark(id,&name());},
-                                                onkeydown:move |e|match e.key(){
-                                                    Key::Enter=>{state.write().rename_bookmark(id,&name());rename.set(None);},
-                                                    Key::Escape=>{e.stop_propagation();rename.set(None);},_=>{}
+                                                onkeydown:move |e|{
+                                                    e.stop_propagation();
+                                                    match e.key(){
+                                                        Key::Enter=>{e.prevent_default();state.write().rename_bookmark(id,&name());rename.set(None);},
+                                                        Key::Escape=>{e.prevent_default();rename.set(None);},_=>{}
+                                                    }
                                                 }
                                             }
                                         }
                                     }else {
                                         button {class:"bm-tile",title:"{mark.title} · {mark.url}",
-                                            onclick:move |_|state.write().act(Action::Open(url.clone())),
-                                            oncontextmenu:move |e|{e.prevent_default();let p=e.client_coordinates();context.set(Some((id,p.x as i32,p.y as i32)));},
+                                            onmounted:move |e|{tiles.write().insert(id,e.data());},
+                                            onclick:move |_|state.read().act(Action::NewTab(Some(url.clone()))),
+                                            oncontextmenu:move |e|{
+                                                e.prevent_default();
+                                                e.stop_propagation();
+                                                let p=e.client_coordinates();
+                                                let tile=tiles.read().get(&id).cloned();
+                                                let host=panel();
+                                                async move {
+                                                    let Some(host)=host else{return};
+                                                    let Ok(bounds)=host.get_client_rect().await else{return};
+                                                    let (x,y)=if p.x==0. && p.y==0. {
+                                                        let Some(tile)=tile else{return};
+                                                        let Ok(r)=tile.get_client_rect().await else{return};
+                                                        (r.center().x,r.max_y()-6.)
+                                                    }else{(p.x,p.y)};
+                                                    let x=(x-bounds.min_x()).min(bounds.width()-132.).max(4.);
+                                                    let y=(y-bounds.min_y()).min(bounds.height()-78.).max(4.);
+                                                    context.set(Some((id,x as i32,y as i32)));
+                                                }
+                                            },
                                             {symbol}span {class:"bm-name","{mark.title}"}
                                         }
                                     }
@@ -148,12 +183,20 @@ pub(super) fn Bookmarks() -> Element {
                 }
             }
             if let Some((id,x,y))=context(){
-                div {class:"bm-context",role:"menu",position:"fixed",left:"min({x}px,100vw - 130px)",top:"min({y}px,100vh - 86px)",
-                    button {class:"bm-context-item",role:"menuitem",onclick:move |_|{
+                div {class:"bm-context",key:"{id}",role:"menu",left:"{x}px",top:"{y}px",
+                    onkeydown:move |e|if matches!(e.key(),Key::Escape|Key::Tab){
+                        e.prevent_default();
+                        e.stop_propagation();
+                        context.set(None);
+                        if let Some(tile)=tiles.read().get(&id){menu::focus(tile.clone());}
+                    },
+                    button {class:"bm-context-item",role:"menuitem",onmounted:move |e|menu.mount(0,e),onkeydown:move |e|menu.key(0,e),onclick:move |_|{
                         if let Some(mark)=state.read().bookmarks.items.iter().find(|m|m.id==id){name.set(mark.title.clone());rename.set(Some(id));}
                     },"{l.t(\"Rename\")}"}
-                    button {class:"bm-context-item danger",role:"menuitem",onclick:move |_|{
+                    button {class:"bm-context-item danger",role:"menuitem",onmounted:move |e|menu.mount(1,e),onkeydown:move |e|menu.key(1,e),onclick:move |_|{
                         let mut ui=state.write();if ui.bookmarks.remove(id){ui.bookmarks_changed();}
+                        tiles.write().remove(&id);
+                        if let Some(node)=panel(){menu::focus(node);}
                     },"{l.t(\"Delete\")}"}
                 }
             }
@@ -237,7 +280,7 @@ fn Downloads() -> Element {
         div {class:"library-bar",
             label {class:"library-grow",input {r#type:"checkbox",checked:ui.settings.downloads_ask,
                 onchange:move |e|state.write().save_preferences(|p|p.downloads_ask=e.checked())}
-                " {l.t(\"Ask where to save each file\")}"
+                " {l.t(\"Always ask where to save files\")}"
             }
             button {class:"btn",onclick:move |_|state.write().forget_download(None),"{l.t(\"Clear finished\")}"}
         }

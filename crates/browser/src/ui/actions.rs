@@ -197,9 +197,11 @@ impl State {
         let _ = self.events.send(crate::engine::Event::Split(left, right));
     }
 
-    pub fn unsplit(&mut self) {
-        self.tabs.split = None;
+    pub fn unsplit(&mut self, remove: Option<TabId>) {
+        self.tabs.unsplit(remove);
         self.show(Panel::None);
+        let result = self.save_window();
+        self.record(result);
     }
 
     pub fn begin_resize(&mut self, grip: Grip) {
@@ -220,9 +222,20 @@ impl State {
                 self.settings.ui.sidebar_width = (width.round() as u16).clamp(180, 480);
             }
             Some(Grip::Split) => {
-                let area = super::area(&self.window, &self.settings.ui, self.lang);
-                self.tabs.ratio =
-                    ((x * scale - area.x as f64) * 100. / area.w.max(1) as f64).round() as u8;
+                let area = if self.fullscreen {
+                    bun_shell::Rect::new(0, 0, self.window.inner_size().width as i32, 0)
+                } else {
+                    super::area(&self.window, &self.settings.ui, self.lang)
+                };
+                let percent =
+                    ((x * scale - area.x as f64) * 100. / area.w.max(1) as f64).clamp(0., 100.);
+                self.tabs.ratio = if percent < 6. {
+                    0
+                } else if percent > 94. {
+                    100
+                } else {
+                    percent.round() as u8
+                };
             }
             None => {}
         }
@@ -236,11 +249,10 @@ impl State {
                 self.notify(Change::Preferences);
             }
             Some(Grip::Split) => {
-                if !(10..=90).contains(&self.tabs.ratio) {
-                    self.tabs.split = None;
-                    self.tabs.ratio = 50;
+                if !(6..=94).contains(&self.tabs.ratio) {
+                    self.tabs.unsplit(None);
                 }
-                self.tabs.ratio = self.tabs.ratio.clamp(20, 80);
+                self.tabs.ratio = self.tabs.ratio.clamp(15, 85);
             }
             None => return,
         }
@@ -329,7 +341,7 @@ impl State {
                 } else if self.fullscreen {
                     self.shortcut(Fullscreen);
                 } else if self.tabs.split.is_some() {
-                    self.unsplit();
+                    self.unsplit(None);
                 } else if self.tabs.active().loading {
                     self.act(Action::Navigate(Navigation::Stop));
                 } else if let Ok(page) = self.tabs.active_page() {

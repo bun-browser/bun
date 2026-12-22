@@ -8,7 +8,30 @@ use bun_core::{
     settings::{PastelMode, SidebarSide, UiState},
     url::{normalize_input_with, DONATE_URL, NEWTAB_URL},
 };
+use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
+
+impl State {
+    fn start_drag(&self, e: MouseEvent) {
+        let p = e.client_coordinates();
+        self.drag_origin
+            .set((e.trigger_button() == Some(MouseButton::Primary)).then_some((p.x, p.y)));
+    }
+
+    fn move_window(&self, e: PointerEvent) {
+        let Some((x, y)) = self.drag_origin.get() else {
+            return;
+        };
+        // Starting the native move loop on mouse-down consumes double-clicks.
+        let p = e.client_coordinates();
+        if !e.held_buttons().contains(MouseButton::Primary) {
+            self.drag_origin.set(None);
+        } else if (p.x - x).hypot(p.y - y) >= 5. {
+            self.drag_origin.set(None);
+            self.window.drag();
+        }
+    }
+}
 
 #[component]
 fn StyleSheet() -> Element {
@@ -28,7 +51,8 @@ pub(super) fn Shell() -> Element {
     };
     let dragging = ui.grip.is_some();
     let modal = ui.panel.hides_page();
-    let ratio = ui.tabs.ratio;
+    let ratio = ui.tabs.ratio.clamp(15, 85);
+    let divider = format!("calc((100% - 6px) * {})", f64::from(ratio) / 100.);
     let active = ui.tabs.active();
     rsx! {
         StyleSheet {}
@@ -44,17 +68,18 @@ pub(super) fn Shell() -> Element {
                     state.write().shortcut(cmd);
                 }
             },
-            onpointermove:move |e|if dragging {state.write().drag(e.client_coordinates().x);},
-            onpointerup:move |_|if dragging {state.write().end_resize();},
-            onpointercancel:move |_|if dragging {state.write().end_resize();},
+            onpointermove:move |e|if dragging {state.write().drag(e.client_coordinates().x);}else{state.read().move_window(e);},
+            onpointerup:move |_|if dragging {state.write().end_resize();}else{state.read().drag_origin.set(None);},
+            onpointercancel:move |_|if dragging {state.write().end_resize();}else{state.read().drag_origin.set(None);},
             div {class:"shell {side}",class:if prefs.always_show_tab_close {"always-close"},
+                class:if prefs.sidebar_side!=SidebarSide::Top && prefs.sidebar_width<240 {"narrow"},
                 class:if ui.fullscreen {"fullscreen"},class:if dragging {"resizing"},
                 // Inert is a presence attribute. Dioxus 0.7 otherwise leaves
                 // inert="false" on the shell and the browser ignores all input.
                 inert:modal.then_some(true),
                 Sidebar {}
                 if prefs.sidebar_side!=SidebarSide::Top {
-                    div {class:"sidebar-resizer", role:"separator",tabindex:"0", aria_orientation:"vertical",
+                    div {class:"sidebar-resizer",class:if ui.grip==Some(Grip::Sidebar) {"active"}, role:"separator",tabindex:"0", aria_orientation:"vertical",
                         aria_label:l.t("Resize sidebar"),aria_valuenow:"{prefs.sidebar_width}",
                         onpointerdown:move |_|state.write().begin_resize(Grip::Sidebar),
                         ondoubleclick:move |_|state.write().save_preferences(|p|p.ui.sidebar_width=UiState::default().sidebar_width),
@@ -68,29 +93,21 @@ pub(super) fn Shell() -> Element {
                 section {class:"main",
                     Toolbar {}
                     main {class:"viewport",
-                        if let Some(frame)=&ui.preview {
-                            img {class:"page-preview",src:"{frame}",alt:""}
-                        } else if active.url==DONATE_URL {
-                            Support {}
-                        } else if active.url==NEWTAB_URL {
-                            div {class:"backdrop",
-                                div {class:"backdrop-inner",
-                                    div {class:"backdrop-halo"}
-                                    img {class:"backdrop-icon",draggable:"false",src:theme::ICON.as_str(),alt:""}
-                                    h1 {class:"backdrop-title","Bun"}
-                                    p {class:"backdrop-tagline","{l.t(\"a quiet browser\")}"}
-                                }
-                                div {class:"backdrop-foot","Dioxus · WebView · Rust"}
-                            }
-                        } else if active.suspended {
-                            div {class:"backdrop",
-                                button {class:"btn primary",onclick:move |_|state.write().shortcut(Shortcut::Reload),
-                                    "{l.t(\"Reload page\")}"}
+                        div {position:"absolute",top:"0",bottom:"0",left:"0",width:if ui.tabs.split.is_some() {"{divider}"}else{"100%"},
+                            if let Some(frame)=&ui.preview {
+                                img {class:"page-preview",src:"{frame}",alt:""}
+                            }else{
+                                Backdrop {url:active.url.clone(), suspended:active.suspended}
                             }
                         }
-                        if ui.tabs.split.is_some(){
-                            div {class:"split-handle",class:if !(10..=90).contains(&ratio) {"closing"},
-                                left:"{ratio}%",role:"separator",aria_orientation:"vertical",aria_valuenow:"{ratio}",
+                        if let Some(other)=ui.tabs.all().find(|t|Some(t.id)==ui.tabs.split){
+                            div {position:"absolute",top:"0",bottom:"0",right:"0",left:"calc({divider} + 6px)",
+                                Backdrop {url:other.url.clone(),suspended:false}
+                            }
+                            div {class:"split-handle",class:if !(6..=94).contains(&ui.tabs.ratio) {"closing"},
+                                class:if ui.grip==Some(Grip::Split) {"dragging"},
+                                left:"{divider}",role:"separator",aria_orientation:"vertical",aria_valuenow:"{ratio}",
+                                aria_valuemin:"15",aria_valuemax:"85",
                                 aria_label:l.t("Resize split panes"),
                                 onpointerdown:move |_|state.write().begin_resize(Grip::Split),
                                 ondoubleclick:move |_|{let mut ui=state.write();ui.tabs.ratio=50;ui.resize();},
@@ -100,7 +117,7 @@ pub(super) fn Shell() -> Element {
                         if ui.panel==Panel::Find {FindBar {}}
                     }
                 }
-                div {class:"window-controls",onmousedown:move |_|state.read().window.drag(),
+                div {class:"window-controls",onmousedown:move |e|state.read().start_drag(e),
                     ondoubleclick:move |_|state.read().window.toggle_maximized(),
                     for (name,title) in [("minimize","Minimize"),("maximize","Maximize"),("close","Close")] {
                         button {class:"win-btn",class:if name=="close" {"close"},title:l.t(title),aria_label:l.t(title),
@@ -129,6 +146,32 @@ pub(super) fn Shell() -> Element {
 }
 
 #[component]
+fn Backdrop(url: String, suspended: bool) -> Element {
+    let mut state = use_context::<Signal<State>>();
+    let l = state.read().lang;
+    rsx! {
+        if url==DONATE_URL {
+            Support {}
+        } else if url==NEWTAB_URL {
+            div {class:"backdrop",
+                div {class:"backdrop-inner",
+                    div {class:"backdrop-halo"}
+                    img {class:"backdrop-icon",draggable:"false",src:theme::ICON.as_str(),alt:""}
+                    h1 {class:"backdrop-title","Bun"}
+                    p {class:"backdrop-tagline","{l.t(\"a quiet browser\")}"}
+                }
+                if cfg!(debug_assertions) { div {class:"backdrop-foot","Dioxus · WebView · Rust"} }
+            }
+        } else if suspended {
+            div {class:"backdrop",
+                button {class:"btn primary",onclick:move |_|state.write().shortcut(Shortcut::Reload),
+                    "{l.t(\"Reload page\")}"}
+            }
+        }
+    }
+}
+
+#[component]
 fn NewTab(bottom: bool) -> Element {
     let mut state = use_context::<Signal<State>>();
     let l = state.read().lang;
@@ -143,43 +186,73 @@ fn NewTab(bottom: bool) -> Element {
     }}
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DropZone {
+    Left,
+    Before,
+    After,
+    Right,
+}
+
+impl DropZone {
+    fn at(relative: f64) -> Self {
+        if relative < 0.3 {
+            Self::Left
+        } else if relative < 0.5 {
+            Self::Before
+        } else if relative <= 0.7 {
+            Self::After
+        } else {
+            Self::Right
+        }
+    }
+}
+
 #[component]
 fn Sidebar() -> Element {
     let mut state = use_context::<Signal<State>>();
     let mut source = use_signal(|| None::<TabId>);
-    let mut target = use_signal(|| None::<(TabId, i8)>);
+    let mut target = use_signal(|| None::<(TabId, DropZone)>);
+    let mut strip = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let mut strip_drop = use_signal(|| false);
+    let mut strip_width = use_signal(|| 0.);
     let ui = state.read();
     let prefs = &ui.settings.ui;
     let l = ui.lang;
     let top = prefs.sidebar_side == SidebarSide::Top;
+    let count = ui.tabs.all().count().max(1) as f64;
     let tab_width = if top {
-        ((ui.window.inner_size().width as f64 / ui.window.scale_factor() - 235.)
-            / ui.tabs.all().count().max(1) as f64)
-            .clamp(72., 220.)
+        // The row has two 2px insets and a 3px gap between each pair.
+        ((strip_width() - 4. - (count - 1.) * 3.) / count).clamp(92., 190.)
     } else {
-        f64::from(prefs.sidebar_width) - 24.
+        f64::from(prefs.sidebar_width) - 16.
     };
     rsx! {
         aside {class:"sidebar",
-            div {class:"brand-row", onmousedown:move |_|state.read().window.drag(),ondoubleclick:move |_|state.read().window.toggle_maximized(),
+            div {class:"brand-row", onmousedown:move |e|state.read().start_drag(e),ondoubleclick:move |_|state.read().window.toggle_maximized(),
                 div {class:"brand",
                     img {class:"brand-icon",src:theme::ICON.as_str(),alt:"",draggable:"false"}
                     span {class:"brand-name","Bun"}
                     if ui.desktop.ephemeral {span {class:"ephemeral-pill","{l.t(\"Ephemeral\")}"}}
                 }
             }
-            if prefs.show_new_tab_button && !prefs.new_tab_button_bottom {NewTab {bottom:false}}
+            if prefs.show_new_tab_button && (top || !prefs.new_tab_button_bottom) {NewTab {bottom:false}}
             div {class:"section-label","{l.t(\"Tabs\")}"}
-            div {class:"tabs",role:"tablist",aria_label:l.t("Open tabs"),
-                onmousedown:move |_|state.read().window.drag(),
-                ondoubleclick:move |_|state.write().shortcut(Shortcut::NewTab),
-                ondragover:move |e|e.prevent_default(),
+            div {class:"tabs",class:if strip_drop() {"strip-drop"},role:"tablist",aria_label:l.t("Open tabs"),
+                onmounted:move |e|strip.set(Some(e.data())),
+                onmousedown:move |e|state.read().start_drag(e),
+                ondoubleclick:move |_|state.read().window.toggle_maximized(),
+                ondragover:move |e|if source().is_some(){
+                    e.prevent_default();
+                    if !strip_drop(){strip_drop.set(true);target.set(None);}
+                },
                 ondrop:move |e|{
                     e.prevent_default();
-                    if let Some(id)=source.take(){state.write().drop_tab(id,None,usize::MAX,0);}
+                    if let Some(id)=source.take(){state.write().drop_tab(id,None);}
+                    strip_drop.set(false);
                     target.set(None);
                 },
-                for (idx,tab) in ui.tabs.all().enumerate() {
+                for tab in ui.tabs.all() {
                     {
                         let id=tab.id;
                         let label=match tab.url.as_str() {
@@ -195,8 +268,10 @@ fn Sidebar() -> Element {
                                 class:if ui.tabs.split==Some(id) {"split-second"},
                                 class:if ui.tabs.split.is_some() && tab.active {"split-primary"},
                                 class:if source()==Some(id) {"dragging"},
-                                class:if target()==Some((id,-1)) {"drop-left"},
-                                class:if target()==Some((id,1)) {"drop-right"},
+                                class:if target()==Some((id,DropZone::Left)) {"drop-left"},
+                                class:if target()==Some((id,DropZone::Right)) {"drop-right"},
+                                class:if target()==Some((id,DropZone::Before)) {"drop-before"},
+                                class:if target()==Some((id,DropZone::After)) {"drop-after"},
                                 role:"tab",tabindex:"0",title:"{label}",aria_selected:tab.active,draggable:"true",
                                 onmousedown:move |e|e.stop_propagation(),
                                 ondoubleclick:move |e|e.stop_propagation(),
@@ -204,22 +279,33 @@ fn Sidebar() -> Element {
                                 onauxclick:move |e|if e.trigger_button()==Some(dioxus::html::input_data::MouseButton::Auxiliary){state.write().act(Action::Close(id));},
                                 onkeydown:move |e|if e.key()==Key::Enter {state.write().act(Action::Activate(id));},
                                 oncontextmenu:move |e|{
-                                    e.prevent_default();let p=e.client_coordinates();
+                                    e.prevent_default();
+                                    if state.read().tabs.active().id==id && state.read().tabs.split.is_none(){return;}
+                                    let p=e.client_coordinates();
                                     state.write().show(Panel::TabMenu(id,p.x as i32,p.y as i32));
                                 },
-                                ondragstart:move |_|source.set(Some(id)),
+                                ondragstart:move |_|{
+                                    source.set(Some(id));
+                                    if let Some(node)=strip(){
+                                        spawn(async move {
+                                            if let Ok(rect)=node.get_client_rect().await {strip_width.set(rect.width());}
+                                        });
+                                    }
+                                },
                                 ondragover:move |e|{
                                     e.prevent_default();e.stop_propagation();
-                                    let rel=e.element_coordinates().x/tab_width;
-                                    let zone=if rel<0.3 {-1} else if rel>0.7 {1} else {0};
+                                    if strip_drop(){strip_drop.set(false);}
+                                    if source().is_none_or(|dragged|dragged==id) {target.set(None);return;}
+                                    let zone=DropZone::at(e.element_coordinates().x/tab_width);
                                     if target()!=Some((id,zone)){target.set(Some((id,zone)));}
                                 },
                                 ondrop:move |e|{
                                     e.prevent_default();e.stop_propagation();
-                                    let zone=target.take().map_or(0,|t|t.1);
-                                    if let Some(dragged)=source.take(){state.write().drop_tab(dragged,Some(id),idx,zone);}
+                                    let zone=target.take().filter(|t|t.0==id).map_or_else(||DropZone::at(e.element_coordinates().x/tab_width),|t|t.1);
+                                    if let Some(dragged)=source.take(){state.write().drop_tab(dragged,Some((id,zone)));}
+                                    strip_drop.set(false);
                                 },
-                                ondragend:move |_|{source.set(None);target.set(None);},
+                                ondragend:move |_|{source.set(None);target.set(None);strip_drop.set(false);},
                                 span {class:"tab-glyph",class:if tab.loading {"spinning"},"{glyph}"}
                                 span {class:"tab-title","{label}"}
                                 button {class:"tab-close",aria_label:l.t("Close {title}").replace("{title}",label),
@@ -231,12 +317,15 @@ fn Sidebar() -> Element {
                     }
                 }
             }
-            div {class:"sidebar-spacer",onmousedown:move |_|state.read().window.drag()}
-            if prefs.show_new_tab_button && prefs.new_tab_button_bottom {NewTab {bottom:true}}
-            if !top {
+            div {class:"sidebar-spacer",onmousedown:move |e|state.read().start_drag(e)}
+            if !top && prefs.show_new_tab_button && prefs.new_tab_button_bottom {NewTab {bottom:true}}
+            if !top || prefs.sidebar_shield_widget {
                 div {class:"sidebar-footer",
                     if prefs.sidebar_shield_widget {
-                        button {class:"shield-card",class:if !ui.shield_on() {"off"},onclick:move |_|state.write().toggle_shield(),
+                        button {class:"shield-card",class:if !ui.shield_on() {"off"},
+                            disabled:internal(&ui.tabs.active().url),aria_label:l.t("Shield"),aria_pressed:ui.shield_on(),
+                            title:l.t(if internal(&ui.tabs.active().url) {"Shield"}else if ui.shield_on() {"Pause shield on this site"}else{"Enable shield on this site"}),
+                            onclick:move |_|state.write().toggle_shield(),
                             span {class:"shield-icon",Icon {name:"shield"}}
                             span {class:"shield-text",span {class:"shield-title","{l.t(\"Shield\")}"}
                                 span {class:"shield-sub",{ui.shield_status()}}
@@ -244,7 +333,7 @@ fn Sidebar() -> Element {
                             span {class:"switch",span {class:"switch-knob"}}
                         }
                     }
-                    div {class:"sidebar-actions",Corners {top:false}}
+                    if !top {div {class:"sidebar-actions",Corners {top:false}}}
                 }
             }
         }
@@ -252,19 +341,32 @@ fn Sidebar() -> Element {
 }
 
 impl State {
-    fn drop_tab(&mut self, source: TabId, target: Option<TabId>, index: usize, zone: i8) {
-        if target == Some(source) {
-            return;
-        }
-        if let Some(other) = target.filter(|_| zone != 0) {
-            self.split(
-                if zone < 0 { source } else { other },
-                if zone < 0 { other } else { source },
-            );
-        } else {
-            let result = self.tabs.move_tab(source, index);
-            self.record(result);
-        }
+    pub(super) fn drop_tab(&mut self, source: TabId, target: Option<(TabId, DropZone)>) {
+        let destination = match target {
+            Some((other, _)) if other == source => return,
+            Some((other, DropZone::Left)) => return self.split(source, other),
+            Some((other, DropZone::Right)) => return self.split(other, source),
+            Some((other, zone)) => {
+                // Insert relative to the remaining tabs after removing the source.
+                let Some(i) = self
+                    .tabs
+                    .all()
+                    .filter(|t| t.id != source)
+                    .position(|t| t.id == other)
+                else {
+                    return;
+                };
+                i + usize::from(zone == DropZone::After)
+            }
+            None if self.tabs.split.is_some()
+                && (self.tabs.split == Some(source) || self.tabs.active().id == source) =>
+            {
+                return self.unsplit(Some(source))
+            }
+            None => usize::MAX,
+        };
+        let result = self.tabs.move_tab(source, destination);
+        self.record(result);
         let result = self.save_window();
         self.record(result);
     }
@@ -323,8 +425,8 @@ fn Toolbar() -> Element {
     let saved = ui.bookmarks.contains(&tab.url);
     let blocked = ui.blocked();
     rsx! {
-        div {class:"toolbar",onmousedown:move |_|state.read().window.drag(),ondoubleclick:move |_|state.read().window.toggle_maximized(),
-            div {class:"nav-group",onmousedown:move |e|e.stop_propagation(),
+        div {class:"toolbar",onmousedown:move |e|state.read().start_drag(e),ondoubleclick:move |_|state.read().window.toggle_maximized(),
+            div {class:"nav-group",onmousedown:move |e|e.stop_propagation(),ondoubleclick:move |e|e.stop_propagation(),
                 if ui.settings.ui.sidebar_side==SidebarSide::Top {Corners {top:true}}
                 for (key,icon,title) in [(Shortcut::Back,"back","Back"),(Shortcut::Forward,"forward","Forward")] {
                     button {class:"nav-btn",aria_label:l.t(title),title:l.t(title),disabled:blank||tab.suspended,
@@ -341,32 +443,41 @@ fn Toolbar() -> Element {
                 input {class:"omni-input",aria_label:l.t("Address and search"),placeholder:l.t("Search or enter address"),
                     spellcheck:"false",autocomplete:"off",value:"{value}",
                     onmounted:move |e|state.write().omnibox=Some(e.data()),
-                    onfocus:move |_|{let _=state.read().window.webview.evaluate_script("document.querySelector('.omni-input')?.select()");},
+                    onfocus:move |_|{
+                        let initial=if blank {String::new()}else{state.read().tabs.active().url.clone()};
+                        draft.set(Some((id,initial)));
+                        let _=state.read().window.webview.evaluate_script("document.querySelector('.omni-input')?.select()");
+                    },
                     oninput:move |e|draft.set(Some((id,e.value()))),
                     onblur:move |_|draft.set(None),
                     onkeydown:move |e|{
-                        if e.key()==Key::Escape {draft.set(None);}
+                        if !matches!(e.key(), Key::Enter | Key::Escape) {return;}
+                        // Escape belongs to the field first, even inside a split.
+                        e.stop_propagation();
+                        e.prevent_default();
+                        if let Some(input)=state.read().omnibox.clone() {
+                            spawn(async move {let _=input.set_focus(false).await;});
+                        }
+                        draft.set(None);
                         if e.key()==Key::Enter {
-                            e.prevent_default();
                             let engine=state.read().settings.search_engine;
                             if let Some(url)=normalize_input_with(&value,engine){
                                 state.read().act(Action::Open(url));
-                                draft.set(None);
                             }
                         }
                     }
                 }
                 span {class:"omni-key",dir:"ltr","Ctrl L"}
             }
-            div {class:"tool-group",onmousedown:move |e|e.stop_propagation(),
+            div {class:"tool-group",onmousedown:move |e|e.stop_propagation(),ondoubleclick:move |e|e.stop_propagation(),
                 super::extensions::StoreInstall {}
                 button {class:"tool-btn",class:if saved {"on"},disabled:blank,aria_label:l.t("Bookmark this page"),
-                    title:l.t("Bookmark this page"),aria_pressed:saved,onclick:move |_|state.write().bookmark(),
+                    title:l.t(if saved {"Remove bookmark"}else{"Bookmark this page"}),aria_pressed:saved,onclick:move |_|state.write().bookmark(),
                     Icon {name:"star",filled:saved}
                 }
-                button {class:"tool-btn",class:if !ui.shield_on() {"off"},aria_label:l.t("Shield"),
+                button {class:"tool-btn",class:if ui.shield_on() {"on"}else{"off"},aria_label:l.t("Shield"),
                     title:l.t("Pause / enable the shield on this site"),aria_pressed:ui.shield_on(),
-                    onclick:move |_|state.write().toggle_shield(),Icon {name:"shield"}
+                    onclick:move |_|if !blank {state.write().toggle_shield();},Icon {name:"shield"}
                 }
                 for (index,ext) in ui.extensions.iter().enumerate().filter(|(_,e)|e.enabled) {
                     button {class:"tool-btn ext-tool-btn",aria_label:"{ext.name}",title:"{ext.name}",
@@ -374,7 +485,10 @@ fn Toolbar() -> Element {
                         if let Some(icon)=&ext.icon{
                             img {class:"ext-tool-icon",src:"{icon}",alt:"",draggable:"false"}
                         } else {
-                            span {class:"ext-tool-letter",aria_hidden:true,"{ext.name.chars().next().unwrap_or('?')}"}
+                            span {class:"ext-tool-letter",aria_hidden:true,"{ext.name.trim().chars().next().unwrap_or('?').to_uppercase()}"}
+                        }
+                        if !ext.badge.is_empty(){
+                            span {class:"tool-badge ext-badge",aria_hidden:true,"{ext.badge}"}
                         }
                     }
                 }
@@ -390,6 +504,7 @@ fn Toolbar() -> Element {
 #[component]
 fn Popup() -> Element {
     let mut state = use_context::<Signal<State>>();
+    let menu = super::menu::use_menu_focus();
     let ui = state.read();
     let panel = ui.panel;
     let l = ui.lang;
@@ -437,13 +552,15 @@ fn Popup() -> Element {
                         onclick:move |e|e.stop_propagation(),
                         if let Panel::TabMenu(id,_,_)=panel {
                             if split.is_some() && (split==Some(id)||id==active) {
-                                button {class:"tab-menu-item",role:"menuitem",onclick:move |_|state.write().unsplit(),"{l.t(\"Remove from split\")}"}
+                                button {class:"tab-menu-item",role:"menuitem",onclick:move |_|state.write().unsplit(Some(id)),"{l.t(\"Remove from split\")}"}
                             }else if active!=id {
                                 button {class:"tab-menu-item",role:"menuitem",onclick:move |_|state.write().split(active,id),"{l.t(\"Split with this tab\")}"}
                             }
-                            button {class:"tab-menu-item",role:"menuitem",onclick:move |_|state.write().act(Action::Close(id)),"{l.t(\"Close tab\")}"}
+                            if active!=id {
+                                button {class:"tab-menu-item",role:"menuitem",onclick:move |_|state.write().act(Action::Close(id)),"{l.t(\"Close tab\")}"}
+                            }
                         }else {
-                            for (label,enabled,bottom) in [("New tab button at the bottom",prefs.new_tab_button_bottom,true),("Show new tab button",prefs.show_new_tab_button,false)] {
+                            for (label,enabled,bottom) in [("New tab button at the bottom",prefs.new_tab_button_bottom,true),("Show new tab button",prefs.show_new_tab_button,false)].into_iter().skip(usize::from(top)) {
                                 button {class:"tab-menu-item",role:"menuitemcheckbox",aria_checked:enabled,
                                     onclick:move |_|{
                                         let mut ui=state.write();
@@ -462,16 +579,18 @@ fn Popup() -> Element {
                             div {class:"menu-head",img {class:"menu-avatar",src:theme::ICON.as_str(),alt:""}
                                 span {class:"menu-name","Bun"}span {class:"menu-version","{l.t(\"a quiet browser\")}"}
                             }
-                            for (label,keys,dest,sep) in [
+                            for (index,(label,keys,dest,sep)) in [
                                 ("New Tab","Ctrl+T",Panel::None,true),("New Window","Ctrl+N",Panel::None,false),
                                 ("History","Ctrl+H",Panel::History,true),("Downloads","Ctrl+J",Panel::Downloads,false),
                                 ("Extensions","",Panel::Extensions,false),("Widgets","",Panel::Settings(Section::Widgets),false),
                                 ("Settings","Ctrl+,",Panel::Settings(Section::General),true),
                                 ("Help & Guide","",Panel::Settings(Section::Help),false),
                                 ("About Bun","",Panel::Settings(Section::About),false),("Exit","Alt+F4",Panel::None,true)
-                            ]{
+                            ].into_iter().enumerate(){
                                 if sep {div {class:"menu-sep",role:"separator"}}
-                                button {class:"menu-item",role:"menuitem",autofocus:label=="New Tab",
+                                button {class:"menu-item",role:"menuitem",
+                                    onmounted:move |e|menu.mount(index,e),
+                                    onkeydown:move |e|menu.key(index,e),
                                     onclick:move |_|{
                                         let mut ui=state.write();
                                         match label {

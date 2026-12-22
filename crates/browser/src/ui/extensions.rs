@@ -1,11 +1,12 @@
 use super::{library::confirm, Change, Panel, State};
-use crate::engine::{Event, PopupBundle, ViewId};
+use crate::engine::{Event, PopupBundle, PopupRequest, ViewId};
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use bun_shell::Rect;
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{Cursor, Read},
     path::{Component, Path, PathBuf},
@@ -31,6 +32,10 @@ struct Manifest {
     browser_action: Option<ManifestAction>,
     #[serde(default)]
     icons: serde_json::Value,
+    #[serde(default)]
+    default_locale: String,
+    #[serde(default)]
+    permissions: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -52,6 +57,16 @@ struct Scripts {
     css: Vec<String>,
 }
 
+impl Scripts {
+    fn applies_to(&self, page: &Url) -> bool {
+        self.matches.iter().any(|pattern| matches(pattern, page))
+            && !self
+                .exclude_matches
+                .iter()
+                .any(|pattern| matches(pattern, page))
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct Extension {
     pub name: String,
@@ -69,6 +84,46 @@ pub(super) struct Extension {
     pub popup: Option<PopupBundle>,
     #[serde(default)]
     storage: serde_json::Value,
+    #[serde(default)]
+    permissions: Vec<String>,
+    #[serde(default)]
+    messages: BTreeMap<String, String>,
+    #[serde(skip)]
+    pub badge: String,
+}
+
+fn messages(
+    locale: &str,
+    read: &mut impl FnMut(&str) -> Result<Vec<u8>>,
+) -> BTreeMap<String, String> {
+    for tag in [locale, "en", "en_US"] {
+        if tag.is_empty()
+            || tag.len() > 32
+            || !tag
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        {
+            continue;
+        }
+        let Ok(bytes) = read(&format!("_locales/{tag}/messages.json")) else {
+            continue;
+        };
+        let Ok(items) = serde_json::from_slice::<BTreeMap<String, serde_json::Value>>(&bytes)
+        else {
+            continue;
+        };
+        let result: BTreeMap<_, _> = items
+            .into_iter()
+            .filter_map(|(key, item)| {
+                let text = item["message"].as_str().or_else(|| item.as_str())?;
+                Some((key.to_ascii_lowercase(), text.to_owned()))
+            })
+            .collect();
+        if !result.is_empty() {
+            return result;
+        }
+    }
+    BTreeMap::new()
 }
 
 fn icon_path(icons: &serde_json::Value) -> Option<&str> {
@@ -215,6 +270,17 @@ impl Extension {
             Ok(bytes)
         };
         let mut manifest: Manifest = serde_json::from_slice(&read("manifest.json")?)?;
+        let messages = messages(&manifest.default_locale, &mut read);
+        for field in [&mut manifest.name, &mut manifest.description] {
+            if let Some(text) = field
+                .trim()
+                .strip_prefix("__MSG_")
+                .and_then(|v| v.strip_suffix("__"))
+                .and_then(|k| messages.get(&k.to_ascii_lowercase()))
+            {
+                field.clone_from(text);
+            }
+        }
         let action = manifest
             .action
             .or(manifest.browser_action)
@@ -281,16 +347,46 @@ impl Extension {
             popup,
             icon,
             storage: serde_json::Value::Null,
+            permissions: manifest.permissions,
+            messages,
+            badge: String::new(),
         })
     }
 
     fn hosts(&self) -> String {
-        self.scripts
+        self.permissions
             .iter()
-            .flat_map(|s| &s.matches)
+            .chain(self.scripts.iter().flat_map(|s| &s.matches))
             .cloned()
             .collect::<Vec<_>>()
             .join(", ")
+    }
+
+    fn has(&self, permission: &str) -> bool {
+        self.permissions.iter().any(|p| p == permission)
+    }
+
+    fn channel(&self) -> String {
+        // A routing name, not a capability. Content scripts and their replies
+        // live in the untrusted page and have no browser IPC privileges.
+        use ring::digest::{digest, SHA256};
+        let key = format!(
+            "{:?}:{:?}:{}:{}",
+            self.publisher, self.source, self.name, self.version
+        );
+        format!(
+            "bun-message-{}",
+            STANDARD.encode(digest(&SHA256, key.as_bytes()))
+        )
+    }
+
+    fn tab_info(&self, tab: &bun_automation::Tab) -> serde_json::Value {
+        let mut info = serde_json::json!({"id":tab.id,"active":tab.active});
+        if self.has("tabs") {
+            info["title"] = tab.title.as_str().into();
+            info["url"] = tab.url.as_str().into();
+        }
+        info
     }
 }
 
@@ -321,6 +417,9 @@ impl State {
 
     pub(super) fn open_popup(&mut self, index: usize) -> Result<()> {
         ensure!(!self.desktop.ephemeral, "extensions disabled");
+        if matches!(self.panel, Panel::Popup(_)) {
+            self.show(Panel::None);
+        }
         let ext = self
             .extensions
             .get(index)
@@ -330,14 +429,15 @@ impl State {
             self.show(Panel::Extensions);
             return Ok(());
         };
-        let result = self.popup.open(
-            bundle,
-            self.popup_area(),
-            &ext.name,
-            &ext.version,
-            &ext.storage,
-        );
-        result?;
+        // Only a user-opened popup receives these bindings. Content scripts
+        // never receive the extension's storage or tab list.
+        let info = serde_json::json!({
+            "manifest":{"name":ext.name,"version":ext.version,"description":ext.description,"permissions":ext.permissions},
+            "locale":self.lang.code(), "messages":ext.messages,
+            "badge":ext.badge
+        });
+        let storage = ext.has("storage").then_some(&ext.storage);
+        self.popup.open(bundle, self.popup_area(), info, storage)?;
         self.show(Panel::Popup(index));
         if let Some(web) = &self.popup.web {
             web.focus()?;
@@ -346,11 +446,101 @@ impl State {
     }
 
     pub(super) fn close_popup(&mut self, index: usize) {
-        if let (Some(storage), Some(extension)) =
-            (self.popup.close(), self.extensions.get_mut(index))
-        {
+        let data = self.popup.close();
+        self.save_popup_storage(index, data);
+    }
+
+    pub(super) fn save_popup_storage(&mut self, index: usize, data: Option<serde_json::Value>) {
+        if let (Some(storage), Some(extension)) = (data, self.extensions.get_mut(index)) {
             extension.storage = storage;
             self.save_extensions();
+        }
+    }
+
+    pub(super) fn popup_index(&self, id: u64) -> Option<usize> {
+        let Panel::Popup(index) = self.panel else {
+            return None;
+        };
+        let ext = self.extensions.get(index)?;
+        (self.popup.id == id && self.popup.web.is_some() && ext.enabled).then_some(index)
+    }
+
+    pub(super) fn popup_request(
+        &mut self,
+        id: u64,
+        index: usize,
+        request: PopupRequest,
+    ) -> Result<()> {
+        use bun_automation::{web_url, Action, Output, Request};
+        use serde_json::{json, Value};
+        let ext = &self.extensions[index];
+        match request {
+            PopupRequest::Query { seq, active } => {
+                let tabs = self
+                    .tabs
+                    .all()
+                    .filter(|t| active.is_none_or(|a| a == t.active))
+                    .map(|t| ext.tab_info(t))
+                    .collect();
+                self.popup.reply(id, seq, Value::Array(tabs))
+            }
+            PopupRequest::Create { seq, url } => {
+                let Ok(location) = url.as_deref().map(web_url).transpose() else {
+                    return self.popup.reply(id, seq, Value::Null);
+                };
+                if self.desktop.automated || self.popup.opened_tab {
+                    return self.popup.reply(id, seq, Value::Null);
+                }
+                self.popup.opened_tab = true;
+                let result = self.tabs.apply(Action::NewTab(location));
+                let value = result
+                    .as_ref()
+                    .map_or(Value::Null, |_| ext.tab_info(self.tabs.active()));
+                self.popup.reply(id, seq, value)?;
+                result?;
+                self.save_window()
+            }
+            PopupRequest::SendMessage { seq, tab, data } => {
+                let url = self
+                    .tabs
+                    .all()
+                    .find(|t| t.id == tab && !t.loading && !t.suspended)
+                    .and_then(|t| Url::parse(&t.url).ok());
+                let Some(url) =
+                    url.filter(|u| ext.has("tabs") && ext.scripts.iter().any(|s| s.applies_to(u)))
+                else {
+                    return self.popup.reply(id, seq, Value::Null);
+                };
+                // Recheck the destination in the document as navigation may
+                // race evaluation. Only a synchronous JSON reply is accepted.
+                let script = format!(
+                    r#"(()=>{{
+                    if(location.href!=={})return null;
+                    const detail={{message:JSON.parse({}),answer:null}};
+                    window.dispatchEvent(new CustomEvent({},{{detail}}));
+                    return detail.answer;
+                }})()"#,
+                    json!(url.as_str()),
+                    json!(data.to_string()),
+                    json!(ext.channel())
+                );
+                let (reply, rx) = tokio::sync::oneshot::channel();
+                self.tabs.handle(Request {
+                    tab: Some(tab),
+                    action: Action::Evaluate(script),
+                    reply,
+                });
+                let events = self.events.clone();
+                spawn(async move {
+                    let value =
+                        match tokio::time::timeout(std::time::Duration::from_secs(8), rx).await {
+                            Ok(Ok(Ok(Output::Json(value)))) => value,
+                            _ => Value::Null,
+                        };
+                    let _ = events.send(Event::PopupReply(id, seq, value));
+                });
+                Ok(())
+            }
         }
     }
 
@@ -362,18 +552,25 @@ impl State {
             .map(|s| format!("{s}{{display:none!important}}\n"))
             .collect::<String>();
         let mut code = String::new();
-        for scripts in self
-            .extensions
-            .iter()
-            .filter(|e| e.enabled)
-            .flat_map(|e| &e.scripts)
-        {
-            if scripts.matches.iter().any(|p| matches(p, &page))
-                && !scripts.exclude_matches.iter().any(|p| matches(p, &page))
-            {
+        for ext in self.extensions.iter().filter(|e| e.enabled) {
+            for scripts in ext.scripts.iter().filter(|s| s.applies_to(&page)) {
                 css.push_str(&scripts.css.join("\n"));
+                if scripts.js.is_empty() {
+                    continue;
+                }
                 code.push_str(&format!(
-                    "try{{(()=>{{\n{}\n}})()}}catch(e){{console.error(e)}}\n",
+                    r#"try{{(()=>{{
+                        const listeners=new Set();
+                        const chrome={{runtime:{{onMessage:{{
+                            addListener:f=>listeners.add(f),removeListener:f=>listeners.delete(f),hasListener:f=>listeners.has(f)
+                        }}}}}};
+                        window.addEventListener({},({{detail}})=>{{
+                            for(const f of listeners)f(detail.message,{{}},answer=>{{detail.answer=answer}});
+                        }});
+                        {}
+                    }})()}}catch(e){{console.error(e)}}
+                    "#,
+                    serde_json::json!(ext.channel()),
                     scripts.js.join("\n;\n")
                 ));
             }
@@ -433,7 +630,9 @@ impl State {
         ) {
             if let Some(i) = replace {
                 extension.enabled = self.extensions[i].enabled;
-                extension.storage = self.extensions[i].storage.take();
+                if extension.has("storage") {
+                    extension.storage = self.extensions[i].storage.take();
+                }
                 self.extensions[i] = extension;
             } else {
                 self.extensions.push(extension);
@@ -504,7 +703,7 @@ pub(super) fn Extensions() -> Element {
                 },"{l.t(title)}"}
             }
         }
-        p {class:"set-row-hint","Manifest V2 / V3 · CRX3 / ZIP · JS + CSS content scripts · {l.t(\"Reload page\")}"}
+        p {class:"set-row-hint","Manifest V2 / V3 · CRX3 / ZIP · JS + CSS content scripts · popup · {l.t(\"Reload page\")}"}
         if ui.extensions.is_empty(){div {class:"library-empty","{l.t(\"No extensions installed.\")}"}}
         for (i,e) in ui.extensions.iter().enumerate(){
             div {class:"ext-row",class:if !e.enabled {"disabled"},

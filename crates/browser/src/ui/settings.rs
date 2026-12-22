@@ -33,11 +33,16 @@ pub(super) fn SettingsPanel(section: Section) -> Element {
     rsx! {
         div {class:"settings-overlay",onclick:move |_|state.write().show(Panel::None),
             div {class:"settings-window",role:"dialog",aria_modal:"true",aria_label:l.t("Settings"),onclick:move |e|e.stop_propagation(),
+                onkeydown:move |e|if e.key()==Key::Escape && !query.peek().is_empty(){
+                    e.prevent_default();
+                    e.stop_propagation();
+                    query.set(String::new());
+                },
                 div {class:"settings-panel",
                     aside {class:"set-nav",
                         div {class:"set-search",Icon{name:"search",size:15}
                             input {class:"set-search-input",placeholder:l.t("Search settings"),aria_label:l.t("Search settings"),
-                                value:"{query}",oninput:move |e|query.set(e.value()),autofocus:true}
+                                value:"{query}",oninput:move |e|query.set(e.value()),onmounted:move |e|super::menu::focus(e.data())}
                             if !search.is_empty(){button {class:"set-search-clear",aria_label:l.t("Clear search"),onclick:move |_|query.set(String::new()),"×"}}
                         }
                         nav {class:"set-nav-list",aria_label:l.t("Settings sections"),
@@ -201,7 +206,7 @@ fn Appearance() -> Element {
                 }
             }
             Toggle {label:"Show the new tab button",hint:"Show the + button next to the tab list",on:prefs.show_new_tab_button,change:move |v|state.write().save_preferences(|p|p.ui.show_new_tab_button=v)}
-            Toggle {label:"New tab button at the bottom",on:prefs.new_tab_button_bottom,change:move |v|state.write().save_preferences(|p|p.ui.new_tab_button_bottom=v)}
+                    Toggle {label:"New tab button at the bottom",on:prefs.new_tab_button_bottom,change:move |v|state.write().save_preferences(|p|p.ui.new_tab_button_bottom=v)}
             Toggle {label:"Always show tab close buttons",on:prefs.always_show_tab_close,change:move |v|state.write().save_preferences(|p|p.ui.always_show_tab_close=v)}
             Toggle {label:"Show support button",hint:"Show the soft red heart button that opens the support page with Bitcoin and Ethereum addresses",on:prefs.show_support_button,change:move |v|state.write().save_preferences(|p|p.ui.show_support_button=v)}
             Row {label:"Restore default layout",button {class:"btn",onclick:move |_|state.write().save_preferences(|p|p.ui=UiState::default()),"{l.t(\"Reset to defaults\")}"}}
@@ -214,20 +219,28 @@ fn Widgets() -> Element {
     let mut state = use_context::<Signal<State>>();
     let ui = state.read();
     let l = ui.lang;
+    let enabled = ui.settings.adblock_enabled;
+    let active = ui.shield_on();
     rsx! {
         div {class:"set-card",
             div {class:"shield-widget",class:if !ui.shield_on() {"off"},
                 div {class:"shield-widget-head",span {class:"widget-icon",Icon {name:"shield",size:17}}
-                    div {class:"shield-widget-text",span {class:"set-row-label","{l.t(\"Shield\")}"}span {class:"set-row-hint",{ui.shield_status()}}}
+                    div {class:"shield-widget-text",span {class:"set-row-label","{l.t(\"Shield\")}"}span {class:"set-row-hint",
+                        if enabled {{ui.shield_status()}}else{"{l.t(\"Shield is paused everywhere\")}"}
+                    }}
+                    span {class:"pill",class:if active {"ok"},
+                        {l.t(if !enabled {"paused everywhere"}else if active {"active"}else{"paused here"})}
+                    }
                 }
                 div {class:"widget-actions",
                     button {class:"btn",disabled:crate::tabs::internal(&ui.tabs.active().url),onclick:move |_|state.write().toggle_shield(),
-                        if ui.shield_on() {"{l.t(\"Pause on this site\")}"} else {"{l.t(\"Resume\")}"}
+                        if active {"{l.t(\"Pause on this site\")}"} else {"{l.t(\"Enable on this site\")}"}
                     }
                     button {class:"btn",onclick:move |_|state.write().save_preferences(|s|s.adblock_enabled = !s.adblock_enabled),
-                        if ui.settings.adblock_enabled {"{l.t(\"Pause everywhere\")}"}else {"{l.t(\"Resume\")}"}
+                        if enabled {"{l.t(\"Pause everywhere\")}"}else {"{l.t(\"Enable everywhere\")}"}
                     }
-                    button {class:"btn",onclick:move |_|state.write().panel=Panel::Settings(Section::Privacy),"{l.t(\"Filter lists & My filters\")}"}
+                    button {class:"btn",title:l.t("Pick an element on the page to hide it (adds a rule to My filters)"),
+                        onclick:move |_|state.write().pick_element(),"{l.t(\"Block element…\")}"}
                 }
             }
             Toggle {label:"Pin Shield to the sidebar",on:ui.settings.ui.sidebar_shield_widget,change:move |v|state.write().save_preferences(|s|s.ui.sidebar_shield_widget=v)}
@@ -309,6 +322,10 @@ fn Privacy() -> Element {
         div {class:"set-card",
             Toggle {label:"Block ads & trackers",on:prefs.adblock_enabled,change:move |v|state.write().save_preferences(|s|s.adblock_enabled=v)}
             div {class:"shield-config",
+                div {class:"set-row-text",
+                    span {class:"set-row-label","{l.t(\"Filter lists & My filters\")}"}
+                    span {class:"set-row-hint","{l.t(\"Bundled lists, your own uBlock-compatible rules, custom lists and the element picker\")}"}
+                }
                 span {class:"shield-section-title","{l.t(\"Filter lists\")}"}
                 div {class:"shield-lists",
                     for &(file,title) in LISTS{
@@ -329,12 +346,12 @@ fn Privacy() -> Element {
                     }
                 }
                 div {class:"shield-add-row",
-                    input {class:"shield-url-input",value:"{url}",placeholder:"https://…/filters.txt",aria_label:l.t("Custom lists"),oninput:move |e|url.set(e.value())}
+                    input {class:"shield-url-input",value:"{url}",placeholder:"https://…/filters.txt",aria_label:l.t("Custom list URL"),oninput:move |e|url.set(e.value())}
                     button {class:"btn",disabled:refreshing()||url.read().is_empty(),onclick:move |_|async move{
                         refreshing.set(true);
                         match add_list(state,url().trim().to_owned()).await{Ok(())=>url.set(String::new()),Err(e)=>state.write().error=e.to_string()}
                         refreshing.set(false);
-                    },"{l.t(\"Add\")}"}
+                    },"{l.t(\"Add list\")}"}
                     button {class:"btn",disabled:refreshing()||!prefs.custom_lists.iter().any(|i|i.enabled),onclick:move |_|async move{
                         refreshing.set(true);
                         let result=refresh_lists(state).await;
@@ -345,7 +362,7 @@ fn Privacy() -> Element {
                 span {class:"shield-section-title","{l.t(\"My filters\")}"}
                 textarea {class:"shield-textarea",aria_label:l.t("My filters"),value:"{filters}",dir:"ltr",spellcheck:"false",oninput:move |e|filters.set(e.value())}
                 div {class:"shield-picker-row",
-                    button {class:"btn primary",onclick:move |_|state.write().save_preferences(|s|s.custom_filters=filters()),"{l.t(\"Save\")}"}
+                    button {class:"btn primary",onclick:move |_|state.write().save_preferences(|s|s.custom_filters=filters()),"{l.t(\"Save rules\")}"}
                     button {class:"btn",onclick:move |_|state.write().pick_element(),"{l.t(\"Block element\")}"}
                 }
             }
@@ -357,6 +374,10 @@ fn Privacy() -> Element {
                 Toggle {label:"Send tracking opt-out signals",on:prefs.send_dnt,change:move |v|state.write().save_preferences(|s|s.send_dnt=v)}
                 Row {label:"Site permissions",span {class:"set-status","{l.t(\"Blocked\")}" }}
                 Row {label:"WebRTC IP leaks",span {class:"set-status",if cfg!(windows) {"UDP · proxy"}else {"WebRTC · {l.t(\"Disabled\")}"}}}
+            } else {
+                Row {label:"Site permissions",span {"WKWebView"}}
+                Row {label:"Shield",span {"{l.t(\"Cosmetic filters only\")}" }}
+            }
                 Row {label:"Network & DNS",
                     span {class:"network-status",class:if prefs.network!=*active {"warn"},
                         span {class:"network-dot"}
@@ -373,11 +394,11 @@ fn Privacy() -> Element {
                                 "cloudflare"=>DohProvider::Cloudflare,"google"=>DohProvider::Google,"custom"=>DohProvider::Custom,_=>DohProvider::Quad9
                             }),
                             option {value:"quad9","Quad9"}option {value:"cloudflare","Cloudflare"}option {value:"google","Google"}
-                            option {value:"custom",disabled:prefs.network.doh_url.is_empty(),"{l.t(\"Custom\")}"}
+                            option {value:"custom",disabled:prefs.network.doh_url.is_empty(),"{l.t(\"Custom URL\")}"}
                         }
                     }
-                    Row {label:"Custom",
-                        input {class:"transfer-input",aria_label:"DoH URL",value:"{endpoint}",placeholder:"https://…/dns-query",oninput:move |e|endpoint.set(e.value())}
+                    Row {label:"Custom DoH URL",
+                        input {class:"transfer-input",aria_label:l.t("Custom DoH URL"),value:"{endpoint}",placeholder:"https://…/dns-query",oninput:move |e|endpoint.set(e.value())}
                         button {class:"btn",disabled:bun_core::settings::normalize_doh_url(&endpoint()).is_empty(),
                             onclick:move |_|state.write().save_preferences(|p|{p.network.doh_url=endpoint();p.network.doh_provider=DohProvider::Custom;}),"{l.t(\"Save\")}"}
                     }
@@ -388,10 +409,6 @@ fn Privacy() -> Element {
                 if restart{
                     div {class:"set-row",role:"status","{l.t(\"Restart Bun to apply network settings.\")}"}
                 }
-            } else {
-                Row {label:"Site permissions",span {"WKWebView"}}
-                Row {label:"Shield",span {"{l.t(\"Cosmetic filters only\")}" }}
-            }
             Row {label:"Ephemeral profile",button {class:"btn",onclick:move |_|{
                 let result=std::env::current_exe().and_then(|exe|std::process::Command::new(exe).arg("--ephemeral").spawn());
                 if let Err(e)=result{state.write().error=e.to_string();}
@@ -459,14 +476,12 @@ fn Help() -> Element {
             if section=="privacy" {
                 p {{l.t("Bun is a quiet, fast browser with privacy on by default: no account, no telemetry and no cloud sync.")}}
                 p {"{l.t(\"docs.privacy.p2\")}"}
-                if !cfg!(target_os="macos"){
-                    p {"{l.t(\"DNS-over-HTTPS is handled by Bun's local router (Quad9 by default). It protects DNS queries but does not hide your IP address.\")}"}
-                    p {"Tor · "{l.t("Requires a local Tor SOCKS service at 127.0.0.1:9050")}}
-                    p {"{l.t(\"Restart Bun to apply network settings.\")}"}
-                }
+                p {"{l.t(\"DNS-over-HTTPS is handled by Bun's local router (Quad9 by default). It protects DNS queries but does not hide your IP address.\")}"}
+                p {"Tor · "{l.t("Requires a local Tor SOCKS service at 127.0.0.1:9050")}}
+                p {"{l.t(\"Restart Bun to apply network settings.\")}"}
             }
             if section=="extensions" {
-                p {"{l.t(\"Load unpacked…\")} · CRX3 / ZIP · Manifest V2 / V3 · JS + CSS content scripts"}
+                p {"{l.t(\"Load unpacked…\")} · CRX3 / ZIP · Manifest V2 / V3 · JS + CSS content scripts · popup"}
                 p {"{l.t(\"docs.extensions.p2\")}"}
                 p {"{l.t(\"docs.extensions.p3\")}"}
             }
@@ -482,7 +497,7 @@ fn Help() -> Element {
             if section=="shortcuts" {Shortcuts {}}
             if section=="faq" {
                 h4 {"{l.t(\"docs.faq.q1\")}"} p {"{l.t(\"docs.faq.a1\")}"}
-                h4 {"{l.t(\"docs.faq.q2\")}"} p {"Manifest V2 / V3 · JS + CSS content scripts"}
+                h4 {"{l.t(\"docs.faq.q2\")}"} p {"{l.t(\"docs.faq.a2\")}"}
                 h4 {"{l.t(\"docs.faq.q3\")}"}p {"{l.t(\"Settings\")} → {l.t(\"About\")} → {l.t(\"Open profile folder\")} · bun.sqlite3"}
                 h4 {"{l.t(\"docs.faq.q4\")}"}p {"{l.t(\"Settings\")} → {l.t(\"Appearance\")} → {l.t(\"Restore default layout\")} → {l.t(\"Reset to defaults\")}"}
                 h4 {"{l.t(\"docs.faq.q5\")}"}p {"{l.t(\"docs.extensions.p2\")}"}
@@ -523,7 +538,7 @@ fn About() -> Element {
     );
     rsx! {
         div {class:"about-hero",
-            div {class:"about-logo",img {src:theme::ICON.as_str(),alt:"Bun"}}
+            div {class:"about-logo",img {src:theme::LOGO.as_str(),alt:"Bun"}}
             div {class:"about-hero-text",h3 {"Bun"}p {"{l.t(\"a quiet browser\")}"}span {class:"about-version","{version} · {engine} · Rust"}}
         }
         div {class:"set-card",
@@ -548,7 +563,7 @@ fn About() -> Element {
             button {class:"btn",onclick:move |_|match arboard::Clipboard::new().and_then(|mut c|c.set_text(diagnostics.clone())){
                 Ok(())=>status.set(l.t("Copied").into()),Err(e)=>state.write().error=e.to_string()
             },"{l.t(\"Copy diagnostics\")}"}
-            button {class:"btn",onclick:move |_|licenses.toggle(),"{l.t(\"Licenses\")}"}
+            button {class:"btn",onclick:move |_|licenses.toggle(),"{l.t(\"Open-source licenses\")}"}
             button {class:"btn",onclick:move |_|state.write().support(),"{l.t(\"Support Bun\")}"}
         }
         p {role:"status","{status}"}
@@ -731,7 +746,7 @@ async fn transfer(
             return Ok(String::new());
         }
         if !confirm(
-            l.t("Import"),
+            l.t("Import snapshot…"),
             &format!(
                 "{}\n{}\n{} · {} · {} · cookies · localStorage",
                 path,

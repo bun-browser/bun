@@ -192,6 +192,9 @@ impl State {
 
 impl Drop for State {
     fn drop(&mut self) {
+        if let super::Panel::Popup(index) = self.panel {
+            self.close_popup(index);
+        }
         let desktop = &self.desktop;
         if !desktop.quitting.get() {
             let _ = self.save_window();

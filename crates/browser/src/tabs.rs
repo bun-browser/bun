@@ -75,6 +75,7 @@ pub struct Tabs {
     next: TabId,
     generation: u64,
     area: Rect,
+    divider_width: i32,
     hidden: bool,
     pub split: Option<TabId>,
     pub ratio: u8,
@@ -92,6 +93,7 @@ impl Tabs {
             generation: 1,
             area,
             hidden: false,
+            divider_width: 6,
             split: None,
             ratio: 50,
         }
@@ -296,8 +298,9 @@ impl Tabs {
         self.layout()
     }
 
-    pub fn set_viewport(&mut self, area: Rect, hidden: bool) -> Result<()> {
+    pub fn set_viewport(&mut self, area: Rect, scale: f64, hidden: bool) -> Result<()> {
         self.area = area;
+        self.divider_width = (6. * scale).round() as i32;
         self.hidden = hidden;
         self.layout()
     }
@@ -305,7 +308,10 @@ impl Tabs {
     fn layout(&mut self) -> Result<()> {
         let area = self.area;
         let split = self.split;
-        let divider = area.w.saturating_mul(i32::from(self.ratio.clamp(20, 80))) / 100;
+        // The Dioxus separator is six CSS pixels wide. Leave the entire
+        // hit area uncovered by either native child even on HiDPI screens.
+        let available = (area.w - self.divider_width).max(0);
+        let divider = (available * i32::from(self.ratio.clamp(15, 85)) + 50) / 100;
         for entry in &mut self.entries {
             let Some(live) = &mut entry.live else {
                 continue;
@@ -314,14 +320,14 @@ impl Tabs {
                 None
             } else if split == Some(entry.info.id) {
                 Some(Rect::new(
-                    area.x + divider + 3,
+                    area.x + divider + self.divider_width,
                     area.y,
-                    area.w - divider - 3,
+                    available - divider,
                     area.h,
                 ))
             } else if entry.info.active {
                 Some(Rect {
-                    w: if split.is_some() { divider - 3 } else { area.w },
+                    w: if split.is_some() { divider } else { area.w },
                     ..area
                 })
             } else {
@@ -337,16 +343,21 @@ impl Tabs {
 
     pub fn split_with(&mut self, left: TabId, right: TabId) -> Result<()> {
         ensure!(left != right, "cannot split a tab with itself");
-        for id in [left, right] {
-            ensure!(
-                !internal(&self.entries[self.index(id)?].info.url),
-                "split view needs two web pages"
-            );
-            self.wake(id)?;
-        }
+        self.wake(left)?;
+        self.wake(right)?;
         self.mark_active(left);
         self.split = Some(right);
+        self.ratio = 50;
         self.layout()
+    }
+
+    pub fn unsplit(&mut self, remove: Option<TabId>) {
+        if let Some(right) = self.split.take() {
+            if remove == Some(self.active) {
+                self.mark_active(right);
+            }
+        }
+        self.ratio = 50;
     }
 
     pub fn move_tab(&mut self, id: TabId, destination: usize) -> Result<()> {
@@ -400,7 +411,9 @@ impl Tabs {
             }
             Action::Activate(id) => {
                 self.wake(id)?;
-                if id != self.active {
+                if self.split == Some(id) {
+                    self.split = Some(self.active);
+                } else if id != self.active {
                     self.split = None;
                 }
                 self.mark_active(id);

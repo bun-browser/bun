@@ -32,6 +32,7 @@ mod find;
 mod icons;
 mod language;
 mod library;
+mod menu;
 mod settings;
 mod styles;
 mod theme;
@@ -182,6 +183,7 @@ struct State {
     lang: Language,
     panel: Panel,
     grip: Option<Grip>,
+    drag_origin: std::cell::Cell<Option<(f64, f64)>>,
     fullscreen: bool,
     frame_id: u64,
     preview: Option<String>,
@@ -231,6 +233,7 @@ impl State {
             lang,
             panel: if welcome { Panel::Welcome } else { Panel::None },
             grip: None,
+            drag_origin: Default::default(),
             fullscreen: false,
             frame_id: 0,
             preview: None,
@@ -261,10 +264,11 @@ impl State {
             area.y += reserved;
             area.h = (area.h - reserved).max(0);
         }
-        if let Err(e) = self
-            .tabs
-            .set_viewport(area, self.panel.hides_page() || self.grip.is_some())
-        {
+        if let Err(e) = self.tabs.set_viewport(
+            area,
+            self.window.scale_factor(),
+            self.panel.hides_page() || self.grip.is_some(),
+        ) {
             self.error = e.to_string();
         }
     }
@@ -413,6 +417,22 @@ impl State {
                 self.resize();
             }
             Event::ClosePopup(_) | Event::ResizePopup(..) => {}
+            Event::PopupStorage(id) => {
+                if let Some(index) = self.popup_index(id) {
+                    self.save_popup_storage(index, self.popup.take_storage());
+                }
+            }
+            Event::PopupRequest(id, request) => {
+                if let Some(index) = self.popup_index(id) {
+                    self.popup_request(id, index, request)?;
+                }
+            }
+            Event::PopupReply(id, seq, value) => self.popup.reply(id, seq, value)?,
+            Event::PopupBadge(id, text) => {
+                if let Some(index) = self.popup_index(id) {
+                    self.extensions[index].badge = text;
+                }
+            }
             Event::Download(url, path) => self.request_download(url, path),
             Event::Picked(id, rule) => {
                 if self.tabs.visible(id) {

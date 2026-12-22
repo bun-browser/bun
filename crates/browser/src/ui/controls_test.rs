@@ -37,7 +37,7 @@ fn desktop_controls_change_a_real_profile() {
             .icon
             .as_deref()
             .is_some_and(|s| s.starts_with("data:image/png;base64,iVBOR")));
-        assert_eq!(db.history(5).unwrap().len(), 2);
+        assert_eq!(db.history(5).unwrap().len(), 4);
         assert_eq!(db.session().unwrap().unwrap().windows.len(), 2);
         let extensions = db.get::<serde_json::Value>("extensions").unwrap().unwrap();
         assert_eq!(extensions[0]["storage"]["count"], 2);
@@ -50,7 +50,13 @@ fn desktop_controls_change_a_real_profile() {
     // The full flow creates several WebKit processes, imports an encrypted
     // snapshot and opens two windows. Keep the individual control deadlines.
     std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_secs(300));
+        // QEMU with software rendering also runs two password derivations.
+        // Give the whole scenario its own deadline, independent of each step.
+        std::thread::sleep(Duration::from_secs(if cfg!(target_os = "linux") {
+            600
+        } else {
+            300
+        }));
         eprintln!(
             "desktop controls stopped responding at {}",
             *STEP.lock().unwrap()
@@ -130,10 +136,25 @@ async fn click(window: &DesktopContext, selector: &str) {
     until(window,&format!("{element} && !{element}.disabled && !{element}.closest('[inert]') && ({element}.click(),true)")).await;
 }
 
+async fn key(window: &DesktopContext, key: &str, expected_focus: &str) {
+    until(window, &format!("(document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{{key:'{key}',code:'{key}',bubbles:true,cancelable:true}})),true)")).await;
+    until(
+        window,
+        &format!("document.activeElement.matches('{expected_focus}')"),
+    )
+    .await;
+}
+
 async fn extension_popup(mut state: Signal<State>, window: &DesktopContext) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    std::fs::write(root.join("manifest.json"),r#"{"manifest_version":3,"name":"Counter","version":"1","action":{"default_popup":"popup.html"},"content_scripts":[{"matches":["http://127.0.0.1/*"],"js":["page.js"]}]}"#).unwrap();
+    std::fs::write(root.join("manifest.json"),r#"{"manifest_version":3,"name":"__MSG_title__","default_locale":"en","version":"1","permissions":["storage"],"action":{"default_popup":"popup.html"},"content_scripts":[{"matches":["http://127.0.0.1/*"],"js":["page.js"]}]}"#).unwrap();
+    std::fs::create_dir_all(root.join("_locales/en")).unwrap();
+    std::fs::write(
+        root.join("_locales/en/messages.json"),
+        r#"{"title":{"message":"Counter"}}"#,
+    )
+    .unwrap();
     std::fs::write(
         root.join("popup.html"),
         r#"<!doctype html><body><script src="panel.js"></script></body>"#,
@@ -147,8 +168,12 @@ async fn extension_popup(mut state: Signal<State>, window: &DesktopContext) {
     std::fs::write(
         root.join("panel.js"),
         r#"
-        chrome.storage.local.get({count:0}).then(({count})=>{
+        chrome.storage.local.get({count:0}).then(async ({count})=>{
             if(chrome.runtime.getManifest().name!=='Counter')return;
+            if(chrome.i18n.getMessage('title')!=='Counter' || chrome.i18n.getUILanguage()!=='en')return;
+            const [tab]=await chrome.tabs.query({active:true});
+            if(!tab.active || !tab.id || 'url' in tab || 'title' in tab)return;
+            await chrome.action.setBadgeText({text:String(count+1)});
             chrome.storage.local.set({count:count+1});
             window.resizeTo(320+count, 200);
         });
@@ -157,8 +182,9 @@ async fn extension_popup(mut state: Signal<State>, window: &DesktopContext) {
     .unwrap();
     {
         let mut ui = state.write();
-        ui.extensions
-            .push(extensions::Extension::read(root).unwrap());
+        let extension = extensions::Extension::read(root).unwrap();
+        assert_eq!(extension.name, "Counter");
+        ui.extensions.push(extension);
         ui.save_extensions();
     }
     // Drop the package directory. The dedicated popup must load its assets
@@ -174,9 +200,207 @@ async fn extension_popup(mut state: Signal<State>, window: &DesktopContext) {
         })
         .await
         .expect("extension script resized its popup");
+        until(
+            window,
+            &format!("q('.ext-badge')?.textContent==='{}'", width - 319),
+        )
+        .await;
+        // A popup can remain open until the user quits the application.
+        // Writes must survive without an explicit click on Close.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let saved = state
+                    .read()
+                    .desktop
+                    .db
+                    .get::<serde_json::Value>("extensions")
+                    .unwrap()
+                    .unwrap();
+                if saved[0]["storage"]["count"] == width - 319 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+        })
+        .await
+        .expect("storage saved while the popup is still open");
         click(window, ".extension-panel button").await;
         until(window, "!q('.extension-panel')").await;
     }
+}
+
+fn install_messenger(mut state: Signal<State>) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("manifest.json"),r#"{"manifest_version":3,"name":"Messenger","version":"1","permissions":["tabs"],"action":{"default_popup":"popup.html"},"content_scripts":[{"matches":["http://127.0.0.1/*"],"js":["message.js"]}]}"#).unwrap();
+    std::fs::write(
+        root.join("popup.html"),
+        r#"<!doctype html><body><script src="panel.js"></script></body>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("message.js"),
+        r#"
+        chrome.runtime.onMessage.addListener((message,sender,reply)=>{
+            document.body.dataset.message=message.text;
+            reply({value:message.text});
+        });
+    "#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("panel.js"),
+        r#"
+        (async()=>{
+            if(chrome.storage?.local)return;
+            const [tab]=await chrome.tabs.query({active:true});
+            if(!tab.url.startsWith('http://127.0.0.1:') || tab.title!=='Fixture')return;
+            const message={text:'local " message'};
+            const answer=await chrome.tabs.sendMessage(tab.id,message);
+            if(answer.value!==message.text)return;
+            if(await chrome.tabs.create({url:'file:///forbidden'}))return;
+            const created=await chrome.tabs.create({});
+            if(created.active && created.id!==tab.id)window.close();
+        })();
+    "#,
+    )
+    .unwrap();
+    let mut ui = state.write();
+    ui.extensions
+        .push(extensions::Extension::read(root).unwrap());
+    ui.save_extensions();
+}
+
+// Exercise the real WebView's event conversion and Dioxus bubbling. A direct
+// call to drop_tab would miss issues with coordinates or a parent drop handler.
+async fn drag_tab(window: &DesktopContext, from: &str, to: &str, at: f64, marker: &str) {
+    let event = |selector: &str, kind: &str| {
+        format!(
+            r#"(()=>{{
+                const node=q('{selector}'), rect=node.getBoundingClientRect();
+                node.dispatchEvent(new DragEvent('{kind}',{{bubbles:true,cancelable:true,
+                    clientX:rect.left+rect.width*{at},clientY:rect.top+rect.height/2,
+                    dataTransfer:new DataTransfer()}}));
+                return true
+            }})()"#
+        )
+    };
+    until(window, &event(from, "dragstart")).await;
+    until(window, &format!("q('{from}.dragging')")).await;
+    until(window, &event(to, "dragover")).await;
+    until(window, &format!("q('{to}.{marker}')")).await;
+    until(window, &event(to, "drop")).await;
+    until(window, "!q('.tab.dragging') && !q('.strip-drop')").await;
+}
+
+async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: &str) {
+    let first = state.read().tabs.active().id;
+    state
+        .read()
+        .act(Action::NewTab(Some(format!("{url}?second"))));
+    until(window,"all('.tab').length===2 && !q('.tab-glyph.spinning') && q('.tab.active .tab-title')?.textContent==='Fixture'").await;
+    let second = state.read().tabs.active().id;
+    assert_ne!(first, second);
+    state.read().act(Action::Activate(first));
+    until(window, "q('.tab:first-child.active')").await;
+    until(window,"(q('.tab:last-child').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true})),true)").await;
+    click(window, ".tab-menu-item:first-child").await;
+    until(
+        window,
+        "q('.split-handle') && q('.tab:last-child.split-second')",
+    )
+    .await;
+    click(window, ".tab.split-second").await;
+    until(window, "q('.tab:last-child.active')").await;
+    assert_eq!(
+        state.read().tabs.split,
+        Some(first),
+        "selecting the right pane swaps both tabs"
+    );
+    let bounds = {
+        let ui = state.read();
+        area(window, &ui.settings.ui, ui.lang)
+    };
+    {
+        let mut ui = state.write();
+        ui.begin_resize(Grip::Split);
+        ui.drag((f64::from(bounds.x) + 0.08 * f64::from(bounds.w)) / window.scale_factor());
+        ui.end_resize();
+        assert_eq!(ui.tabs.split, Some(first));
+        assert_eq!(ui.tabs.ratio, 15);
+    }
+    until(window,"(q('.tab.active').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true})),true)").await;
+    click(window, ".tab-menu-item:first-child").await;
+    until(window, "!q('.split-handle') && !q('.tab-menu')").await;
+    assert_eq!(
+        state.read().tabs.active().id,
+        first,
+        "removing the left pane promotes the right"
+    );
+    let ids = move || state.read().tabs.all().map(|t| t.id).collect::<Vec<_>>();
+    let left = ".tab:first-child";
+    let right = ".tab:last-child";
+    drag_tab(window, left, right, 0.6, "drop-after").await;
+    assert_eq!(ids(), [second, first]);
+    drag_tab(window, right, left, 0.4, "drop-before").await;
+    assert_eq!(ids(), [first, second]);
+    let original = state.read().settings.ui.clone();
+    state.write().save_preferences(|p| {
+        p.ui.sidebar_side = SidebarSide::Top;
+        p.ui.new_tab_button_bottom = true;
+        p.ui.sidebar_shield_widget = true;
+    });
+    until(
+        window,
+        "q('.shell.top .shield-card') && q('.new-tab:not(.new-tab-bottom)')",
+    )
+    .await;
+    until(window, "(q('.new-tab').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true})),true)").await;
+    until(window, "all('.tab-menu-item').length===1").await;
+    click(window, ".popup-layer").await;
+    until(window, "!q('.tab-menu')").await;
+    drag_tab(window, left, right, 0.9, "drop-right").await;
+    until(
+        window,
+        "q('.tab:first-child.split-second') && q('.tab:last-child.split-primary')",
+    )
+    .await;
+    state.write().save_preferences(|p| p.ui = original);
+    until(window, "q('.shell.side-right')").await;
+    state.write().shortcut(Shortcut::Address);
+    until(window, "document.activeElement===q('.omni-input') && q('.omni-input').selectionEnd===q('.omni-input').value.length").await;
+    until(window, "(q('.omni-input').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true})),true)").await;
+    until(window, "document.activeElement!==q('.omni-input')").await;
+    assert_eq!(
+        state.read().tabs.split,
+        Some(first),
+        "Esc cancels address editing before exiting split view"
+    );
+    drag_tab(window, right, ".tabs", 0.9, "strip-drop").await;
+    until(
+        window,
+        "!q('.split-handle') && q('.tab:first-child.active')",
+    )
+    .await;
+    click(window, ".tab:last-child .tab-close").await;
+    until(window, "all('.tab').length===1").await;
+    until(
+        window,
+        "(q('.tabs').dispatchEvent(new MouseEvent('dblclick',{bubbles:true,button:0})),true)",
+    )
+    .await;
+    // The empty strip is a window drag region. Double-clicking it must
+    // never add a tab, including on Xvfb without a window manager.
+    click(window, "button[aria-label='Menu']").await;
+    until(window, "q('.menu')").await;
+    assert_eq!(ids(), [first]);
+    until(window, "q('.menu-item')===document.activeElement").await;
+    key(window, "ArrowUp", ".menu-item:last-child").await;
+    key(window, "Home", ".menu-item:first-of-type").await;
+    key(window, "ArrowDown", ".menu-item:nth-of-type(2)").await;
+    key(window, "End", ".menu-item:last-child").await;
+    click(window, ".popup-layer").await;
+    until(window, "!q('.menu')").await;
 }
 
 pub(super) async fn exercise(mut state: Signal<State>) {
@@ -190,6 +414,14 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     click(&win, ".menu-item:nth-of-type(7)").await;
     click(&win, ".engine-card:nth-of-type(2)").await;
     until(&win, "q('.engine-card:nth-of-type(2).active')").await;
+    until(&win,"(q('.set-search-input').value='DoH',q('.set-search-input').dispatchEvent(new Event('input',{bubbles:true})))").await;
+    until(&win, "q('.set-title')?.textContent==='Privacy & Security'").await;
+    until(&win,"(q('.set-search-input').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true})),true)").await;
+    until(
+        &win,
+        "q('.set-search-input')?.value==='' && all('.set-nav-item').length===8",
+    )
+    .await;
     for (index, section) in Section::ALL.iter().enumerate() {
         click(&win, &format!(".set-nav-item:nth-of-type({})", index + 1)).await;
         until(
@@ -217,6 +449,7 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     }
     click(&win, ".set-close").await;
     extension_popup(state, &win).await;
+    install_messenger(state);
     click(&win, ".support-corner-btn").await;
     until(&win, "all('.support-qr').length===2").await;
     click(&win, ".tab.active .tab-close").await;
@@ -243,6 +476,18 @@ pub(super) async fn exercise(mut state: Signal<State>) {
         evaluate(state, "document.body.dataset.extension").await,
         "local"
     );
+    click(&win, ".ext-tool-btn[aria-label='Messenger']").await;
+    until(
+        &win,
+        "!q('.extension-panel') && all('.tab').length===2 && q('.backdrop')",
+    )
+    .await;
+    click(&win, ".tab.active .tab-close").await;
+    until(&win, "all('.tab').length===1 && !q('.backdrop')").await;
+    assert_eq!(
+        evaluate(state, "document.body.dataset.message").await,
+        r#"local " message"#
+    );
     click(&win, "button[aria-label='Bookmark this page']").await;
     click(&win, ".bookmarks-corner-btn").await;
     until(
@@ -250,8 +495,18 @@ pub(super) async fn exercise(mut state: Signal<State>) {
         "q('.bm-tile .bm-icon img') && q('.bm-name').textContent==='Fixture'",
     )
     .await;
-    click(&win, ".popup-layer").await;
-    until(&win, "!q('.bm-panel')").await;
+    until(&win,"(q('.bm-tile').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true})),true)").await;
+    until(&win, "q('.bm-context-item')===document.activeElement").await;
+    key(&win, "ArrowDown", ".bm-context-item.danger").await;
+    key(&win, "Escape", ".bm-tile").await;
+    until(&win, "!q('.bm-context') && q('.bm-panel')").await;
+    let original = state.read().tabs.active().id;
+    click(&win, ".bm-tile").await;
+    until(&win, "!q('.bm-panel') && all('.tab').length===2 && q('.tab.active .tab-title')?.textContent==='Fixture' && !q('.tab-glyph.spinning')").await;
+    assert_ne!(state.read().tabs.active().id, original);
+    click(&win, ".tab.active .tab-close").await;
+    until(&win, "all('.tab').length===1").await;
+    assert_eq!(state.read().tabs.active().id, original);
     state.write().shortcut(Shortcut::Find);
     until(&win,"q('.find-input') && (q('.find-input').value='Bun',q('.find-input').dispatchEvent(new Event('input',{bubbles:true})))").await;
     until(&win, "q('.find-count')?.textContent==='1/2'").await;
@@ -305,6 +560,7 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     )
     .await
     .unwrap();
+    *STEP.lock().unwrap() = "activate restored tab".into();
     assert!(state.read().tabs.active().suspended);
     assert!(desktop
         .pages
@@ -332,6 +588,7 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     })
     .await
     .expect("restored both windows");
+    *STEP.lock().unwrap() = "read restored storage and retry a rejected write".into();
     let writing = || {
         desktop
             .pages
@@ -377,6 +634,7 @@ pub(super) async fn exercise(mut state: Signal<State>) {
         "newer snapshot"
     );
     assert!(writing().is_none());
+    split_controls(state, &win, &url).await;
     let ui = state.read();
     assert!(ui.error.is_empty(), "{}", ui.error);
     ui.desktop.db.put("controls_verified", &true).unwrap();
