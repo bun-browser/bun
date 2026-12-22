@@ -1,0 +1,7 @@
+{
+  "version": "2.0.2",
+  "url": "https://github.com/bun-browser/bun/releases/download/v2.0.2/BunSetup-2.0.2.exe",
+  "sha256": "bb776ce216c77a0ce9159cdc7f1bbd328ca83756ba30f5017feafe5beed9dc11",
+  "size": 9053125,
+  "notes": "Windows x64: fixes restart during updates. Finish downloads. Setup closes a single Bun window. With multiple windows or profiles, choose Menu → Exit first. Keep the current installation folder. WebView2 required. From 1.0, back up your closed profile first, sign in again and reinstall compatible extensions.\nИсправлен перезапуск при обновлении. Завершите загрузки. Установщик сам закроет одно окно Bun. Если открыто несколько окон или профилей, сначала выберите «Меню» → «Выход». Оставьте прежнюю папку установки. Нужен WebView2. При переходе с 1.0 сделайте копию закрытого профиля. Потребуется снова войти на сайты и установить расширения."
+}
