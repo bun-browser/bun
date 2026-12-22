@@ -147,8 +147,27 @@ impl Client {
 
 #[tokio::test]
 async fn commands_during_navigation_cannot_run_in_the_next_document() {
+    use std::sync::Arc;
+    use tokio::sync::Notify;
     let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/pending", origin.local_addr().unwrap());
+    // Wait for the HTTP request, not the first accepted socket. A WebView
+    // can open multiple TCP connections and leave a speculative one idle.
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let app = Router::new().route(
+        "/pending",
+        get({
+            let started = started.clone();
+            let release = release.clone();
+            move || async move {
+                started.notify_one();
+                release.notified().await;
+                Html("<p>ok</p>")
+            }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(origin, app).await.unwrap() });
     let mut client = Client::start().await;
     client.tabs().await;
     let pending = client
@@ -159,16 +178,9 @@ async fn commands_during_navigation_cannot_run_in_the_next_document() {
         .await;
     // Hold the first response until both commands return. Wry can otherwise
     // queue a script without its callback and execute it in a different page.
-    let (mut socket, _) = timeout(Duration::from_secs(60), origin.accept())
+    timeout(Duration::from_secs(60), started.notified())
         .await
-        .unwrap()
-        .unwrap();
-    let mut request = String::new();
-    BufReader::new(&mut socket)
-        .read_line(&mut request)
-        .await
-        .unwrap();
-    assert!(request.starts_with("GET /pending "));
+        .expect("WebView did not request /pending");
     for (name, args) in [
         (
             "execute_js",
@@ -186,7 +198,7 @@ async fn commands_during_navigation_cannot_run_in_the_next_document() {
             "{response}"
         );
     }
-    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 9\r\nConnection: close\r\n\r\n<p>ok</p>").await.unwrap();
+    release.notify_one();
     assert_eq!(client.receive(pending).await["isError"], false);
     assert_eq!(
         client
@@ -451,8 +463,7 @@ async fn webview_uses_local_socks_even_for_loopback_and_stops_on_failure() {
         })
         .unwrap();
     let mut client = Client::with_profile(Some(dir.path())).await;
-    let server = async {
-        let (mut socket, _) = proxy.accept().await.unwrap();
+    let tunnel = move |mut socket: tokio::net::TcpStream| async move {
         assert_eq!(socket.read_u8().await.unwrap(), 5);
         let mut methods = vec![0; socket.read_u8().await.unwrap() as usize];
         socket.read_exact(&mut methods).await.unwrap();
@@ -476,12 +487,38 @@ async fn webview_uses_local_socks_even_for_loopback_and_stops_on_failure() {
             .await
             .unwrap();
         let mut request = String::new();
-        BufReader::new(&mut socket)
+        let bytes = BufReader::new(&mut socket)
             .read_line(&mut request)
             .await
             .unwrap();
-        assert!(request.starts_with("GET /route "));
+        if bytes == 0 {
+            return false; // unused speculative connection
+        }
+        if request.starts_with("GET /favicon.ico ") {
+            socket
+                .write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            return false;
+        }
+        assert!(request.starts_with("GET /route "), "{request:?}");
         socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 12\r\nConnection: close\r\n\r\n<p>proxy</p>").await.unwrap();
+        true
+    };
+    let server = async {
+        let mut connections = tokio::task::JoinSet::new();
+        loop {
+            tokio::select! {
+                incoming = proxy.accept() => {
+                    connections.spawn(tunnel(incoming.unwrap().0));
+                }
+                Some(result) = connections.join_next(), if !connections.is_empty() => {
+                    if result.unwrap(){break;}
+                }
+            }
+        }
     };
     let url = format!("http://127.0.0.1:{port}/route");
     tokio::select! {
