@@ -1,21 +1,141 @@
-# Bun Browser
+<div align="center">
+  <img src="docs/assets/banner.png" alt="Bun — a quiet browser" width="100%">
+</div>
 
-Bun is a desktop browser for Windows and Linux. It has built-in content
-blocking, split tabs, a choice of top or side tabs and 30 interface languages.
-Your bookmarks and history stay on your computer. No account is required.
+<p align="center">
+  <img src="docs/assets/badge-windows.svg" alt="Windows 10 / 11" height="28">
+  &nbsp;
+  <img src="docs/assets/badge-linux.svg" alt="Linux x64" height="28">
+  &nbsp;
+  <img src="docs/assets/badge-languages.svg" alt="30 languages" height="28">
+  &nbsp;
+  <img src="docs/assets/badge-license.svg" alt="Open source" height="28">
+</p>
 
-**[Download Bun 2.0.0](https://github.com/bun-browser/bun/releases/tag/v2.0.0)** ·
+<h1 align="center">Bun Browser</h1>
+
+<p align="center">
+  Block ads and trackers, organize tabs in a sidebar and browse two pages side by side.<br>
+  Your bookmarks and history stay on your computer. No account required.
+</p>
+
+<p align="center">
+  <a href="https://github.com/bun-browser/bun/releases/download/v2.0.0/BunSetup-2.0.0.exe"><img src="docs/assets/btn-windows.svg" alt="Download Bun 2.0.0 for Windows x64" height="60"></a>
+  &nbsp;&nbsp;
+  <a href="#linux"><img src="docs/assets/btn-linux.svg" alt="Install Bun on Linux x64" height="60"></a>
+</p>
+
+<p align="center">
+  <a href="#get-bun"><b>All downloads</b></a> ·
+  <a href="#updating-from-bun-10"><b>Update from 1.0</b></a> ·
+  <a href="docs/INSTALL.ru.md"><b>Установка на русском</b></a> ·
+  <a href="https://github.com/bun-browser/bun/releases/tag/v2.0.0">Release notes</a>
+</p>
+
+<div align="center">
+  <img src="docs/assets/hero.png" alt="Bun 1.0 new tab with the Glass sidebar on the left" width="100%">
+  <br>
+  <sub>These screenshots show Bun 1.0. Some controls and defaults have changed in 2.0.</sub>
+</div>
+
+## Why Bun
+
+<table>
+<tr>
+<td width="33%" align="center" valign="top">
+  <img src="docs/assets/icons/shield.svg" width="48" alt=""><br>
+  <b>Built-in Shield</b><br><br>
+  <sub>Block ads and trackers with six filter lists or pick individual elements to hide.</sub>
+</td>
+<td width="33%" align="center" valign="top">
+  <img src="docs/assets/icons/tor.svg" width="48" alt=""><br>
+  <b>Optional Tor routing</b><br><br>
+  <sub>Connect to a local Tor service or use your own Tor Expert Bundle.</sub>
+</td>
+<td width="33%" align="center" valign="top">
+  <img src="docs/assets/icons/cloud-off.svg" width="48" alt=""><br>
+  <b>Local profiles</b><br><br>
+  <sub>Move your bookmarks, history and settings with a password-protected backup.</sub>
+</td>
+</tr>
+<tr>
+<td width="33%" align="center" valign="top">
+  <img src="docs/assets/icons/palette.svg" width="48" alt=""><br>
+  <b>Four finishes</b><br><br>
+  <sub>Choose Matte, Glass, Pastel or Ribbed and set your own accent color.</sub>
+</td>
+<td width="33%" align="center" valign="top">
+  <img src="docs/assets/icons/bolt.svg" width="48" alt=""><br>
+  <b>Sleeping tabs</b><br><br>
+  <sub>When you restore a session, pages load as you select their tabs.</sub>
+</td>
+<td width="33%" align="center" valign="top">
+  <img src="docs/assets/icons/globe.svg" width="48" alt=""><br>
+  <b>30 languages</b><br><br>
+  <sub>Follow your system language or choose another one in Settings.</sub>
+</td>
+</tr>
+</table>
+
+## Privacy controls
+
+<div align="center">
+  <img src="docs/assets/privacy.png" alt="Bun 1.0 Privacy and Security settings with Secure DNS and Tor controls" width="100%">
+</div>
+
+In Bun 2.0, Secure DNS and Tor are off by default for new profiles. Choose
+either option in **Settings → Privacy & Security** and restart Bun to apply it.
+See [profiles and privacy](#profiles-and-privacy) for details.
+
+## Tabs and themes
+
+<div align="center">
+  <img src="docs/assets/themes.png" alt="Dark Matte and light Pastel new tabs with the tab bar across the top" width="100%">
+</div>
+
+In **Appearance**, put the tab bar at the top or choose a sidebar on the left
+or right. In **Widgets**, pin Shield to see how many requests it blocked.
+
+<div align="center">
+  <img src="docs/assets/personalize.png" alt="Appearance settings for color, finish and tab layout alongside the Shield widget settings" width="100%">
+</div>
+
+## Get Bun
+
+**[Bun 2.0.0](https://github.com/bun-browser/bun/releases/tag/v2.0.0)** ·
 [Установка и обновление на русском](docs/INSTALL.ru.md)
-
-| Platform | Download and install |
-| --- | --- |
-| Windows 10/11 x64 | Run [BunSetup-2.0.0.exe](https://github.com/bun-browser/bun/releases/download/v2.0.0/BunSetup-2.0.0.exe). Requires [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). |
-| Debian 12 / compatible x64 desktops | Download the [Debian package](https://github.com/bun-browser/bun/releases/download/v2.0.0/bun_2.0.0_amd64.deb) and run `sudo apt install ./bun_2.0.0_amd64.deb` in the download folder. |
-| RPM-based Linux x64 | Download the [RPM package](https://github.com/bun-browser/bun/releases/download/v2.0.0/bun-2.0.0-1.x86_64.rpm) and run `sudo dnf install ./bun-2.0.0-1.x86_64.rpm`. |
-| Linux x64, per user | Download the [native installer](https://github.com/bun-browser/bun/releases/download/v2.0.0/BunSetup-2.0.0-linux-x86_64.run) or [AppImage](https://github.com/bun-browser/bun/releases/download/v2.0.0/Bun-2.0.0-x86_64.AppImage). See [Linux](#linux). |
 
 These are unsigned builds. Check the [SHA-256 sums](https://github.com/bun-browser/bun/releases/download/v2.0.0/SHA256SUMS)
 before launching. See [platform coverage](docs/DEVELOPMENT.md#platforms).
+
+### Windows
+
+<a href="https://github.com/bun-browser/bun/releases/download/v2.0.0/BunSetup-2.0.0.exe"><img src="docs/assets/btn-windows.svg" alt="Download Bun 2.0.0 for Windows x64" height="56"></a>
+
+On Windows 10 or 11 x64, run [BunSetup-2.0.0.exe](https://github.com/bun-browser/bun/releases/download/v2.0.0/BunSetup-2.0.0.exe). The installer works without
+administrator rights. Bun requires the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+
+### Linux
+
+| Platform | Download and install |
+| --- | --- |
+| Debian 12 / compatible x64 desktops | Download the [Debian package](https://github.com/bun-browser/bun/releases/download/v2.0.0/bun_2.0.0_amd64.deb) and run `sudo apt install ./bun_2.0.0_amd64.deb` in the download folder. |
+| RPM-based Linux x64 | Download the [RPM package](https://github.com/bun-browser/bun/releases/download/v2.0.0/bun-2.0.0-1.x86_64.rpm) and run `sudo dnf install ./bun-2.0.0-1.x86_64.rpm`. |
+| Linux x64, per user | Download the [native installer](https://github.com/bun-browser/bun/releases/download/v2.0.0/BunSetup-2.0.0-linux-x86_64.run) or [AppImage](https://github.com/bun-browser/bun/releases/download/v2.0.0/Bun-2.0.0-x86_64.AppImage). |
+
+All Linux packages use the **system WebKitGTK 4.1** runtime. See
+[runtime packages](docs/DEVELOPMENT.md#prerequisites) before using the per-user
+installer or AppImage. For an installation without root, run these commands
+in the download folder:
+
+```text
+chmod +x BunSetup-2.0.0-linux-x86_64.run
+./BunSetup-2.0.0-linux-x86_64.run
+```
+
+Open Bun from the applications menu. The installer writes to `~/.local/opt/bun`
+and adds `~/.local/bin/bun-browser` if available. To run without installing,
+make `Bun-2.0.0-x86_64.AppImage` executable and open it instead.
 
 ## Updating from Bun 1.0
 
@@ -37,22 +157,6 @@ before launching. See [platform coverage](docs/DEVELOPMENT.md#platforms).
 
 Keep the backup until you have checked the new profile. Changes made in Bun 2
 are not synchronized back to Bun 1. [Migration and recovery](docs/DEVELOPMENT.md#moving-from-the-cef-version).
-
-## Linux
-
-All Linux packages use the **system WebKitGTK 4.1** runtime. See
-[runtime packages](docs/DEVELOPMENT.md#prerequisites) before using the per-user
-installer or AppImage. For an installation without root, run these commands
-in the download folder:
-
-```text
-chmod +x BunSetup-2.0.0-linux-x86_64.run
-./BunSetup-2.0.0-linux-x86_64.run
-```
-
-Open Bun from the applications menu. The installer writes to `~/.local/opt/bun`
-and adds `~/.local/bin/bun-browser` if available. To run without installing,
-make `Bun-2.0.0-x86_64.AppImage` executable and open it instead.
 
 ## For developers
 
