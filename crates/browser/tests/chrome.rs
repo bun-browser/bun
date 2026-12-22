@@ -30,6 +30,17 @@ fn language_selection_resolves_local_catalogues_and_searches_translated_settings
     assert!(Section::Appearance.matches(ru, "внеш"));
     assert!(Section::Privacy.matches(ru, "easylist"));
     assert!(!Section::General.matches(ru, "easylist"));
+    assert!(Section::Appearance.matches(ru, "  hover "));
+    assert!(Section::Appearance.matches(
+        ru,
+        ru.t("Otherwise they appear on hover and on the active tab")
+    ));
+    assert!(Section::Privacy.matches(ru, "microphone"));
+    assert!(Section::Shortcuts.matches(ru, "omnibox"));
+    assert!(Section::General.matches(ru, "kannada"));
+    assert!(Section::Appearance.matches(ru, "button hover"));
+    assert!(Section::Privacy.matches(ru, "custom rules"));
+    assert!(Section::Privacy.matches(ru, "https quad9"));
     assert_eq!(Language::new("pt_PT").code(), "pt-BR");
 }
 

@@ -363,6 +363,49 @@ async fn sidebar_controls(state: Signal<State>, window: &DesktopContext) {
     until(window, "q('.sidebar-resizer[aria-valuenow=\"256\"][aria-valuemin=\"180\"][aria-valuemax=\"480\"]')").await;
 }
 
+async fn network_controls(mut state: Signal<State>, window: &DesktopContext) {
+    let original = state.read().settings.network.clone();
+    assert!(!original.doh_enabled && !original.tor_enabled);
+    until(
+        window,
+        "q('.network-select')?.disabled && !q('[data-doh-url]')",
+    )
+    .await;
+    click(window, ".network-head .toggle").await;
+    until(window, "q('.network-select:enabled') && (q('.network-select').value='custom',q('.network-select').dispatchEvent(new Event('change',{bubbles:true})),true)").await;
+    for (url, invalid) in [
+        ("http://127.0.0.1/dns", true),
+        ("https://127.0.0.1/dns", false),
+    ] {
+        until(window,&format!("q('[data-doh-url]') && (q('[data-doh-url]').value='{url}',q('[data-doh-url]').dispatchEvent(new Event('input',{{bubbles:true}})),true)")).await;
+        until(window,"(q('[data-doh-url]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true,cancelable:true})),true)").await;
+        until(
+            window,
+            if invalid {
+                "q('.network-error')"
+            } else {
+                "!q('.network-error')"
+            },
+        )
+        .await;
+        let saved = state.read().desktop.db.settings().unwrap().network;
+        assert_eq!(saved.doh_url, if invalid { "" } else { url });
+    }
+    click(window, ".tor-row .toggle").await;
+    until(window, "q('.tor-row .toggle.on') && q('.network-select:disabled') && !q('.network-head .toggle.on')").await;
+    assert_eq!(
+        state.read().desktop.route.settings,
+        original,
+        "routes change only after a restart"
+    );
+    state.write().save_preferences(|p| p.network = original);
+    until(
+        window,
+        "!q('.network-card .toggle.on') && !q('.network-status.warn')",
+    )
+    .await;
+}
+
 async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: &str) {
     let first = state.read().tabs.active().id;
     state
@@ -486,11 +529,35 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     click(&win, ".engine-card:nth-of-type(2)").await;
     until(&win, "q('.engine-card:nth-of-type(2).active')").await;
     until(&win,"(q('.set-search-input').value='DoH',q('.set-search-input').dispatchEvent(new Event('input',{bubbles:true})))").await;
-    until(&win, "q('.set-title')?.textContent==='Privacy & Security'").await;
+    until(&win, "q('.set-title')?.textContent==='Search' && q('[aria-label=\"Secure DNS (DoH)\"]') && !q('.shield-config') && !q('.set-nav-item.active') && all('.set-nav-item').length===8").await;
+    until(&win,"(q('.set-search-input').value='sidebar',q('.set-search-input').dispatchEvent(new Event('input',{bubbles:true})))").await;
+    until(&win, "q('[aria-label=\"Sidebar width\"]') && q('[aria-label=\"Pin Shield to the sidebar\"]') && !q('[aria-label=\"Toolbar height\"]') && !q('.theme-picker')").await;
+    until(&win,"(q('.set-search-input').value='privacy',q('.set-search-input').dispatchEvent(new Event('input',{bubbles:true})))").await;
+    until(&win, "q('.network-card') && q('.shield-config') && !q('[aria-label=\"Block third-party cookies\"]') && !q('.privacy-card')").await;
+    until(&win,"(q('.set-search-input').value='shield',q('.set-search-input').dispatchEvent(new Event('input',{bubbles:true})))").await;
+    until(&win, "q('.shield-widget') && q('[aria-label=\"Block ads & trackers\"]') && !q('.shield-config') && all('.set-group').filter(el=>el.textContent==='Shield').length===2").await;
+    until(&win,"(q('.set-search-input').value='zz-no-setting',q('.set-search-input').dispatchEvent(new Event('input',{bubbles:true})))").await;
+    until(
+        &win,
+        "q('.set-empty')?.textContent.includes('zz-no-setting')",
+    )
+    .await;
     until(&win,"(q('.set-search-input').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true})),true)").await;
     until(
         &win,
         "q('.set-search-input')?.value==='' && all('.set-nav-item').length===8",
+    )
+    .await;
+    until(&win,"(q('.set-search-input').value='omnibox',q('.set-search-input').dispatchEvent(new Event('input',{bubbles:true})))").await;
+    until(
+        &win,
+        "q('.set-row-label')?.textContent==='Focus address field'",
+    )
+    .await;
+    click(&win, ".set-nav-item:nth-of-type(2)").await;
+    until(
+        &win,
+        "q('.set-search-input').value==='' && q('.set-title')?.textContent==='Appearance'",
     )
     .await;
     for (index, section) in Section::ALL.iter().enumerate() {
@@ -504,9 +571,22 @@ pub(super) async fn exercise(mut state: Signal<State>) {
         )
         .await;
         if *section == Section::Appearance {
+            until(
+                &win,
+                "q('.set-range')?.step==='2' && all('.set-group').length===7",
+            )
+            .await;
             click(&win, ".finish-card:nth-of-type(3)").await;
             click(&win, ".layout-card:nth-of-type(3)").await;
             until(&win, "q('.shell.side-right') && q('.theme-seg')").await;
+        }
+        if *section == Section::Privacy {
+            until(
+                &win,
+                "q('.privacy-card .privacy-cols') && q('.shield-config') && q('.network-status')",
+            )
+            .await;
+            network_controls(state, &win).await;
         }
         if *section == Section::Help {
             until(&win, "all('.help-chip').length===15").await;

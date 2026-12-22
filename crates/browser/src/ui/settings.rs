@@ -15,20 +15,21 @@ use bun_core::settings::{
 };
 use dioxus::prelude::*;
 
+mod catalog;
+use catalog::{Control, Item};
+
 #[component]
 pub(super) fn SettingsPanel(section: Section) -> Element {
     let mut state = use_context::<Signal<State>>();
     let mut query = use_signal(String::new);
     let l = state.read().lang;
     let search = query();
-    let visible = Section::ALL
-        .into_iter()
-        .filter(|s| s.matches(l, &search))
-        .collect::<Vec<_>>();
-    let current = if visible.contains(&section) {
-        Some(section)
-    } else {
-        visible.first().copied()
+    let current = search.trim().is_empty().then_some(section);
+    let groups = catalog::groups(current, l, &search);
+    let title = current.map_or("Search", Section::label);
+    let mut choose = move |item| {
+        query.set(String::new());
+        state.write().panel = Panel::Settings(item);
     };
     rsx! {
         div {class:"settings-overlay",onclick:move |_|state.write().show(Panel::None),
@@ -41,15 +42,15 @@ pub(super) fn SettingsPanel(section: Section) -> Element {
                 div {class:"settings-panel",
                     aside {class:"set-nav",
                         div {class:"set-search",Icon{name:"search",size:15}
-                            input {class:"set-search-input",placeholder:l.t("Search settings"),aria_label:l.t("Search settings"),
+                            input {class:"set-search-input",placeholder:l.t("Search settings"),aria_label:l.t("Search settings"),spellcheck:"false",autocomplete:"off",
                                 value:"{query}",oninput:move |e|query.set(e.value()),onmounted:move |e|super::menu::focus(e.data())}
-                            if !search.is_empty(){button {class:"set-search-clear",aria_label:l.t("Clear search"),onclick:move |_|query.set(String::new()),"×"}}
+                            if current.is_none(){button {class:"set-search-clear",aria_label:l.t("Clear search"),onclick:move |_|query.set(String::new()),"×"}}
                         }
                         nav {class:"set-nav-list",aria_label:l.t("Settings sections"),
-                            for item in visible {
-                                if item==Section::About{div {class:"set-nav-sep"}}
-                                button {class:"set-nav-item",class:if current==Some(item) {"active"},aria_pressed:current==Some(item),
-                                    onclick:move |_|state.write().panel=Panel::Settings(item),
+                            for item in Section::ALL {
+                                if item==Section::Privacy{div {class:"set-nav-sep",role:"presentation"}}
+                                button {class:"set-nav-item",class:if current==Some(item) {"active"},aria_current:(current==Some(item)).then_some("page"),
+                                    onclick:move |_|choose(item),
                                     Icon {name:item.label(),size:17}span {"{l.t(item.label())}"}
                                 }
                             }
@@ -60,19 +61,22 @@ pub(super) fn SettingsPanel(section: Section) -> Element {
                             onclick:move |_|state.write().show(Panel::None),Icon{name:"close",size:14}}
                         div {class:"set-scroll",key:"{current:?}",
                             div {class:"set-inner",
-                                if let Some(selected)=current{
-                                    h2 {class:"set-title","{l.t(selected.label())}"}
-                                    match selected {
-                                        Section::General=>rsx!{General {}},
-                                        Section::Appearance=>rsx!{Appearance {}},
-                                        Section::Widgets=>rsx!{Widgets {}},
-                                        Section::Transfer=>rsx!{Transfer {}},
-                                        Section::Privacy=>rsx!{Privacy {}},
-                                        Section::Shortcuts=>rsx!{Shortcuts {}},
-                                        Section::Help=>rsx!{Help {}},
-                                        Section::About=>rsx!{About {}},
+                                h2 {class:"set-title","{l.t(title)}"}
+                                if current==Some(Section::Transfer) {Transfer {}}
+                                else if current==Some(Section::Help) {Help {}}
+                                else if current==Some(Section::About) {About {}}
+                                else if groups.is_empty(){
+                                    p {class:"set-empty",{l.t("No settings match “{query}”.").replace("{query}",search.trim())}}
+                                }
+                                for group in groups {
+                                    Fragment {key:"{group.section:?}:{group.heading}",
+                                        h3 {class:"set-group","{l.t(group.heading)}"}
+                                        div {class:"set-card",
+                                            for item in group.items {Setting {key:"{item.label}",item,choose}}
+                                        }
                                     }
-                                }else{div {class:"set-empty","{l.t(\"Nothing matches your search.\")}"}}
+                                }
+                                if current==Some(Section::Privacy) {PrivacySummary {}}
                             }
                         }
                     }
@@ -83,16 +87,23 @@ pub(super) fn SettingsPanel(section: Section) -> Element {
 }
 
 #[component]
+fn Caption(label: &'static str, hint: &'static str) -> Element {
+    let l = use_context::<Signal<State>>().read().lang;
+    rsx! {
+        div {class:"set-row-text",span {class:"set-row-label","{l.t(label)}"}
+            if !hint.is_empty(){span {class:"set-row-hint","{l.t(hint)}"}}
+        }
+    }
+}
+
+#[component]
 fn Row(
     label: &'static str,
     #[props(default = "")] hint: &'static str,
     children: Element,
 ) -> Element {
-    let l = use_context::<Signal<State>>().read().lang;
     rsx! {div {class:"set-row",
-        div {class:"set-row-text",span {class:"set-row-label","{l.t(label)}"}
-            if !hint.is_empty(){span {class:"set-row-hint","{l.t(hint)}"}}
-        }
+        Caption {label,hint}
         div {class:"set-row-control",{children}}
     }}
 }
@@ -111,49 +122,152 @@ fn Toggle(
 }
 
 #[component]
-fn General() -> Element {
+fn Setting(item: Item, choose: EventHandler<Section>) -> Element {
+    use Control::*;
     let mut state = use_context::<Signal<State>>();
     let ui = state.read();
     let l = ui.lang;
-    rsx! {
-        h3 {class:"set-group","{l.t(\"Language\")}"}
-        div {class:"set-card",div {class:"language-picker",div {class:"language-line",
-            select {class:"language-select",aria_label:l.t("Language"),value:"{ui.settings.language}",
-                onchange:move |e|state.write().save_preferences(|p|p.language=e.value()),
-                option {value:"system","{l.t(\"System default\")}"}
-                for &(tag,name) in LANGUAGES {option {value:tag,lang:tag,"{name}"}}
-            }
-            span {class:"language-current","{l.code()}"}
-        }}}
-        h3 {class:"set-group","{l.t(\"Search engine\")}"}
-        div {class:"engine-grid",
-            for (engine,letter,domain) in [
-                (SearchEngine::Google,"G","google.com"),(SearchEngine::DuckDuckGo,"D","duckduckgo.com"),
-                (SearchEngine::Startpage,"S","startpage.com"),(SearchEngine::Swisscows,"S","swisscows.com"),
-                (SearchEngine::Perplexity,"P","perplexity.ai"),(SearchEngine::YahooJapan,"Y!","yahoo.co.jp")
-            ]{
-                button {class:"engine-card",class:if ui.settings.search_engine==engine {"active"},
-                    aria_pressed:ui.settings.search_engine==engine,onclick:move |_|state.write().save_preferences(|p|p.search_engine=engine),
-                    span {class:"engine-badge","{letter}"}
-                    span {class:"engine-text",span {class:"engine-name","{engine.name()}"}span {class:"engine-site","{domain}"}}
-                    span {class:"engine-radio"}
-                }
-            }
+    let prefs = &ui.settings;
+    let Item {
+        label,
+        hint,
+        control,
+        ..
+    } = item;
+    let toggle = |on: bool, change: fn(&mut bun_core::settings::Settings, bool)| {
+        rsx! {Toggle {label,hint,on,change:move |v|state.write().save_preferences(|p|change(p,v))}}
+    };
+    let slider = |value: u16, (min, max): (u16, u16), step: u16, change: fn(&mut UiState, u16)| {
+        rsx! {Row {label,hint,
+            input {class:"set-range",r#type:"range",min:"{min}",max:"{max}",step:"{step}",value:"{value}",aria_label:l.t(label),
+                oninput:move |e|if let Ok(v)=e.value().parse(){state.write().save_preferences(|p|change(&mut p.ui,v));}}
+            b {class:"set-value","{value}px"}
+        }}
+    };
+    match control {
+        Locale => rsx! {LocalePicker {item}},
+        Engine => rsx! {EnginePicker {item}},
+        Theme => rsx! {ThemePicker {item}},
+        Layout => rsx! {LayoutPicker {item}},
+        Widget => rsx! {ShieldWidget {}},
+        Lists => rsx! {FilterLists {item}},
+        Network => rsx! {NetworkSettings {item}},
+        Width => slider(prefs.ui.sidebar_width, SIDEBAR_WIDTH_RANGE, 2, |p, v| {
+            p.sidebar_width = v
+        }),
+        ToolbarHeight => slider(prefs.ui.toolbar_height, TOOLBAR_HEIGHT_RANGE, 1, |p, v| {
+            p.toolbar_height = v
+        }),
+        TabHeight => slider(prefs.ui.tab_height, TAB_HEIGHT_RANGE, 1, |p, v| {
+            p.tab_height = v
+        }),
+        NewTabButton => toggle(prefs.ui.show_new_tab_button, |p, v| {
+            p.ui.show_new_tab_button = v
+        }),
+        NewTabBottom => toggle(prefs.ui.new_tab_button_bottom, |p, v| {
+            p.ui.new_tab_button_bottom = v
+        }),
+        AlwaysClose => toggle(prefs.ui.always_show_tab_close, |p, v| {
+            p.ui.always_show_tab_close = v
+        }),
+        Support => toggle(prefs.ui.show_support_button, |p, v| {
+            p.ui.show_support_button = v
+        }),
+        Pin => toggle(prefs.ui.sidebar_shield_widget, |p, v| {
+            p.ui.sidebar_shield_widget = v
+        }),
+        Shield => toggle(prefs.adblock_enabled, |p, v| p.adblock_enabled = v),
+        Cookies => toggle(prefs.block_third_party_cookies, |p, v| {
+            p.block_third_party_cookies = v
+        }),
+        Signals => toggle(prefs.send_dnt, |p, v| p.send_dnt = v),
+        Reset => {
+            rsx! {Row {label,hint,button {class:"btn",onclick:move |_|state.write().save_preferences(|p|p.ui=UiState::default()),"{l.t(\"Reset to defaults\")}"} }}
         }
+        Permissions => {
+            rsx! {Row {label,hint,span {class:"set-status",if cfg!(target_os="macos") {"WKWebView"}else{"{l.t(\"Deny by default\")}"}}}}
+        }
+        WebRtc => {
+            rsx! {Row {label,hint,span {class:"set-status",if cfg!(windows) {"UDP · proxy"}else {"WebRTC · {l.t(\"Disabled\")}"}}}}
+        }
+        Filters => rsx! {Row {label,hint,span {class:"set-status",
+            if cfg!(target_os="macos") {"{l.t(\"Cosmetic filters only\")}"}
+            else if !prefs.adblock_enabled {"{l.t(\"Disabled\")}"}
+            else { {format!("{} / {}", LISTS.iter().filter(|(file,_)| !prefs.disabled_lists.iter().any(|d| d==file)).count(), LISTS.len())} }
+        }}},
+        Ephemeral => rsx! {Row {label,hint,button {class:"btn",onclick:move |_|{
+            let result=std::env::current_exe().and_then(|exe|std::process::Command::new(exe).arg("--ephemeral").spawn());
+            if let Err(e)=result{state.write().error=e.to_string();}
+        },"{l.t(\"New Window\")}"} }},
+        Shortcut(keys) => rsx! {Keys {label,keys}},
+        Version => rsx! {Row {label,span {{env!("CARGO_PKG_VERSION")}}}},
+        Link(target) => rsx! {Row {label,hint,
+            button {class:"btn",onclick:move |_|choose.call(target),"{l.t(target.label())}"}
+        }},
     }
 }
 
 #[component]
-fn Appearance() -> Element {
+fn LocalePicker(item: Item) -> Element {
+    let mut state = use_context::<Signal<State>>();
+    let ui = state.read();
+    let l = ui.lang;
+    let name = LANGUAGES
+        .iter()
+        .find(|(tag, _)| *tag == l.code())
+        .map_or("English", |(_, name)| *name);
+    rsx! {
+        div {class:"language-picker",
+            Caption {label:item.label,hint:item.hint}
+            div {class:"language-line",
+            select {class:"transfer-input language-select",aria_label:l.t("Language"),value:"{ui.settings.language}",
+                onchange:move |e|state.write().save_preferences(|p|p.language=e.value()),
+                option {value:"system","{l.t(\"System default\")}"}
+                for &(tag,name) in LANGUAGES {option {value:tag,lang:tag,"{name}"}}
+            }
+            span {class:"language-current","{name}"}
+        }}
+    }
+}
+
+#[component]
+fn EnginePicker(item: Item) -> Element {
+    let mut state = use_context::<Signal<State>>();
+    let ui = state.read();
+    let l = ui.lang;
+    rsx! {div {class:"search-picker",
+        Caption {label:item.label,hint:item.hint}
+        div {class:"engine-grid",role:"radiogroup",aria_label:l.t(item.label),
+            for (engine,letter,domain,description) in [
+                (SearchEngine::Google,"G","google.com","The most widely used search engine"),
+                (SearchEngine::DuckDuckGo,"D","duckduckgo.com","Private search without personal tracking"),
+                (SearchEngine::Startpage,"S","startpage.com","Google results, privately"),
+                (SearchEngine::Swisscows,"S","swisscows.com","Swiss private search, family friendly"),
+                (SearchEngine::Perplexity,"P","perplexity.ai","AI answer engine with sources"),
+                (SearchEngine::YahooJapan,"Y","search.yahoo.co.jp","Japanese web search portal")
+            ]{
+                button {class:"engine-card",class:if ui.settings.search_engine==engine {"active"},
+                    role:"radio",aria_checked:ui.settings.search_engine==engine,onclick:move |_|state.write().save_preferences(|p|p.search_engine=engine),
+                    span {class:"engine-badge",aria_hidden:"true","{letter}"}
+                    span {class:"engine-text",span {class:"engine-name","{engine.name()}"}span {class:"engine-hint","{l.t(description)}"}span {class:"engine-site","{domain}"}}
+                    span {class:"engine-radio",aria_hidden:"true"}
+                }
+            }
+        }
+    }}
+}
+
+#[component]
+fn ThemePicker(item: Item) -> Element {
     let mut state = use_context::<Signal<State>>();
     let ui = state.read();
     let prefs = &ui.settings.ui;
     let l = ui.lang;
     rsx! {
-        h3 {class:"set-group","{l.t(\"Color & finish\")}"}
-        div {class:"set-card",div {class:"theme-picker",
+        div {class:"theme-picker",
+            Caption {label:item.label,hint:item.hint}
             div {class:"theme-line",span {class:"theme-caption","{l.t(\"Accent color\")}"}
-                div {class:"swatches",
+                div {class:"swatches",role:"group",aria_label:l.t("Accent color"),
                     for color in theme::PRESETS {
                         button {class:"swatch",class:if prefs.accent_color==color {"active"},style:"--swatch:{color}",
                             aria_label:l.t("Accent {color}").replace("{color}",color),aria_pressed:prefs.accent_color==color,
@@ -163,29 +277,39 @@ fn Appearance() -> Element {
                         span {class:"swatch-plus","+"}
                         input {r#type:"color",aria_label:l.t("Accent color"),value:"{prefs.accent_color}",onchange:move |e|state.write().save_preferences(|s|s.ui.accent_color=e.value())}
                     }
-                    span {class:"theme-hex","{prefs.accent_color}"}
+                    code {class:"theme-hex","{prefs.accent_color}"}
                 }
             }
-            div {class:"finish-cards",
+            div {class:"theme-line",span {class:"theme-caption","{l.t(\"Surface finish\")}"}
+            div {class:"finish-cards",role:"radiogroup",aria_label:l.t("Surface finish"),
                 for (finish,label) in [(SurfaceStyle::Matte,"Matte"),(SurfaceStyle::Glass,"Glass"),(SurfaceStyle::Pastel,"Pastel"),(SurfaceStyle::Ribbed,"Ribbed")]{
-                    button {class:"finish-card",class:if prefs.surface_style==finish {"active"},aria_pressed:prefs.surface_style==finish,
+                    button {class:"finish-card",class:if prefs.surface_style==finish {"active"},role:"radio",aria_checked:prefs.surface_style==finish,
                         onclick:move |_|state.write().save_preferences(|s|s.ui.surface_style=finish),
                         span {class:"finish-thumb {theme::surface(finish)}"}span {class:"finish-label","{l.t(label)}"}
                     }
                 }
-            }
+            }}
             if prefs.surface_style==SurfaceStyle::Pastel{
-                div {class:"segmented theme-seg",for (mode,label) in [(PastelMode::Light,"Light"),(PastelMode::Dark,"Dark")]{
+                div {class:"theme-line",span {class:"theme-caption","{l.t(\"Pastel base\")}"}
+                div {class:"segmented theme-seg",role:"group",aria_label:l.t("Pastel base"),for (mode,label) in [(PastelMode::Light,"Light"),(PastelMode::Dark,"Dark")]{
                     button {class:if prefs.pastel_mode==mode {"active"},aria_pressed:prefs.pastel_mode==mode,onclick:move |_|state.write().save_preferences(|s|s.ui.pastel_mode=mode),"{l.t(label)}"}
-                }}
+                }}}
             }
-        }}
-        h3 {class:"set-group","{l.t(\"Layout\")}"}
-        div {class:"set-card",
-            div {class:"layout-picker",span {class:"set-row-label","{l.t(\"Sidebar position\")}"}
-                div {class:"layout-cards",
+        }
+    }
+}
+
+#[component]
+fn LayoutPicker(item: Item) -> Element {
+    let mut state = use_context::<Signal<State>>();
+    let ui = state.read();
+    let prefs = &ui.settings.ui;
+    let l = ui.lang;
+    rsx! {
+            div {class:"layout-picker",Caption {label:item.label,hint:item.hint}
+                div {class:"layout-cards",role:"radiogroup",aria_label:l.t(item.label),
                     for (side,label,style) in [(SidebarSide::Top,"Top tabs","top"),(SidebarSide::Left,"Sidebar left","left"),(SidebarSide::Right,"Sidebar right","right")]{
-                        button {class:"layout-card",class:if prefs.sidebar_side==side {"active"},aria_pressed:prefs.sidebar_side==side,
+                        button {class:"layout-card",class:if prefs.sidebar_side==side {"active"},role:"radio",aria_checked:prefs.sidebar_side==side,
                             onclick:move |_|state.write().save_preferences(|s|s.ui.sidebar_side=side),
                             span {class:"layout-thumb {style}",
                                 span {class:"lt-side",span {class:"lt-pill on"}span {class:"lt-pill"}span {class:"lt-pill short"}}
@@ -196,34 +320,18 @@ fn Appearance() -> Element {
                     }
                 }
             }
-            for (label,value,(min,max)) in [("Sidebar width",prefs.sidebar_width,SIDEBAR_WIDTH_RANGE),("Toolbar height",prefs.toolbar_height,TOOLBAR_HEIGHT_RANGE),("Tab height",prefs.tab_height,TAB_HEIGHT_RANGE)]{
-                Row {label,
-                    input {class:"set-range",r#type:"range",min:"{min}",max:"{max}",value:"{value}",aria_label:l.t(label),
-                        oninput:move |e|if let Ok(v)=e.value().parse(){state.write().save_preferences(|p|match label{
-                            "Sidebar width"=>p.ui.sidebar_width=v,"Toolbar height"=>p.ui.toolbar_height=v,_=>p.ui.tab_height=v
-                        });}}
-                    b {class:"set-value","{value}px"}
-                }
-            }
-            Toggle {label:"Show the new tab button",hint:"Show the + button next to the tab list",on:prefs.show_new_tab_button,change:move |v|state.write().save_preferences(|p|p.ui.show_new_tab_button=v)}
-                    Toggle {label:"New tab button at the bottom",on:prefs.new_tab_button_bottom,change:move |v|state.write().save_preferences(|p|p.ui.new_tab_button_bottom=v)}
-            Toggle {label:"Always show tab close buttons",on:prefs.always_show_tab_close,change:move |v|state.write().save_preferences(|p|p.ui.always_show_tab_close=v)}
-            Toggle {label:"Show support button",hint:"Show the soft red heart button that opens the support page with Bitcoin and Ethereum addresses",on:prefs.show_support_button,change:move |v|state.write().save_preferences(|p|p.ui.show_support_button=v)}
-            Row {label:"Restore default layout",button {class:"btn",onclick:move |_|state.write().save_preferences(|p|p.ui=UiState::default()),"{l.t(\"Reset to defaults\")}"}}
-        }
     }
 }
 
 #[component]
-fn Widgets() -> Element {
+fn ShieldWidget() -> Element {
     let mut state = use_context::<Signal<State>>();
     let ui = state.read();
     let l = ui.lang;
     let enabled = ui.settings.adblock_enabled;
     let active = ui.shield_on();
     rsx! {
-        div {class:"set-card",
-            div {class:"shield-widget",class:if !ui.shield_on() {"off"},
+            div {class:"shield-widget",class:if !active {"off"},
                 div {class:"shield-widget-head",span {class:"widget-icon",Icon {name:"shield",size:17}}
                     div {class:"shield-widget-text",span {class:"set-row-label","{l.t(\"Shield\")}"}span {class:"set-row-hint",
                         if enabled {{ui.shield_status()}}else{"{l.t(\"Shield is paused everywhere\")}"}
@@ -243,8 +351,6 @@ fn Widgets() -> Element {
                         onclick:move |_|state.write().pick_element(),"{l.t(\"Block element…\")}"}
                 }
             }
-            Toggle {label:"Pin Shield to the sidebar",on:ui.settings.ui.sidebar_shield_widget,change:move |v|state.write().save_preferences(|s|s.ui.sidebar_shield_widget=v)}
-        }
     }
 }
 
@@ -304,15 +410,28 @@ async fn refresh_lists(state: Signal<State>) -> Result<()> {
 }
 
 #[component]
-fn Privacy() -> Element {
+fn NetworkSettings(item: Item) -> Element {
     let mut state = use_context::<Signal<State>>();
     let ui = state.read();
     let l = ui.lang;
     let prefs = &ui.settings;
-    let mut filters = use_signal(|| prefs.custom_filters.clone());
-    let mut url = use_signal(String::new);
     let mut endpoint = use_signal(|| prefs.network.doh_url.clone());
-    let mut refreshing = use_signal(|| false);
+    let mut editing = use_signal(|| false);
+    let mut invalid = use_signal(|| false);
+    let custom = editing() || prefs.network.doh_provider == DohProvider::Custom;
+    let mut commit = move || {
+        let value = bun_core::settings::normalize_doh_url(&endpoint());
+        if bun_automation::web_url(&value).is_err() {
+            invalid.set(true);
+            return;
+        }
+        state.write().save_preferences(|p| {
+            p.network.doh_url = value;
+            p.network.doh_provider = DohProvider::Custom;
+        });
+        editing.set(false);
+        invalid.set(false);
+    };
     let active = &ui.desktop.route.settings;
     let tor_hint = if std::env::var_os("BUN_TOR_DIR").is_some() {
         "Tor Expert Bundle · BUN_TOR_DIR"
@@ -353,15 +472,81 @@ fn Privacy() -> Element {
     let restart = prefs.network != *active;
     #[cfg(windows)]
     let restart = restart || ui.desktop.pages.restrict_cookies != prefs.block_third_party_cookies;
-    rsx! {
-        h3 {class:"set-group","{l.t(\"Shield\")}"}
-        div {class:"set-card",
-            Toggle {label:"Block ads & trackers",on:prefs.adblock_enabled,change:move |v|state.write().save_preferences(|s|s.adblock_enabled=v)}
-            div {class:"shield-config",
-                div {class:"set-row-text",
-                    span {class:"set-row-label","{l.t(\"Filter lists & My filters\")}"}
-                    span {class:"set-row-hint","{l.t(\"Bundled lists, your own uBlock-compatible rules, custom lists and the element picker\")}"}
+    rsx! {div {class:"network-card",
+        div {class:"network-head",
+            Caption {label:item.label,hint:item.hint}
+            button {class:"toggle",class:if prefs.network.doh_enabled {"on"},role:"switch",
+                aria_label:l.t(item.label),aria_checked:prefs.network.doh_enabled,
+                onclick:move |_|state.write().save_preferences(|p|{
+                    p.network.doh_enabled = !p.network.doh_enabled;
+                    if p.network.doh_enabled {p.network.tor_enabled=false;}
+                }),span {class:"toggle-knob"}
+            }
+        }
+        div {class:"network-grid",
+            label {class:"network-field",
+                span {class:"network-caption","{l.t(\"DNS-over-HTTPS provider\")}"}
+                select {class:"transfer-input network-select",aria_label:l.t("DNS-over-HTTPS provider"),
+                    value:if custom {"custom"}else{prefs.network.doh_provider.id()},disabled:!prefs.network.doh_enabled,
+                    onchange:move |e|{
+                        let provider=match e.value().as_str(){
+                            "cloudflare"=>DohProvider::Cloudflare,"google"=>DohProvider::Google,"custom"=>DohProvider::Custom,_=>DohProvider::Quad9
+                        };
+                        invalid.set(false);
+                        let draft = provider==DohProvider::Custom && state.read().settings.network.doh_url.is_empty();
+                        editing.set(draft);
+                        if !draft {state.write().save_preferences(|p|p.network.doh_provider=provider);}
+                    },
+                    option {value:"quad9","Quad9"}option {value:"cloudflare","Cloudflare"}option {value:"google","Google"}
+                    option {value:"custom","{l.t(\"Custom URL\")}"}
                 }
+            }
+            if prefs.network.doh_enabled && custom {
+                label {class:"network-field network-field-wide",
+                    span {class:"network-caption","{l.t(\"Custom DoH URL\")}"}
+                    input {class:"transfer-input",r#type:"url","data-doh-url":"true",dir:"ltr",spellcheck:"false",autocomplete:"off",
+                        aria_label:l.t("Custom DoH URL"),value:"{endpoint}",placeholder:"https://dns.example/dns-query",
+                        oninput:move |e|endpoint.set(e.value()),onblur:move |_|commit(),
+                        onkeydown:move |e|if e.key()==Key::Enter{e.prevent_default();commit();}}
+                }
+            }
+        }
+        if prefs.network.doh_enabled {
+            label {class:"transfer-check network-strict",
+                input {r#type:"checkbox",checked:prefs.network.doh_strict,onchange:move |e|state.write().save_preferences(|p|p.network.doh_strict=e.checked())}
+                "{l.t(\"Strict mode (never fall back to system DNS)\")}"
+            }
+            if custom && invalid() {span {class:"network-error",role:"alert",{l.t("Enter a valid https:// DoH URL")}}}
+        }
+        div {class:"network-status {status_class}",class:if prefs.network!=*active {"warn"},role:"status",
+            span {class:"network-dot",aria_hidden:"true"}
+            "{route}"
+        }
+        div {class:"tor-row",
+            Caption {label:"Tor · SOCKS5",hint:tor_hint}
+            button {class:"toggle",class:if prefs.network.tor_enabled {"on"},role:"switch",aria_label:"Tor · SOCKS5",
+                aria_checked:prefs.network.tor_enabled,onclick:move |_|state.write().save_preferences(|p|{
+                    p.network.tor_enabled = !p.network.tor_enabled;
+                    if p.network.tor_enabled {p.network.doh_enabled=false;}
+                }),span {class:"toggle-knob"}
+            }
+        }
+        if restart {div {class:"network-status warn",role:"status","{l.t(\"Restart Bun to apply network settings.\")}"}}
+    }}
+}
+
+#[component]
+fn FilterLists(item: Item) -> Element {
+    let mut state = use_context::<Signal<State>>();
+    let ui = state.read();
+    let l = ui.lang;
+    let prefs = &ui.settings;
+    let mut filters = use_signal(|| prefs.custom_filters.clone());
+    let mut url = use_signal(String::new);
+    let mut refreshing = use_signal(|| false);
+    rsx! {
+            div {class:"shield-config",
+                Caption {label:item.label,hint:item.hint}
                 span {class:"shield-section-title","{l.t(\"Filter lists\")}"}
                 div {class:"shield-lists",
                     for &(file,title) in LISTS{
@@ -402,67 +587,49 @@ fn Privacy() -> Element {
                     button {class:"btn",onclick:move |_|state.write().pick_element(),"{l.t(\"Block element\")}"}
                 }
             }
-        }
-        h3 {class:"set-group","{l.t(\"Privacy & Security\")}"}
-        div {class:"set-card",
-            if !cfg!(target_os="macos"){
-                Toggle {label:"Block third-party cookies",on:prefs.block_third_party_cookies,change:move |v|state.write().save_preferences(|s|s.block_third_party_cookies=v)}
-                Toggle {label:"Send tracking opt-out signals",on:prefs.send_dnt,change:move |v|state.write().save_preferences(|s|s.send_dnt=v)}
-                Row {label:"Site permissions",span {class:"set-status","{l.t(\"Blocked\")}" }}
-                Row {label:"WebRTC IP leaks",span {class:"set-status",if cfg!(windows) {"UDP · proxy"}else {"WebRTC · {l.t(\"Disabled\")}"}}}
-            } else {
-                Row {label:"Site permissions",span {"WKWebView"}}
-                Row {label:"Shield",span {"{l.t(\"Cosmetic filters only\")}" }}
+    }
+}
+
+#[component]
+fn PrivacySummary() -> Element {
+    let state = use_context::<Signal<State>>();
+    let ui = state.read();
+    let l = ui.lang;
+    rsx! {
+        h3 {class:"set-group","{l.t(\"privacy.summaryTitle\")}"}
+        div {class:"set-card privacy-card",
+            if ui.desktop.ephemeral {p {class:"privacy-ephemeral",role:"status","{l.t(\"Ephemeral profile — changes are discarded when Bun closes\")}"}}
+            p {class:"privacy-lead","{l.t(\"privacy.summaryLead\")}"}
+            div {class:"privacy-cols",
+                div {h4 {"{l.t(\"What Bun does\")}"}ul {
+                    if cfg!(target_os="macos") {
+                        li {"{l.t(\"Cosmetic filters only\")}"}
+                    }else{
+                        if ui.settings.adblock_enabled {li {"{l.t(\"Shield blocks ads and trackers using bundled filter lists and your own rules.\")}"}}
+                        if ui.settings.send_dnt {li {"{l.t(\"Send tracking opt-out signals\")} · DNT · Sec-GPC"}}
+                        li {"{l.t(\"Camera, microphone, geolocation and notification requests are denied by default.\")}"}
+                    }
+                }}
+                div {h4 {"{l.t(\"What Bun does not do\")}"}ul {
+                    li {"{l.t(\"No account, no telemetry, no crash reports and no cloud sync.\")}"}
+                    li {{l.t("No remote favicons: bookmark icons are fetched once and cached locally.")}}
+                    li {"{l.t(\"Bun never uploads your history, bookmarks, downloads or filter rules anywhere.\")}"}
+                }}
             }
-                Row {label:"Network & DNS",
-                    span {class:"network-status {status_class}",class:if prefs.network!=*active {"warn"},role:"status",
-                        span {class:"network-dot"}
-                        "{route}"
-                    }
-                }
-                Toggle {label:"Secure DNS (DoH)",on:prefs.network.doh_enabled,change:move |v|state.write().save_preferences(|p|{p.network.doh_enabled=v;if v{p.network.tor_enabled=false;}})}
-                if prefs.network.doh_enabled{
-                    Row {label:"DNS-over-HTTPS provider",
-                        select {class:"language-select",aria_label:l.t("DNS-over-HTTPS provider"),value:prefs.network.doh_provider.id(),
-                            onchange:move |e|state.write().save_preferences(|p|p.network.doh_provider=match e.value().as_str(){
-                                "cloudflare"=>DohProvider::Cloudflare,"google"=>DohProvider::Google,"custom"=>DohProvider::Custom,_=>DohProvider::Quad9
-                            }),
-                            option {value:"quad9","Quad9"}option {value:"cloudflare","Cloudflare"}option {value:"google","Google"}
-                            option {value:"custom",disabled:prefs.network.doh_url.is_empty(),"{l.t(\"Custom URL\")}"}
-                        }
-                    }
-                    Row {label:"Custom DoH URL",
-                        input {class:"transfer-input",aria_label:l.t("Custom DoH URL"),value:"{endpoint}",placeholder:"https://…/dns-query",oninput:move |e|endpoint.set(e.value())}
-                        button {class:"btn",disabled:bun_core::settings::normalize_doh_url(&endpoint()).is_empty(),
-                            onclick:move |_|state.write().save_preferences(|p|{p.network.doh_url=endpoint();p.network.doh_provider=DohProvider::Custom;}),"{l.t(\"Save\")}"}
-                    }
-                    Toggle {label:"Strict mode (never fall back to system DNS)",on:prefs.network.doh_strict,change:move |v|state.write().save_preferences(|p|p.network.doh_strict=v)}
-                }
-                Toggle {label:"Tor · SOCKS5",hint:tor_hint,on:prefs.network.tor_enabled,
-                    change:move |v|state.write().save_preferences(|p|{p.network.tor_enabled=v;if v{p.network.doh_enabled=false;}})}
-                if restart{
-                    div {class:"set-row",role:"status","{l.t(\"Restart Bun to apply network settings.\")}"}
-                }
-            Row {label:"Ephemeral profile",button {class:"btn",onclick:move |_|{
-                let result=std::env::current_exe().and_then(|exe|std::process::Command::new(exe).arg("--ephemeral").spawn());
-                if let Err(e)=result{state.write().error=e.to_string();}
-            },"{l.t(\"New Window\")}"}}
+            p {class:"privacy-limit",{l.t("DNS-over-HTTPS is handled by Bun's local router (Quad9 by default). It protects DNS queries but does not hide your IP address.")}}
         }
     }
 }
 
 #[component]
+fn Keys(label: &'static str, keys: &'static str) -> Element {
+    rsx! {Row {label,div {class:"keys",dir:"ltr",for key in keys.split_whitespace(){kbd {class:"key","{key}"}}}}}
+}
+
+#[component]
 fn Shortcuts() -> Element {
-    let l = use_context::<Signal<State>>().read().lang;
     rsx! {div {class:"set-card",
-        for &(label,keys) in KEYBOARD{
-            Row {label,div {class:"keys",dir:"ltr",for key in keys.split_whitespace(){kbd {class:"key","{key}"}}}}
-        }
-        Row {label:"Print",kbd {class:"key","Ctrl P"}}
-        Row {label:"Zoom",kbd {class:"key","Ctrl + / − / 0"}}
-        Row {label:"Bookmark this page",kbd {class:"key","Ctrl D"}}
-        Row {label:"Menu",kbd {class:"key","F10"}}
-        div {class:"set-row",span {class:"set-row-label","{l.t(\"Reopen closed tab\")}"}kbd {class:"key","Ctrl Shift T"}}
+        for &(label,keys) in KEYBOARD {Keys {label,keys}}
     }}
 }
 

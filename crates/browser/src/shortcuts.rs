@@ -90,4 +90,9 @@ pub const KEYBOARD: &[(&str, &str)] = &[
     ("Fullscreen", "F11"),
     ("Close panel / leave address field", "Esc"),
     ("Exit", "Alt F4"),
+    ("Print", "Ctrl P"),
+    ("Zoom", "Ctrl + / − / 0"),
+    ("Bookmark this page", "Ctrl D"),
+    ("Menu", "F10"),
+    ("Reopen closed tab", "Ctrl Shift T"),
 ];
