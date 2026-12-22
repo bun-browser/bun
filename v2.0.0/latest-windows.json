@@ -1,0 +1,7 @@
+{
+  "version": "2.0.0",
+  "url": "https://github.com/bun-browser/bun/releases/download/v2.0.0/BunSetup-2.0.0.exe",
+  "sha256": "749c3bed3ef432f9c0b09bbbd3367d02549f8f04008998832ee70dd0b4cccdc7",
+  "size": 9009758,
+  "notes": "Windows x64: WebView2 Runtime required. Back up your closed profile first. Bookmarks, history, settings and tabs will be imported. Sign in again and reinstall compatible extensions. Tor now requires a local service or bundle.\nПеред обновлением закройте Bun и сделайте копию профиля. Нужен WebView2. Потребуется заново войти на сайты и установить расширения."
+}

@@ -1,7 +1,7 @@
 {
-  "version": "1.0.0",
-  "url": "https://github.com/bun-browser/bun/releases/download/v1.0.0/BunSetup-1.0.0-linux-x86_64.run",
-  "sha256": "051e3ea1a64c1e170365181ee56e62d5ab316e1ef3a0d36663e35afb67fa823a",
-  "size": 15377486,
-  "notes": ""
+  "version": "2.0.0",
+  "url": "https://github.com/bun-browser/bun/releases/download/v2.0.0/BunSetup-2.0.0-linux-x86_64.run",
+  "sha256": "86e1e92e212e6dc22450e6dcebaa8d758d1470fd33e655840161841447736ad9",
+  "size": 21404136,
+  "notes": "Linux x64: install WebKitGTK 4.1 and back up your closed profile first. This update is for .run installations. For .deb, .rpm or AppImage use the matching GitHub download. Sign in to sites again and reinstall extensions. Tor now requires a local service or bundle.\nНужен WebKitGTK 4.1. Закройте Bun и сделайте копию профиля. Для .deb, .rpm и AppImage скачайте такой же пакет из релиза на GitHub. Потребуется заново войти на сайты."
 }
