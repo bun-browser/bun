@@ -54,11 +54,17 @@ impl State {
         transfer: Option<Box<dyn crate::download::PageDownload>>,
     ) {
         if self.desktop.automated {
-            self.error = "Automatic file downloads are disabled in MCP sessions".into();
+            self.error = self
+                .lang
+                .t("Automatic file downloads are disabled in MCP sessions")
+                .into();
             return;
         }
         if self.desktop.transferring.try_lock().is_err() {
-            self.error = "Finish the profile transfer before starting a download".into();
+            self.error = self
+                .lang
+                .t("Finish the profile transfer before starting a download")
+                .into();
             return;
         }
         let suggested = suggested_name(&hint);
@@ -100,7 +106,10 @@ impl State {
             rfd::FileDialog::new().set_file_name(name).save_file()
         } else {
             candidate.or_else(|| {
-                self.error = "No available filename in the downloads folder".into();
+                self.error = self
+                    .lang
+                    .t("No available filename in the downloads folder")
+                    .into();
                 None
             })
         };
@@ -128,7 +137,7 @@ impl State {
         };
         let path = Path::new(&item.path);
         if !path.is_absolute() || !path.is_file() {
-            self.error = "File unavailable".into();
+            self.error = self.lang.t("File unavailable").into();
             return;
         }
         let result = if folder {

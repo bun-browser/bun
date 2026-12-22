@@ -6,6 +6,27 @@ use bun_browser::{
 use bun_core::settings::SUPPORTED_LANGUAGES;
 
 #[test]
+fn download_help_and_errors_are_localized_for_every_supported_language() {
+    for code in SUPPORTED_LANGUAGES {
+        let l = Language::new(code);
+        let help = l.t("docs.library.p2");
+        for platform in ["Windows", "Linux"] {
+            assert!(help.contains(platform), "{code}: missing {platform} limits");
+        }
+        for key in [
+            "Automatic file downloads are disabled in MCP sessions",
+            "Finish the profile transfer before starting a download",
+            "No available filename in the downloads folder",
+            "File unavailable",
+        ] {
+            if code != "en" {
+                assert_ne!(l.t(key), key, "{code}: missing download error");
+            }
+        }
+    }
+}
+
+#[test]
 fn language_selection_resolves_local_catalogues_and_searches_translated_settings() {
     for code in SUPPORTED_LANGUAGES {
         let l = Language::new(code);

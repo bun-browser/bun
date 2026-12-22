@@ -499,6 +499,7 @@ async fn network_controls(mut state: Signal<State>, window: &DesktopContext) {
     )
     .await;
     assert!(state.read().settings.custom_lists.is_empty());
+    until(window, "q('[aria-describedby=\"shield-refresh-hint\"]')?.disabled && q('#shield-refresh-hint')?.textContent.includes('added and enabled')").await;
     click(window, ".alert").await;
 }
 
@@ -722,7 +723,7 @@ async fn cancel_page_download(state: Signal<State>, win: &DesktopContext) {
     until(win, "!q('.library-window')").await;
 }
 
-async fn page_download(state: Signal<State>, win: &DesktopContext, generated: bool) {
+async fn page_download(mut state: Signal<State>, win: &DesktopContext, generated: bool) {
     let desktop = state.read().desktop.clone();
     let (name, action, expected) = if generated {
         std::fs::write(desktop.db.root.join("local.txt"), "keep").unwrap();
@@ -768,6 +769,14 @@ async fn page_download(state: Signal<State>, win: &DesktopContext, generated: bo
             std::fs::read_to_string(desktop.db.root.join("local.txt")).unwrap(),
             "keep"
         );
+        std::fs::remove_file(desktop.db.root.join(name)).unwrap();
+        state.write().save_preferences(|p| p.language = "ru".into());
+        until(win, "q('.bun')?.lang==='ru'").await;
+        click(win, ".download-row .download-actions .primary").await;
+        until(win, "q('.alert')?.title==='Файл недоступен'").await;
+        click(win, ".alert").await;
+        state.write().save_preferences(|p| p.language = "en".into());
+        until(win, "q('.bun')?.lang==='en' && !q('.alert')").await;
     }
     click(win, ".library-window .panel-close").await;
     until(win, "!q('.library-window') && !q('.tab-glyph.spinning')").await;
@@ -893,6 +902,7 @@ pub(super) async fn exercise(mut state: Signal<State>) {
         if *section == Section::Help {
             until(&win, "all('.help-chip').length===15 && all('.help-section').length===15 && all('.help-chip').every((b,i)=>b.textContent===all('.help-section h3')[i]?.textContent) && !q('.set-scroll').textContent.includes('docs.')").await;
             until(&win, "q('#help-report')?.textContent.includes('Copy diagnostics') && !q('#help-report').textContent.includes('profile path')").await;
+            until(&win, "q('#help-library')?.textContent.includes('Linux supports cancellation only') && q('#help-shield')?.textContent.includes('added and enabled')").await;
             click(&win, ".help-chip:nth-of-type(13)").await;
             until(
                 &win,

@@ -48,8 +48,7 @@ pub const DEFAULT_ACCENT_COLOR: &str = "#9db8ff";
 /// Default UI language: follow the operating system locale.
 pub const DEFAULT_LANGUAGE: &str = "system";
 
-/// The 30 supported UI/documentation locales (the 30 most widely used
-/// languages of the world, matching `assets/locales`).
+/// Interface and guide locales, matching the catalogues in `assets/locales`.
 pub const SUPPORTED_LANGUAGES: [&str; 30] = [
     "en", "zh-CN", "hi", "es", "ar", "fr", "bn", "ru", "pt-BR", "ur", "id", "de", "ja", "sw", "mr",
     "te", "tr", "ta", "ko", "vi", "fa", "it", "th", "pl", "uk", "nl", "ms", "fil", "gu", "kn",

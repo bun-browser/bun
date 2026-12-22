@@ -586,13 +586,14 @@ fn FilterLists(item: Item) -> Element {
                         disabled:refreshing(),spellcheck:"false",autocomplete:"off",aria_label:l.t("Custom list URL"),
                         oninput:move |e|url.set(e.value()),onkeydown:move |e|if e.key()==Key::Enter {e.prevent_default();add();}}
                     button {class:"btn",disabled:refreshing()||url.read().trim().is_empty(),onclick:move |_|add(),"{l.t(\"Add list\")}"}
-                    button {class:"btn",disabled:refreshing()||!prefs.custom_lists.iter().any(|i|i.enabled),onclick:move |_|async move{
+                    button {class:"btn",aria_describedby:"shield-refresh-hint",disabled:refreshing()||!prefs.custom_lists.iter().any(|i|i.enabled),onclick:move |_|async move{
                         refreshing.set(true);
                         let result=refresh_lists(state).await;
                         state.write().record(result);
                         refreshing.set(false);
                     },"{l.t(\"Refresh lists\")}"}
                 }
+                span {class:"set-row-hint",id:"shield-refresh-hint",{l.t("shield.refreshHint")}}
                 span {class:"shield-section-title","{l.t(\"My filters\")}"}
                 textarea {class:"shield-textarea",aria_label:l.t("My filters"),value:"{filters}",dir:"ltr",spellcheck:"false",oninput:move |e|filters.set(e.value())}
                 div {class:"shield-picker-row",
@@ -625,7 +626,7 @@ fn PrivacySummary() -> Element {
                 }}
                 div {h4 {"{l.t(\"What Bun does not do\")}"}ul {
                     li {"{l.t(\"No account, no telemetry, no crash reports and no cloud sync.\")}"}
-                    li {{l.t("No remote favicons: bookmark icons are fetched once and cached locally.")}}
+                    li {{l.t("privacy.bookmarkIcons")}}
                     li {"{l.t(\"Bun never uploads your history, bookmarks, downloads or filter rules anywhere.\")}"}
                 }}
             }
@@ -703,8 +704,12 @@ fn HelpCard(section: &'static str, paragraphs: usize) -> Element {
                 p {"F11 · {l.t(\"Fullscreen\")} · Esc"}
             }
             if section=="shield" {
+                p {{l.t("shield.refreshHint")}}
                 p {"{l.t(\"Widgets\")} → {l.t(\"Shield\")} → {l.t(\"Pause on this site\")} / {l.t(\"Pause everywhere\")}"}
                 p {class:"help-note","{l.t(\"Click an element on the active page to hide it and add a cosmetic rule to My filters.\")}"}
+            }
+            if section=="library" {
+                p {class:"help-note",{l.t("privacy.bookmarkIcons")}}
             }
             if section=="privacy" {
                 p {{l.t("Bun is a quiet, fast browser with privacy on by default: no account, no telemetry and no cloud sync.")}}
