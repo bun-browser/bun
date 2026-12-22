@@ -1,13 +1,22 @@
-# Bun Browser 2.0.0: установка и обновление
+# Bun Browser 2.0.1: установка и обновление
 
 Готовые сборки доступны для Windows и Linux на компьютерах с процессором
-x86_64. Собирать браузер из исходников не нужно. [Все файлы выпуска](https://github.com/bun-browser/bun/releases/tag/v2.0.0).
+x86_64. Собирать браузер из исходников не нужно. [Все файлы выпуска](https://github.com/bun-browser/bun/releases/tag/v2.0.1).
+
+## Если у вас Bun 2.0.0
+
+В Windows откройте «Настройки» → «О Bun» → «Проверить обновления».
+Скачайте установщик, закройте Bun и запустите скачанный файл.
+В Linux выберите [пакет того же формата](#linux-x64), что и при установке.
+Для `.run` при необходимости снова разрешите выполнение файла.
+После обновления нажмите на сердце рядом с закладками. В разделе поддержки
+появится USDT. Для перевода используйте только сеть BNB Smart Chain (BEP-20).
 
 ## Если у вас Bun 1.0
 
 **Linux: ошибка `libcef.so` при запуске.** Во всех четырёх пакетах Bun 1.0.0
 для Linux отсутствует эта библиотека. Если браузер не открывается, встроенное
-обновление тоже недоступно. Сохраните копию профиля и [установите Bun 2.0.0
+обновление тоже недоступно. Сохраните копию профиля и [установите Bun 2.0.1
 вручную](#linux-x64). Для Bun 2 нужен системный WebKitGTK 4.1. Скачивать
 `libcef.so` отдельно не нужно.
 
@@ -47,7 +56,7 @@ x86_64. Собирать браузер из исходников не нужн�
 
 ## Windows 10 и 11 x64
 
-1. Скачайте [BunSetup-2.0.0.exe](https://github.com/bun-browser/bun/releases/download/v2.0.0/BunSetup-2.0.0.exe).
+1. Скачайте [BunSetup-2.0.1.exe](https://github.com/bun-browser/bun/releases/download/v2.0.1/BunSetup-2.0.1.exe).
 2. Запустите установщик. Приложение устанавливается для текущего пользователя.
 3. Откройте **Bun** из меню «Пуск». Если браузер сообщает об отсутствии WebView2,
    установите [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
@@ -58,31 +67,31 @@ x86_64. Собирать браузер из исходников не нужн�
 позволяют менеджеру пакетов установить зависимости. Откройте терминал
 в папке загрузок и выполните команду для выбранного файла.
 
-- [Debian 12 и совместимые системы](https://github.com/bun-browser/bun/releases/download/v2.0.0/bun_2.0.0_amd64.deb):
-  `sudo apt install ./bun_2.0.0_amd64.deb`
-- [Системы с RPM и DNF](https://github.com/bun-browser/bun/releases/download/v2.0.0/bun-2.0.0-1.x86_64.rpm):
-  `sudo dnf install ./bun-2.0.0-1.x86_64.rpm`
+- [Debian 12 и совместимые системы](https://github.com/bun-browser/bun/releases/download/v2.0.1/bun_2.0.1_amd64.deb):
+  `sudo apt install ./bun_2.0.1_amd64.deb`
+- [Системы с RPM и DNF](https://github.com/bun-browser/bun/releases/download/v2.0.1/bun-2.0.1-1.x86_64.rpm):
+  `sudo dnf install ./bun-2.0.1-1.x86_64.rpm`
 
 Для установки без прав администратора подготовьте
 [системные библиотеки](DEVELOPMENT.md#prerequisites), скачайте
-[BunSetup-2.0.0-linux-x86_64.run](https://github.com/bun-browser/bun/releases/download/v2.0.0/BunSetup-2.0.0-linux-x86_64.run)
+[BunSetup-2.0.1-linux-x86_64.run](https://github.com/bun-browser/bun/releases/download/v2.0.1/BunSetup-2.0.1-linux-x86_64.run)
 и выполните:
 
 ```text
-chmod +x BunSetup-2.0.0-linux-x86_64.run
-./BunSetup-2.0.0-linux-x86_64.run
+chmod +x BunSetup-2.0.1-linux-x86_64.run
+./BunSetup-2.0.1-linux-x86_64.run
 ```
 
 Затем откройте Bun в меню приложений. Файл `.run` запускается напрямую.
 Для запуска без установки скачайте
-[AppImage](https://github.com/bun-browser/bun/releases/download/v2.0.0/Bun-2.0.0-x86_64.AppImage),
+[AppImage](https://github.com/bun-browser/bun/releases/download/v2.0.1/Bun-2.0.1-x86_64.AppImage),
 разрешите выполнение файла в его свойствах и откройте его.
 
 ## Как проверить файл
 
 У сборок нет цифровой подписи. Сверьте контрольную сумму скачанного файла
-с соответствующей строкой в [SHA256SUMS](https://github.com/bun-browser/bun/releases/download/v2.0.0/SHA256SUMS).
-В Windows используйте `Get-FileHash .\BunSetup-2.0.0.exe -Algorithm SHA256`
+с соответствующей строкой в [SHA256SUMS](https://github.com/bun-browser/bun/releases/download/v2.0.1/SHA256SUMS).
+В Windows используйте `Get-FileHash .\BunSetup-2.0.1.exe -Algorithm SHA256`
 в PowerShell, в Linux — `sha256sum ИМЯ_ФАЙЛА`. Если значения расходятся,
 не запускайте файл.
 

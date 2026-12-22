@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/bun-browser/bun/releases/download/v2.0.0/BunSetup-2.0.0.exe"><img src="docs/assets/btn-windows.svg" alt="Download Bun 2.0.0 for Windows x64" height="60"></a>
+  <a href="https://github.com/bun-browser/bun/releases/download/v2.0.1/BunSetup-2.0.1.exe"><img src="docs/assets/btn-windows.svg" alt="Download Bun 2.0.1 for Windows x64" height="60"></a>
   &nbsp;&nbsp;
   <a href="#linux"><img src="docs/assets/btn-linux.svg" alt="Install Bun on Linux x64" height="60"></a>
 </p>
@@ -29,7 +29,8 @@
   <a href="#get-bun"><b>All downloads</b></a> ·
   <a href="#updating-from-bun-10"><b>Update from 1.0</b></a> ·
   <a href="docs/INSTALL.ru.md"><b>Установка на русском</b></a> ·
-  <a href="https://github.com/bun-browser/bun/releases/tag/v2.0.0">Release notes</a>
+  <a href="https://github.com/bun-browser/bun/releases/tag/v2.0.1">Release notes</a> ·
+  <a href="#support-bun">Support Bun</a>
 </p>
 
 <div align="center">
@@ -102,26 +103,26 @@ or right. In **Widgets**, pin Shield to see how many requests it blocked.
 
 ## Get Bun
 
-**[Bun 2.0.0](https://github.com/bun-browser/bun/releases/tag/v2.0.0)** ·
+**[Bun 2.0.1](https://github.com/bun-browser/bun/releases/tag/v2.0.1)** ·
 [Установка и обновление на русском](docs/INSTALL.ru.md)
 
-These are unsigned builds. Check the [SHA-256 sums](https://github.com/bun-browser/bun/releases/download/v2.0.0/SHA256SUMS)
+These are unsigned builds. Check the [SHA-256 sums](https://github.com/bun-browser/bun/releases/download/v2.0.1/SHA256SUMS)
 before launching. See [platform coverage](docs/DEVELOPMENT.md#platforms).
 
 ### Windows
 
-<a href="https://github.com/bun-browser/bun/releases/download/v2.0.0/BunSetup-2.0.0.exe"><img src="docs/assets/btn-windows.svg" alt="Download Bun 2.0.0 for Windows x64" height="56"></a>
+<a href="https://github.com/bun-browser/bun/releases/download/v2.0.1/BunSetup-2.0.1.exe"><img src="docs/assets/btn-windows.svg" alt="Download Bun 2.0.1 for Windows x64" height="56"></a>
 
-On Windows 10 or 11 x64, run [BunSetup-2.0.0.exe](https://github.com/bun-browser/bun/releases/download/v2.0.0/BunSetup-2.0.0.exe). The installer works without
+On Windows 10 or 11 x64, run [BunSetup-2.0.1.exe](https://github.com/bun-browser/bun/releases/download/v2.0.1/BunSetup-2.0.1.exe). The installer works without
 administrator rights. Bun requires the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 
 ### Linux
 
 | Platform | Download and install |
 | --- | --- |
-| Debian 12 / compatible x64 desktops | Download the [Debian package](https://github.com/bun-browser/bun/releases/download/v2.0.0/bun_2.0.0_amd64.deb) and run `sudo apt install ./bun_2.0.0_amd64.deb` in the download folder. |
-| RPM-based Linux x64 | Download the [RPM package](https://github.com/bun-browser/bun/releases/download/v2.0.0/bun-2.0.0-1.x86_64.rpm) and run `sudo dnf install ./bun-2.0.0-1.x86_64.rpm`. |
-| Linux x64, per user | Download the [native installer](https://github.com/bun-browser/bun/releases/download/v2.0.0/BunSetup-2.0.0-linux-x86_64.run) or [AppImage](https://github.com/bun-browser/bun/releases/download/v2.0.0/Bun-2.0.0-x86_64.AppImage). |
+| Debian 12 / compatible x64 desktops | Download the [Debian package](https://github.com/bun-browser/bun/releases/download/v2.0.1/bun_2.0.1_amd64.deb) and run `sudo apt install ./bun_2.0.1_amd64.deb` in the download folder. |
+| RPM-based Linux x64 | Download the [RPM package](https://github.com/bun-browser/bun/releases/download/v2.0.1/bun-2.0.1-1.x86_64.rpm) and run `sudo dnf install ./bun-2.0.1-1.x86_64.rpm`. |
+| Linux x64, per user | Download the [native installer](https://github.com/bun-browser/bun/releases/download/v2.0.1/BunSetup-2.0.1-linux-x86_64.run) or [AppImage](https://github.com/bun-browser/bun/releases/download/v2.0.1/Bun-2.0.1-x86_64.AppImage). |
 
 All Linux packages use the **system WebKitGTK 4.1** runtime. See
 [runtime packages](docs/DEVELOPMENT.md#prerequisites) before using the per-user
@@ -129,19 +130,19 @@ installer or AppImage. For an installation without root, run these commands
 in the download folder:
 
 ```text
-chmod +x BunSetup-2.0.0-linux-x86_64.run
-./BunSetup-2.0.0-linux-x86_64.run
+chmod +x BunSetup-2.0.1-linux-x86_64.run
+./BunSetup-2.0.1-linux-x86_64.run
 ```
 
 Open Bun from the applications menu. The installer writes to `~/.local/opt/bun`
 and adds `~/.local/bin/bun-browser` if available. To run without installing,
-make `Bun-2.0.0-x86_64.AppImage` executable and open it instead.
+make `Bun-2.0.1-x86_64.AppImage` executable and open it instead.
 
 ## Updating from Bun 1.0
 
 **Linux: `libcef.so` missing at startup?** All four Linux packages published
 for 1.0.0 lack this library. If Bun cannot start, its updater cannot run.
-Back up your profile and [install the matching 2.0.0 package](#linux)
+Back up your profile and [install the matching 2.0.1 package](#linux)
 directly. Bun 2 uses system WebKitGTK 4.1 and does not require CEF.
 
 1. Save your work, finish downloads and **back up the profile with Bun closed**.
@@ -272,6 +273,44 @@ registers HTTP and HTTPS handlers for the current user. `bun-browser --set-defau
 also requests selection. This is available from **Settings → About → Default
 browser**. Windows and macOS require confirmation in system settings. See
 [OS-specific behavior](docs/DEVELOPMENT.md#default-browser-registration).
+
+## Support Bun
+
+You can donate using the addresses below, the [website](https://bun-browser.bun-browser.workers.dev/#support)
+or the heart button in Bun 2.0.1. Each QR code contains just the address.
+Select the network in your wallet before sending.
+
+### USDT · BNB Smart Chain (BEP-20)
+
+**Send USDT only via BNB Smart Chain (BEP-20).** The Ethereum address below is for ETH.
+
+<img src="assets/support/usdt-bep20-qr.png" width="164" alt="USDT address on BNB Smart Chain (BEP-20)">
+
+```text
+0x14a7f48dbc93322d9CcB93B7d79d7Be079a3D2f5
+```
+
+<details>
+<summary>Bitcoin (BTC)</summary>
+
+<img src="assets/support/bitcoin-qr.png" width="164" alt="Bitcoin address QR code">
+
+```text
+bc1qa3m59rqdjmp9h9tqs0x9xvllm496qlmmkdqf6q
+```
+
+</details>
+
+<details>
+<summary>Ethereum (ETH)</summary>
+
+<img src="assets/support/ethereum-qr.png" width="164" alt="Ethereum address QR code">
+
+```text
+0x1c3845135961be92b7586c32751B729B5d558fa3
+```
+
+</details>
 
 [Development](docs/DEVELOPMENT.md) · [Release build](docs/RELEASING.md) ·
 [Third-party notices](LICENSES.txt) · [Report a security issue](SECURITY.md)
