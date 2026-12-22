@@ -661,7 +661,8 @@ fn Popup() -> Element {
 #[component]
 fn Support() -> Element {
     let mut state = use_context::<Signal<State>>();
-    let mut copied = use_signal(|| "");
+    let notice = use_signal(|| None::<super::CopyNotice>);
+    let copied = notice().map(|message| message.key);
     let l = state.read().lang;
     rsx! {
         div {class:"donate-page",div {class:"donate-inner",
@@ -682,11 +683,9 @@ fn Support() -> Element {
                         }
                         img {class:"support-qr",src:qr,alt:"{name} QR"}
                         code {class:"support-address",dir:"ltr","{address}"}
-                        button {class:"btn support-copy",onclick:move |_|{
-                            match arboard::Clipboard::new().and_then(|mut c|c.set_text(address)){
-                                Ok(())=>copied.set(ticker),Err(e)=>state.write().error=e.to_string()
-                            }
-                        },if copied()==ticker {"{l.t(\"Copied\")}"}else{"{l.t(\"Copy address\")}"}}
+                        button {class:"btn support-copy",class:if copied==Some(ticker) {"copied"},
+                            onclick:move |_|state.write().record(super::copy_text(address,notice,ticker,1600)),
+                            if copied==Some(ticker) {"{l.t(\"Copied\")}"}else{"{l.t(\"Copy address\")}"}}
                     }
                 }
             }

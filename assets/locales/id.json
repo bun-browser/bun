@@ -412,7 +412,7 @@
   "docs.library.title": "Bookmark, Riwayat & Unduhan",
   "docs.privacy.p2": "Mulai Bun dengan --ephemeral (atau --private) untuk menggunakan profil sementara yang dihapus saat keluar; ekstensi dinonaktifkan dalam sesi sementara dan snapshot penuh tidak dapat diekspor atau diimpor.",
   "docs.privacy.title": "Privasi & Keamanan",
-  "docs.report.p1": "Buka Pengaturan → Tentang dan tekan Salin diagnostik; tempel versi yang disalin, mesin, jalur profil, dan daftar ekstensi ke laporan Anda. Diagnostik tidak pernah menyertakan URL, kata sandi, atau token.",
+  "docs.report.p1": "Buka Pengaturan → Tentang Bun lalu pilih Salin diagnostik. Periksa teks sebelum menambahkannya ke laporan Anda. Teks ini memuat nama ekstensi yang terpasang.",
   "docs.report.title": "Melaporkan masalah",
   "docs.search.title": "Mesin pencari",
   "docs.shield.p1": "Shield adalah pemblokir konten bawaan. Itu menggunakan daftar filter bawaan (daftar EasyList, EasyPrivacy, dan uBlock Origin), mendukung aturan kompatibel uBlock/AdBlock di Filter saya, daftar filter jarak jauh khusus (.txt) dan pemilih elemen.",

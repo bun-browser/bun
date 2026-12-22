@@ -194,7 +194,7 @@ fn Setting(item: Item, choose: EventHandler<Section>) -> Element {
         Filters => rsx! {Row {label,hint,span {class:"set-status",
             if cfg!(target_os="macos") {"{l.t(\"Cosmetic filters only\")}"}
             else if !prefs.adblock_enabled {"{l.t(\"Disabled\")}"}
-            else { {format!("{} / {}", LISTS.iter().filter(|(file,_)| !prefs.disabled_lists.iter().any(|d| d==file)).count(), LISTS.len())} }
+            else { {format!("{} / {}", enabled_lists(&prefs.disabled_lists), LISTS.len())} }
         }}},
         Ephemeral => rsx! {Row {label,hint,button {class:"btn",onclick:move |_|{
             let result=std::env::current_exe().and_then(|exe|std::process::Command::new(exe).arg("--ephemeral").spawn());
@@ -753,12 +753,14 @@ fn HelpCard(section: &'static str, paragraphs: usize) -> Element {
     }
 }
 
-#[component]
-fn About() -> Element {
-    let mut state = use_context::<Signal<State>>();
-    let ui = state.read();
-    let l = ui.lang;
-    let version = env!("CARGO_PKG_VERSION");
+fn enabled_lists(disabled: &[String]) -> usize {
+    LISTS
+        .iter()
+        .filter(|(file, _)| !disabled.iter().any(|d| d == file))
+        .count()
+}
+
+fn engine_label() -> String {
     let engine = if cfg!(windows) {
         "WebView2"
     } else if cfg!(target_os = "linux") {
@@ -766,22 +768,60 @@ fn About() -> Element {
     } else {
         "WKWebView"
     };
-    let runtime = use_hook(|| wry::webview_version().unwrap_or_default());
-    let engine = format!("{engine} {runtime}");
-    let origin = ui.desktop.service.origin();
-    let mut licenses = use_signal(|| false);
-    let mut status = use_signal(String::new);
-    let diagnostics = format!(
-        "Bun {version} · {engine} · {} {}\n{}\n{}",
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-        ui.desktop.db.root.display(),
-        ui.extensions
+    let runtime = wry::webview_version().unwrap_or_default();
+    format!("{engine} {runtime}")
+}
+
+pub(super) async fn diagnostics(state: Signal<State>) -> Result<String> {
+    // Query only the trusted shell. Omit profile paths, tab URLs and filter
+    // contents from text that a user may paste into a public issue.
+    let agent = document::eval("return navigator.userAgent")
+        .join::<String>()
+        .await?;
+    let ui = state.read();
+    let settings = &ui.settings;
+    let mut extensions = ui.extensions.len().to_string();
+    if !ui.extensions.is_empty() {
+        let names = ui
+            .extensions
             .iter()
             .map(|e| e.name.as_str())
             .collect::<Vec<_>>()
-            .join(", ")
-    );
+            .join(", ");
+        extensions.push_str(&format!(" ({})", names.replace(char::is_control, " ")));
+    }
+    Ok(format!(
+        "Bun {}\nEngine: {}\nInterface: Dioxus Desktop · Rust · adblock-rust\n\
+         Language: {} ({})\nEphemeral: {}\nShield: {} · {}/{} lists · {} custom lists\n\
+         Extensions: {extensions}\nPlatform: {} {}\nUser agent: {agent}",
+        env!("CARGO_PKG_VERSION"),
+        engine_label(),
+        settings.language,
+        ui.lang.code(),
+        if ui.desktop.ephemeral { "yes" } else { "no" },
+        if settings.adblock_enabled {
+            "on"
+        } else {
+            "off"
+        },
+        enabled_lists(&settings.disabled_lists),
+        LISTS.len(),
+        settings.custom_lists.len(),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    ))
+}
+
+#[component]
+fn About() -> Element {
+    let mut state = use_context::<Signal<State>>();
+    let ui = state.read();
+    let l = ui.lang;
+    let version = env!("CARGO_PKG_VERSION");
+    let engine = use_hook(engine_label);
+    let origin = ui.desktop.service.origin();
+    let mut licenses = use_signal(|| false);
+    let notice = use_signal(|| None::<super::CopyNotice>);
     rsx! {
         div {class:"about-hero",
             div {class:"about-logo",img {src:theme::LOGO.as_str(),alt:"Bun"}}
@@ -806,13 +846,13 @@ fn About() -> Element {
                 let result=std::fs::create_dir_all(&path).and_then(|_|open::that(path));
                 ui.record(result.map_err(Into::into));
             },"{l.t(\"Open logs folder\")}"}
-            button {class:"btn",onclick:move |_|match arboard::Clipboard::new().and_then(|mut c|c.set_text(diagnostics.clone())){
-                Ok(())=>status.set(l.t("Copied").into()),Err(e)=>state.write().error=e.to_string()
-            },"{l.t(\"Copy diagnostics\")}"}
+            button {class:"btn copy-diagnostics",onclick:move |_|async move {
+                let result = diagnostics(state).await.and_then(|text| super::copy_text(&text, notice, "Diagnostics copied", 1800));
+                state.write().record(result);
+            },{l.t(notice().map_or("Copy diagnostics", |message|message.key))}}
             button {class:"btn",onclick:move |_|licenses.toggle(),"{l.t(\"Open-source licenses\")}"}
             button {class:"btn",onclick:move |_|state.write().support(),"{l.t(\"Support Bun\")}"}
         }
-        p {role:"status","{status}"}
         if licenses(){pre {white_space:"pre-wrap",user_select:"text",{include_str!("../../../../LICENSES.txt")}}}
     }
 }

@@ -412,7 +412,7 @@
   "docs.library.title": "Lesezeichen, Verlauf & Downloads",
   "docs.privacy.p2": "Starten Sie Bun mit --ephemeral (oder --private), um ein temporäres Profil zu verwenden, das beim Beenden gelöscht wird; Erweiterungen sind in ephemeren Sitzungen deaktiviert und vollständige Snapshots können nicht exportiert oder importiert werden.",
   "docs.privacy.title": "Datenschutz & Sicherheit",
-  "docs.report.p1": "Öffnen Sie Einstellungen → Über und drücken Sie Diagnosen kopieren; fügen Sie die kopierte Version, Engine, Profilpfad und Erweiterungsliste in Ihren Bericht ein. Diagnosen enthalten niemals URLs, Passwörter oder Tokens.",
+  "docs.report.p1": "Öffnen Sie Einstellungen → Über Bun und wählen Sie „Diagnose kopieren“. Prüfen Sie den Text, bevor Sie ihn in Ihren Bericht einfügen. Er enthält die Namen der installierten Erweiterungen.",
   "docs.report.title": "Ein Problem melden",
   "docs.search.title": "Suchmaschinen",
   "docs.shield.p1": "Shield ist der integrierte Inhaltsblocker. Er verwendet gebündelte Filterlisten (EasyList, EasyPrivacy und uBlock Origin Listen), unterstützt uBlock/AdBlock-kompatible Regeln in Meine Filter, benutzerdefinierte entfernte Filterlisten (.txt) und einen Elementauswähler.",

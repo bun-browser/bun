@@ -412,7 +412,7 @@
   "docs.library.title": "Bladwijzers, Geschiedenis & Downloads",
   "docs.privacy.p2": "Start Bun met --ephemeral (of --private) om een tijdelijk profiel te gebruiken dat bij afsluiten wordt verwijderd; extensies zijn uitgeschakeld in tijdelijke sessies en volledige snapshots kunnen niet worden geëxporteerd of geïmporteerd.",
   "docs.privacy.title": "Privacy & Beveiliging",
-  "docs.report.p1": "Open Instellingen → Over en druk op Diagnose kopiëren; plak de gekopieerde versie, engine, profielpad en extensielijst in je rapport. Diagnostische gegevens bevatten nooit URL's, wachtwoorden of tokens.",
+  "docs.report.p1": "Open Instellingen → Over Bun en kies Diagnostiek kopiëren. Controleer de tekst voordat je deze aan je melding toevoegt. De namen van geïnstalleerde extensies staan erin.",
   "docs.report.title": "Een probleem melden",
   "docs.search.title": "Zoekmachines",
   "docs.shield.p1": "Shield is de ingebouwde inhoudsblokkeerder. Het gebruikt meegeleverde filterlijsten (EasyList, EasyPrivacy en uBlock Origin lijsten), ondersteunt uBlock/AdBlock-compatibele regels in Mijn filters, aangepaste externe filterlijsten (.txt) en een elementkiezer.",

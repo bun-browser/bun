@@ -412,7 +412,7 @@
   "docs.library.title": "书签、历史记录与下载",
   "docs.privacy.p2": "使用 --ephemeral（或 --private）启动 Bun 可使用临时配置文件，该配置文件在退出时被删除；在临时会话中扩展被禁用，完整快照无法导出或导入。",
   "docs.privacy.title": "隐私与安全",
-  "docs.report.p1": "打开设置 → 关于，然后按复制诊断信息；将复制的版本、引擎、配置文件路径和扩展列表粘贴到您的报告中。诊断信息从不包含网址、密码或令牌。",
+  "docs.report.p1": "打开“设置”→“关于 Bun”，选择“复制诊断信息”。文本中包含已安装的扩展程序名称，请在添加到报告之前检查内容。",
   "docs.report.title": "报告问题",
   "docs.search.title": "搜索引擎",
   "docs.shield.p1": "Shield 是内置内容拦截器。它使用捆绑的过滤列表（EasyList、EasyPrivacy 和 uBlock Origin 列表），支持 My filters 中与 uBlock/AdBlock 兼容的规则、自定义远程过滤列表（.txt）和元素选择器。",

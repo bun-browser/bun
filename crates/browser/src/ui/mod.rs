@@ -44,6 +44,36 @@ use actions::{Grip, Panel};
 pub use language::{Language, Section};
 use windows::{Change, Desktop};
 
+#[derive(Clone, Copy)]
+struct CopyNotice {
+    key: &'static str,
+    timer: dioxus::dioxus_core::Task,
+}
+
+fn copy_text(
+    text: &str,
+    mut notice: Signal<Option<CopyNotice>>,
+    key: &'static str,
+    millis: u64,
+) -> Result<()> {
+    // On X11 the selection owner must keep serving the text after the button
+    // and its panel disappear. GTK owns the selection for the application.
+    #[cfg(target_os = "linux")]
+    gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).set_text(text);
+    #[cfg(not(target_os = "linux"))]
+    arboard::Clipboard::new()?.set_text(text)?;
+
+    if let Some(previous) = notice.take() {
+        previous.timer.cancel();
+    }
+    let timer = spawn(async move {
+        tokio::time::sleep(Duration::from_millis(millis)).await;
+        notice.set(None);
+    });
+    notice.set(Some(CopyNotice { key, timer }));
+    Ok(())
+}
+
 struct Launch {
     desktop: Rc<Desktop>,
     first: bool,

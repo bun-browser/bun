@@ -16,7 +16,6 @@ bun-transfer = { path = "../transfer" }
 adblock.workspace = true
 miniz_oxide.workspace = true
 anyhow.workspace = true
-arboard = { version = "3.6", default-features = false }
 axum.workspace = true
 base64.workspace = true
 dioxus = { version = "0.7.10", default-features = false, features = ["macro", "html", "hooks", "signals", "document", "mounted"] }
@@ -43,6 +42,9 @@ time = { version = "0.3", features = ["local-offset"] }
 tokio = { workspace = true, features = ["process"] }
 url.workspace = true
 zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+arboard = { version = "3.6", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.38"

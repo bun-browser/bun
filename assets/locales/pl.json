@@ -412,7 +412,7 @@
   "docs.library.title": "Zakładki, Historia i Pobieranie",
   "docs.privacy.p2": "Uruchom Bun z --ephemeral (lub --private), aby użyć tymczasowego profilu, który jest usuwany po wyjściu; rozszerzenia są wyłączone w sesjach efemerycznych, a pełne migawki nie mogą być eksportowane ani importowane.",
   "docs.privacy.title": "Prywatność i Bezpieczeństwo",
-  "docs.report.p1": "Otwórz Ustawienia → Informacje i naciśnij Kopiuj diagnostykę; wklej skopiowaną wersję, silnik, ścieżkę profilu i listę rozszerzeń do swojego raportu. Diagnostyka nigdy nie obejmuje adresów URL, haseł ani tokenów.",
+  "docs.report.p1": "Otwórz Ustawienia → O Bun i wybierz „Skopiuj dane diagnostyczne”. Sprawdź tekst przed dodaniem go do zgłoszenia. Zawiera nazwy zainstalowanych rozszerzeń.",
   "docs.report.title": "Zgłaszanie problemu",
   "docs.search.title": "Wyszukiwarki",
   "docs.shield.p1": "Shield to wbudowany blokator treści. Używa dołączonych list filtrów (listy EasyList, EasyPrivacy i uBlock Origin), obsługuje reguły kompatybilne z uBlock/AdBlock w Moje filtry, niestandardowe zdalne listy filtrów (.txt) oraz selektor elementów.",

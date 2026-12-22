@@ -412,7 +412,7 @@
   "docs.library.title": "Mga Bookmark, Kasaysayan at Mga Download",
   "docs.privacy.p2": "Simulan ang Bun gamit ang --ephemeral (o --private) upang gumamit ng pansamantalang profile na matatanggal sa paglabas; ang mga extension ay hindi ginagamit sa ephemeral na mga session at hindi maaaring i-export o i-import ang buong snapshots.",
   "docs.privacy.title": "Pribado at Seguridad",
-  "docs.report.p1": "Buksan ang Mga Setting → Tungkol at pindutin ang Kopyahin ang mga diagnostiko; ipadikit ang kinopyang bersyon, engine, landas ng profile at listahan ng mga extension sa iyong ulat. Ang mga diagnostiko ay hindi kasama ang mga URL, password o token.",
+  "docs.report.p1": "Buksan ang Mga setting → Tungkol sa Bun at piliin ang Kopyahin ang mga diagnostics. Suriin ang teksto bago ito idagdag sa ulat. Kasama rito ang mga pangalan ng mga naka-install na extension.",
   "docs.report.title": "Pag-uulat ng isang problema",
   "docs.search.title": "Mga search engine",
   "docs.shield.p1": "Ang Shield ay ang built-in na content blocker. Gumagamit ito ng mga naka-bundle na listahan ng filter (mga listahan EasyList, EasyPrivacy at uBlock Origin), sumusuporta sa mga patakaran na katugma ng uBlock/AdBlock sa Aking mga filter, mga custom na remote filter list (.txt) at isang element picker.",

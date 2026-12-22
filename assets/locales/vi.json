@@ -412,7 +412,7 @@
   "docs.library.title": "Dấu trang, Lịch sử & Tải xuống",
   "docs.privacy.p2": "Khởi động Bun với --ephemeral (hoặc --private) để sử dụng hồ sơ tạm thời sẽ bị xóa khi thoát; các tiện ích mở rộng bị vô hiệu hóa trong các phiên ngắn hạn và không thể xuất hoặc nhập toàn bộ ảnh chụp nhanh.",
   "docs.privacy.title": "Quyền riêng tư & Bảo mật",
-  "docs.report.p1": "Mở Cài đặt → Giới thiệu và nhấn Sao chép chẩn đoán; dán phiên bản đã sao chép, engine, đường dẫn hồ sơ và danh sách tiện ích mở rộng vào báo cáo của bạn. Chẩn đoán không bao gồm URL, mật khẩu hoặc mã thông báo.",
+  "docs.report.p1": "Mở Cài đặt → Về Bun rồi chọn Sao chép chẩn đoán. Hãy xem lại nội dung trước khi thêm vào báo cáo vì nội dung này có tên các tiện ích mở rộng đã cài đặt.",
   "docs.report.title": "Báo cáo sự cố",
   "docs.search.title": "Các công cụ tìm kiếm",
   "docs.shield.p1": "Shield là trình chặn nội dung tích hợp sẵn. Nó sử dụng danh sách lọc đi kèm (danh sách EasyList, EasyPrivacy và uBlock Origin), hỗ trợ các quy tắc tương thích uBlock/AdBlock trong bộ lọc của tôi, danh sách lọc từ xa tùy chỉnh (.txt) và công cụ chọn phần tử.",

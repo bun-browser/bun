@@ -27,6 +27,12 @@ Native HTTP requests are made for explicit browser actions, including downloads,
 manual update checks, list imports and extension installation. Web pages remain subject to
 the WebView's origin and CORS checks.
 
+**Settings → About → Copy diagnostics** puts a report on the system clipboard.
+It includes browser and engine versions, language, temporary profile status,
+Shield counts, installed extension names, the OS, CPU architecture and the
+shell's user agent. Bun omits the profile directory and browsing history.
+Review the report before sharing it, particularly the extension names.
+
 **MCP grants browser control.** The server must be compiled in and explicitly
 started. Prefer stdio. The optional HTTP listener binds only to `127.0.0.1`
 and rejects foreign hosts, `Origin` and `Sec-Fetch-Site` headers. These checks

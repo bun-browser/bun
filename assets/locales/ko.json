@@ -412,7 +412,7 @@
   "docs.library.title": "북마크, 히스토리 및 다운로드",
   "docs.privacy.p2": "임시 프로필을 사용하려면 Bun를 --ephemeral(또는 --private)와 함께 시작하세요. 임시 세션에서는 확장 기능이 비활성화되며, 전체 스냅샷도 내보내거나 가져올 수 없습니다.",
   "docs.privacy.title": "개인정보 보호 및 보안",
-  "docs.report.p1": "설정 열기 → 정보 → 진단 복사 버튼을 누른 다음, 복사된 버전, 엔진, 프로필 경로 및 확장 목록을 보고서에 붙여넣으세요. 진단 정보에는 URL, 비밀번호 또는 토큰이 포함되지 않습니다.",
+  "docs.report.p1": "설정 → Bun에 대하여에서 ‘진단 정보 복사’를 선택하세요. 설치된 확장 프로그램의 이름이 포함되므로 보고서에 추가하기 전에 내용을 확인하세요.",
   "docs.report.title": "문제 보고",
   "docs.search.title": "검색 엔진",
   "docs.shield.p1": "Shield는 내장 콘텐츠 차단기입니다. 포함된 필터 목록(EasyList, EasyPrivacy 및 uBlock Origin 목록)을 사용하며, My filters에 uBlock/AdBlock 호환 규칙을 지원하고, 사용자 정의 원격 필터 목록(.txt)과 요소 선택기를 지원합니다.",

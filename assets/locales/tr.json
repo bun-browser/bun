@@ -412,7 +412,7 @@
   "docs.library.title": "Yer İmleri, Geçmiş & İndirmeler",
   "docs.privacy.p2": "Geçici bir profil kullanmak için Bun'i --ephemeral (veya --private) ile başlatın; bu profil çıkışta silinir; eklentiler geçici oturumlarda devre dışıdır ve tam anlık görüntüler dışa veya içe aktarılamaz.",
   "docs.privacy.title": "Gizlilik & Güvenlik",
-  "docs.report.p1": "Ayarlar → Hakkında bölümünü açın ve Tanılama bilgilerini kopyala düğmesine basın; kopyaladığınız sürümü, motoru, profil yolunu ve eklenti listesini raporunuza yapıştırın. Tanılama bilgileri asla URL, şifre veya token içermez.",
+  "docs.report.p1": "Ayarlar → Bun Hakkında bölümünü açın ve Tanılama bilgilerini kopyala seçeneğini belirleyin. Metinde yüklü uzantıların adları bulunur. Raporunuza eklemeden önce metni gözden geçirin.",
   "docs.report.title": "Bir sorun bildirimi",
   "docs.search.title": "Arama motorları",
   "docs.shield.p1": "Shield yerleşik içerik engelleyicidir. Paketlenmiş filtre listelerini (EasyList, EasyPrivacy ve uBlock Origin listeleri) kullanır, My filters içindeki uBlock/AdBlock uyumlu kuralları destekler, özel uzaktan filtre listeleri (.txt) ve bir öğe seçici sunar.",

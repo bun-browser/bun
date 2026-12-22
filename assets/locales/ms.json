@@ -412,7 +412,7 @@
   "docs.library.title": "Penanda buku, Sejarah & Muat Turun",
   "docs.privacy.p2": "Mulakan Bun dengan --ephemeral (atau --private) untuk menggunakan profil sementara yang dipadamkan selepas keluar; pelanjutan dilumpuhkan dalam sesi sementara dan tangkapan penuh tidak boleh dieksport atau diimport.",
   "docs.privacy.title": "Privasi & Keselamatan",
-  "docs.report.p1": "Buka Tetapan → Tentang dan tekan Salin diagnostik; tampal versi yang disalin, enjin, laluan profil dan senarai sambungan ke dalam laporan anda. Diagnostik tidak pernah termasuk URL, kata laluan atau token.",
+  "docs.report.p1": "Buka Tetapan → Mengenai Bun dan pilih Salin diagnostik. Semak teks sebelum menambahkannya pada laporan anda. Teks ini mengandungi nama sambungan yang dipasang.",
   "docs.report.title": "Melaporkan masalah",
   "docs.search.title": "Enjin carian",
   "docs.shield.p1": "Shield ialah penyekat kandungan terbina dalam. Ia menggunakan senarai penapis yang disertakan (senarai EasyList, EasyPrivacy dan uBlock Origin), menyokong peraturan yang serasi dengan uBlock/AdBlock di Penapis Saya, senarai penapis jauh tersuai (.txt) dan pemilih elemen.",

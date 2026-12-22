@@ -19,12 +19,19 @@ service. Run on a Windows x64 desktop or a Linux x64 desktop. For Linux without
 a display the test command can be run as follows:
 
 ```text
-env WEBKIT_DISABLE_COMPOSITING_MODE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 JSC_useJIT=false dbus-run-session -- xvfb-run -a cargo test --locked --workspace --all-features --no-fail-fast -- --test-threads=1
+env WEBKIT_DISABLE_COMPOSITING_MODE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 JSC_useJIT=false dbus-run-session -- xvfb-run -a env BUN_TEST_ISOLATED_CLIPBOARD=1 cargo test --locked --workspace --all-features --no-fail-fast -- --test-threads=1
 ```
 
 The environment overrides above are for software rendering in the test VM.
 Leave them unset when running on a normal desktop. Keep the WebKit sandbox
 enabled. Avoid concurrent compiler workloads under software CPU emulation.
+
+`BUN_TEST_ISOLATED_CLIPBOARD=1` enables two Linux checks that overwrite the
+clipboard. Use it only inside a disposable X server. The test copies
+diagnostics and both support addresses, compares the pasted text with the
+originals and checks that closing the panel or tab leaves the text available.
+On a regular desktop the suite checks the diagnostic fields without reading
+or writing the system clipboard.
 
 `webview.rs` drives the real binary through all 18 MCP tools over stdio. A
 second client negotiates a Streamable HTTP session, opens a page and extracts

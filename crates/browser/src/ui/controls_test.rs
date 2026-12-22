@@ -215,6 +215,13 @@ async fn click(window: &DesktopContext, selector: &str) {
     until(window,&format!("{element} && !{element}.disabled && !{element}.closest('[inert]') && ({element}.click(),true)")).await;
 }
 
+// Only write the system clipboard when running under a disposable X server.
+#[cfg(target_os = "linux")]
+fn isolated_clipboard() -> Option<gtk::Clipboard> {
+    (std::env::var("BUN_TEST_ISOLATED_CLIPBOARD").as_deref() == Ok("1"))
+        .then(|| gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD))
+}
+
 async fn key(window: &DesktopContext, key: &str, expected_focus: &str) {
     until(window, &format!("(document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{{key:'{key}',code:'{key}',bubbles:true,cancelable:true}})),true)")).await;
     until(
@@ -885,6 +892,7 @@ pub(super) async fn exercise(mut state: Signal<State>) {
         }
         if *section == Section::Help {
             until(&win, "all('.help-chip').length===15 && all('.help-section').length===15 && all('.help-chip').every((b,i)=>b.textContent===all('.help-section h3')[i]?.textContent) && !q('.set-scroll').textContent.includes('docs.')").await;
+            until(&win, "q('#help-report')?.textContent.includes('Copy diagnostics') && !q('#help-report').textContent.includes('profile path')").await;
             click(&win, ".help-chip:nth-of-type(13)").await;
             until(
                 &win,
@@ -893,14 +901,67 @@ pub(super) async fn exercise(mut state: Signal<State>) {
             .await;
         }
     }
+    let report = settings::diagnostics(state).await.unwrap();
+    assert!(report.contains(if cfg!(windows) {
+        "Engine: WebView2"
+    } else {
+        "Engine: WebKitGTK"
+    }));
+    assert!(report.contains("Language: en (en)"));
+    assert!(report.contains("Ephemeral: no"));
+    assert!(report.contains("Shield: on · 6/6 lists · 0 custom lists"));
+    assert!(report.contains("Extensions: 0"));
+    assert!(report.contains("User agent: Mozilla/"));
+    assert!(!report.contains(state.read().desktop.db.root.to_str().unwrap()));
+    #[cfg(target_os = "linux")]
+    if isolated_clipboard().is_some() {
+        click(&win, ".copy-diagnostics").await;
+        until(
+            &win,
+            "q('.copy-diagnostics')?.textContent==='Diagnostics copied'",
+        )
+        .await;
+        until(
+            &win,
+            "q('.copy-diagnostics')?.textContent==='Copy diagnostics'",
+        )
+        .await;
+    }
     click(&win, ".set-close").await;
+    #[cfg(target_os = "linux")]
+    if let Some(clipboard) = isolated_clipboard() {
+        until(&win, "!q('.about-actions')").await;
+        assert_eq!(clipboard.wait_for_text().unwrap().as_str(), report);
+    }
     sidebar_controls(state, &win).await;
     extension_popup(state, &win).await;
     install_messenger(state);
     click(&win, ".support-corner-btn").await;
     until(&win, "all('.support-qr').length===2").await;
+    #[cfg(target_os = "linux")]
+    if let Some(clipboard) = isolated_clipboard() {
+        for i in 1..=2 {
+            let card = format!(".support-card:nth-child({i})");
+            click(&win, &format!("{card} .support-copy")).await;
+            until(&win, &format!("q('{card} .support-copy.copied')?.textContent==='Copied' && all('.support-copy.copied').length===1")).await;
+            let value = clipboard.wait_for_text().expect("missing copied address");
+            until(
+                &win,
+                &format!(
+                    "q('{card} .support-address').textContent==={}",
+                    serde_json::json!(value.as_str())
+                ),
+            )
+            .await;
+        }
+        until(&win, "!q('.support-copy.copied')").await;
+    }
     click(&win, ".tab.active .tab-close").await;
     until(&win, "all('.tab').length===1").await;
+    #[cfg(target_os = "linux")]
+    if let Some(clipboard) = isolated_clipboard() {
+        assert!(clipboard.wait_for_text().unwrap().starts_with("0x"));
+    }
     until(&win,&format!("(q('.omni-input').value='{url}',q('.omni-input').dispatchEvent(new Event('input',{{bubbles:true}})))")).await;
     until(&win,&format!("q('.omni-input').value==='{url}' && (q('.omni-input').dispatchEvent(new KeyboardEvent('keydown',{{key:'Enter',code:'Enter',bubbles:true}})),true)")).await;
     until(
@@ -908,6 +969,9 @@ pub(super) async fn exercise(mut state: Signal<State>) {
         "q('.tab-title')?.textContent==='Fixture' && !q('.tab-glyph.spinning')",
     )
     .await;
+    let report = settings::diagnostics(state).await.unwrap();
+    assert!(report.contains("Extensions: 2 (Counter, Messenger)"));
+    assert!(!report.contains(&url));
     assert_eq!(
         evaluate(state, "document.body.dataset.extension").await,
         "local"
