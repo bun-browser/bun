@@ -640,21 +640,12 @@ fn Keys(label: &'static str, keys: &'static str) -> Element {
 }
 
 #[component]
-fn Shortcuts() -> Element {
-    rsx! {div {class:"set-card",
-        for &(label,keys) in KEYBOARD {Keys {label,keys}}
-    }}
-}
-
-#[component]
 fn Help() -> Element {
-    let mut state = use_context::<Signal<State>>();
-    let l = state.read().lang;
-    let mut open = use_signal(|| "gettingStarted");
-    let sections = [
+    let l = use_context::<Signal<State>>().read().lang;
+    let topics = [
         ("gettingStarted", 2),
         ("tabs", 3),
-        ("window", 0),
+        ("window", if cfg!(windows) { 2 } else { 0 }),
         ("shield", 1),
         ("privacy", 0),
         ("library", 2),
@@ -668,58 +659,97 @@ fn Help() -> Element {
         ("faq", 0),
         ("report", 1),
     ];
-    let section = open();
-    let paragraphs = sections
-        .iter()
-        .find(|row| row.0 == section)
-        .map_or(0, |row| row.1);
+    let mut sections = use_signal(|| vec![None::<std::rc::Rc<MountedData>>; topics.len()]);
+    let anchor = |name: &'static str| match name {
+        "gettingStarted" => "getting-started",
+        other => other,
+    };
     rsx! {
         p {class:"help-intro","{l.t(\"docs.intro\")}"}
         div {class:"help-index",
-            for (name,_) in sections{
-                button {class:"help-chip",aria_pressed:section==name,onclick:move |_|open.set(name),{l.t(&format!("docs.{name}.title")).to_owned()}}
+            for (index,(name,_)) in topics.into_iter().enumerate(){
+                button {class:"help-chip",aria_controls:"help-{anchor(name)}",
+                    onclick:move |_|{
+                        let node=sections.peek()[index].clone();
+                        async move {
+                            if let Some(node)=node {
+                                let _=node.scroll_to(ScrollBehavior::Smooth).await;
+                            }
+                        }
+                    },
+                    {l.t(&format!("docs.{name}.title")).to_owned()}
+                }
             }
         }
+        for (index,(name,paragraphs)) in topics.into_iter().enumerate(){
+            section {class:"help-section",id:"help-{anchor(name)}",onmounted:move |e|sections.write()[index]=Some(e.data()),
+                h3 {class:"set-group",{l.t(&format!("docs.{name}.title")).to_owned()}}
+                HelpCard {section:name,paragraphs}
+            }
+        }
+    }
+}
+
+#[component]
+fn HelpCard(section: &'static str, paragraphs: usize) -> Element {
+    let mut state = use_context::<Signal<State>>();
+    let ui = state.read();
+    let l = ui.lang;
+    rsx! {
         div {class:"set-card help-card",
-            h4 {{l.t(&format!("docs.{section}.title")).to_owned()}}
             for n in 1..=paragraphs {p {{l.t(&format!("docs.{section}.p{n}")).to_owned()}}}
-            if section=="window" {
+            if section=="window" && !cfg!(windows) {
                 p {"{l.t(\"Maximize\")} · {l.t(\"Restore\")}"}
                 p {"F11 · {l.t(\"Fullscreen\")} · Esc"}
+            }
+            if section=="shield" {
+                p {"{l.t(\"Widgets\")} → {l.t(\"Shield\")} → {l.t(\"Pause on this site\")} / {l.t(\"Pause everywhere\")}"}
+                p {class:"help-note","{l.t(\"Click an element on the active page to hide it and add a cosmetic rule to My filters.\")}"}
             }
             if section=="privacy" {
                 p {{l.t("Bun is a quiet, fast browser with privacy on by default: no account, no telemetry and no cloud sync.")}}
                 p {"{l.t(\"docs.privacy.p2\")}"}
-                p {"{l.t(\"DNS-over-HTTPS is handled by Bun's local router (Quad9 by default). It protects DNS queries but does not hide your IP address.\")}"}
+                p {class:"help-note",{l.t("DNS-over-HTTPS is handled by Bun's local router (Quad9 by default). It protects DNS queries but does not hide your IP address.")}}
                 if std::env::var_os("BUN_TOR_DIR").is_some() {
                     p {"Tor Expert Bundle · BUN_TOR_DIR"}
                 }else{p {"Tor · "{l.t("Requires a local Tor SOCKS service at 127.0.0.1:9050")}}}
                 p {"{l.t(\"Restart Bun to apply network settings.\")}"}
             }
             if section=="extensions" {
-                p {"{l.t(\"Load unpacked…\")} · CRX3 / ZIP · Manifest V2 / V3 · JS + CSS content scripts · popup"}
+                p {"{l.t(\"Load unpacked…\")} · CRX2 (RSA/SHA-256) / CRX3 / ZIP · Manifest V2 / V3 · JS + CSS content scripts · popup"}
                 p {"{l.t(\"docs.extensions.p2\")}"}
-                p {"{l.t(\"docs.extensions.p3\")}"}
+                p {class:"help-note","{l.t(\"docs.extensions.p3\")}"}
             }
             if section=="transfer" {
-                p {"{l.t(\"Settings key\")} · {l.t(\"Apply settings, layout and Shield\")} · {l.t(\"Open tabs from the key\")} · {l.t(\"Replace bookmarks with the key's bookmarks\")}"}
+                p {"{l.t(\"Settings key\")} · {l.t(\"A small .bun file without cookies or passwords. Applied immediately, no restart needed.\")}"}
+                p {"{l.t(\"Apply settings, layout and Shield\")} · {l.t(\"Open tabs from the key\")} · {l.t(\"Replace bookmarks with the key's bookmarks\")}"}
                 p {"{l.t(\"Full snapshot\")} · {l.t(\"History\")} · {l.t(\"Downloads\")} · {l.t(\"Cookies from a loaded page\")} · {l.t(\"Password\")}"}
+                if !ui.desktop.automated && !ui.desktop.ephemeral {
+                    p {class:"help-note",{l.t("The browser closes and reopens to write a consistent snapshot. Cookies contain site logins — the file is always encrypted with the password you enter.")}}
+                }
                 p {"{l.t(\"Full snapshots are disabled in ephemeral mode\")}"}
             }
             if section=="search" {
                 p {"{l.t(\"Settings\")} → {l.t(\"General\")} → {l.t(\"Search engine\")}"}
-                p {"Google · DuckDuckGo · Startpage · Swisscows · Perplexity · Yahoo! JAPAN"}
+                p {"{l.t(\"Used by the address bar when the input is not a URL\")} · Google · DuckDuckGo · Startpage · Swisscows · Perplexity · Yahoo! JAPAN"}
             }
-            if section=="shortcuts" {Shortcuts {}}
+            if section=="shortcuts" {
+                p {"{l.t(\"docs.shortcuts.intro\")}"}
+                ul {for &(label,keys) in KEYBOARD {
+                    li {kbd {dir:"ltr","{keys}"} " — {l.t(label)}"}
+                }}
+            }
             if section=="faq" {
                 h4 {"{l.t(\"docs.faq.q1\")}"} p {"{l.t(\"docs.faq.a1\")}"}
                 h4 {"{l.t(\"docs.faq.q2\")}"} p {"{l.t(\"docs.faq.a2\")}"}
-                h4 {"{l.t(\"docs.faq.q3\")}"}p {"{l.t(\"Settings\")} → {l.t(\"About\")} → {l.t(\"Open profile folder\")} · bun.sqlite3"}
+                h4 {"{l.t(\"docs.faq.q3\")}"}p {"{l.t(\"Settings\")} → {l.t(\"About\")} → {l.t(\"Open profile folder\")} (bun.sqlite3) / {l.t(\"Open logs folder\")}"}
                 h4 {"{l.t(\"docs.faq.q4\")}"}p {"{l.t(\"Settings\")} → {l.t(\"Appearance\")} → {l.t(\"Restore default layout\")} → {l.t(\"Reset to defaults\")}"}
                 h4 {"{l.t(\"docs.faq.q5\")}"}p {"{l.t(\"docs.extensions.p2\")}"}
             }
+            if section=="report" {
+                button {class:"btn",onclick:move |_|state.write().act(Action::NewTab(Some("https://github.com/bun-browser/bun/issues".into()))),"{l.t(\"docs.report.title\")}"}
+            }
         }
-        button {class:"btn",onclick:move |_|state.write().act(Action::NewTab(Some("https://github.com/bun-browser/bun/issues".into()))),"{l.t(\"docs.report.title\")}"}
     }
 }
 

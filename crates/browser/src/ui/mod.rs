@@ -282,8 +282,8 @@ impl State {
     }
 
     fn resize(&mut self) {
-        if self.popup.web.is_some() {
-            let result = self.popup.place(self.popup_area());
+        if let Panel::Popup(index) = self.panel {
+            let result = self.popup.place(self.popup_area(index));
             self.record(result);
         }
         let mut area = area(&self.window, &self.settings.ui, self.lang);

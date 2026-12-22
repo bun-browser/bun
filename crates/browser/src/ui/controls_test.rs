@@ -585,6 +585,11 @@ async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: 
     assert_eq!(ids(), [second, first]);
     drag_tab(window, right, left, 0.4, "drop-before").await;
     assert_eq!(ids(), [first, second]);
+    until(
+        window,
+        "q('[aria-label=\"Menu\"] .tool-badge')?.textContent==='1'",
+    )
+    .await;
     let original = state.read().settings.ui.clone();
     state.write().save_preferences(|p| {
         p.ui.sidebar_side = SidebarSide::Top;
@@ -593,13 +598,21 @@ async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: 
     });
     until(
         window,
-        "q('.shell.top .shield-card') && q('.new-tab:not(.new-tab-bottom)')",
+        "q('.shell.top .shield-card .shield-sub')?.textContent==='Blocked requests: 1' && q('.new-tab:not(.new-tab-bottom)') && !q('[aria-label=\"Menu\"] .tool-badge')",
     )
     .await;
     until(window, "(q('.new-tab').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true})),true)").await;
     until(window, "all('.tab-menu-item').length===1").await;
     click(window, ".popup-layer").await;
     until(window, "!q('.tab-menu')").await;
+    state
+        .write()
+        .save_preferences(|p| p.ui.sidebar_shield_widget = false);
+    until(
+        window,
+        "!q('.shield-card') && q('[aria-label=\"Menu\"] .tool-badge')?.textContent==='1'",
+    )
+    .await;
     drag_tab(window, left, right, 0.9, "drop-right").await;
     until(
         window,
@@ -772,7 +785,7 @@ async fn serve_fixture() -> String {
     let router = axum::Router::new().route(
         "/",
         axum::routing::get(|| async {
-            axum::response::Html("<title>Fixture</title><link rel='icon' type='image/png' href='/site.png'><p>Bun bun [Й].*🌿</p>")
+            axum::response::Html("<title>Fixture</title><link rel='icon' type='image/png' href='/site.png'><script src='/ads/cbr.js'></script><p>Bun bun [Й].*🌿</p>")
         }),
     ).route("/receipt",axum::routing::post(|headers:axum::http::HeaderMap, body:String|async move{
         let signed_in=headers.get("cookie").and_then(|v|v.to_str().ok()).is_some_and(|s|s.contains("session=fixture"));
@@ -871,11 +884,11 @@ pub(super) async fn exercise(mut state: Signal<State>) {
             network_controls(state, &win).await;
         }
         if *section == Section::Help {
-            until(&win, "all('.help-chip').length===15").await;
+            until(&win, "all('.help-chip').length===15 && all('.help-section').length===15 && all('.help-chip').every((b,i)=>b.textContent===all('.help-section h3')[i]?.textContent) && !q('.set-scroll').textContent.includes('docs.')").await;
             click(&win, ".help-chip:nth-of-type(13)").await;
             until(
                 &win,
-                "q('.help-card kbd') && !q('.help-card').textContent.includes('docs.')",
+                "q('#help-shortcuts .help-card kbd') && q('.set-scroll').scrollTop>0 && q('#help-getting-started') && q('#help-report')",
             )
             .await;
         }

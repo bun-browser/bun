@@ -414,6 +414,17 @@ impl State {
             self.lang.n("Blocked requests: {n}", self.blocked())
         }
     }
+
+    // The toolbar ends before a trailing sidebar. On the other side only the
+    // Windows-style caption buttons on the physical right reserve space.
+    pub(super) fn toolbar_end_gap(&self) -> u16 {
+        let prefs = &self.settings.ui;
+        match prefs.sidebar_side {
+            SidebarSide::Right => prefs.sidebar_width + 8,
+            SidebarSide::Left if !self.lang.rtl() => 142,
+            _ => 8,
+        }
+    }
 }
 
 #[component]
@@ -527,7 +538,9 @@ fn Toolbar() -> Element {
                 }
                 button {class:"tool-btn",title:l.t("Menu"),aria_label:l.t("Menu"),
                     onclick:move |_|state.write().toggle(Panel::Menu),Icon {name:"menu"}
-                    if blocked>0 {span {class:"tool-badge",if blocked>99 {"99+"} else {"{blocked}"}}}
+                    if blocked>0 && !ui.settings.ui.sidebar_shield_widget {
+                        span {class:"tool-badge",aria_hidden:true,if blocked>99 {"99+"} else {"{blocked}"}}
+                    }
                 }
             }
         }
@@ -557,15 +570,15 @@ fn Popup() -> Element {
         ),
         Panel::Bookmarks => format!("top:{offset}px;inset-inline-start:8px;"),
         _ => format!(
-            "top:{offset}px;inset-inline-end:{}px;",
-            if top { 8 } else { 142 }
+            "top:{offset}px;inset-inline-end:min({}px, 100vw - 308px);",
+            ui.toolbar_end_gap()
         ),
     };
     rsx! {
         div {class:"popup-layer",onclick:move |_|state.write().show(Panel::None),
             match panel {
                 Panel::Popup(index)=> {
-                    let r=ui.popup_area();
+                    let r=ui.popup_area(index);
                     let scale=ui.window.scale_factor();
                     let x=f64::from(r.x)/scale;
                     let width=f64::from(r.w)/scale;

@@ -466,7 +466,7 @@ impl Extension {
 }
 
 impl State {
-    pub(super) fn popup_area(&self) -> Rect {
+    pub(super) fn popup_area(&self, index: usize) -> Rect {
         let size = self.window.inner_size();
         let scale = self.window.scale_factor();
         let px = |n: i32| (f64::from(n) * scale).round() as i32;
@@ -479,7 +479,15 @@ impl State {
         let h = px(self.popup.size.1)
             .min(size.height as i32 - y - px(8))
             .max(1);
-        let gap = px(if top { 8 } else { 142 })
+        // The menu and each enabled extension after this one take 30px
+        // plus the 2px toolbar gap. Keep the popup aligned as it resizes.
+        let following = self
+            .extensions
+            .iter()
+            .skip(index + 1)
+            .filter(|e| e.enabled)
+            .count();
+        let gap = px(i32::from(self.toolbar_end_gap()) + 32 * (1 + following as i32))
             .min(size.width as i32 - w - px(8))
             .max(0);
         let x = if self.lang.rtl() {
@@ -515,8 +523,12 @@ impl State {
             "locale":self.lang.code(), "messages":ext.messages,
             "badge":ext.badge, "background":bundle.background
         });
-        self.popup
-            .open(bundle, self.popup_area(), info, ext.storage_key().is_some())?;
+        self.popup.open(
+            bundle,
+            self.popup_area(index),
+            info,
+            ext.storage_key().is_some(),
+        )?;
         self.show(Panel::Popup(index));
         if let Some(web) = &self.popup.web {
             web.focus()?;
