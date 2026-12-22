@@ -31,11 +31,20 @@ struct Manifest {
     #[serde(default)]
     browser_action: Option<ManifestAction>,
     #[serde(default)]
+    background: Background,
+    #[serde(default)]
     icons: serde_json::Value,
     #[serde(default)]
     default_locale: String,
     #[serde(default)]
     permissions: Vec<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct Background {
+    #[serde(default)]
+    scripts: Vec<String>,
+    service_worker: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -329,7 +338,26 @@ impl Extension {
                     files.insert(path.to_owned(), STANDARD.encode(read(path)?));
                 }
             }
-            Some(PopupBundle { entry, files })
+            let mut background = manifest.background.scripts;
+            background.extend(manifest.background.service_worker);
+            ensure!(background.len() <= 32, "too many background scripts");
+            for path in &background {
+                ensure!(
+                    path.len() <= 1024
+                        && !path.contains(['?', '#', '%'])
+                        && PopupBundle::mime(path) == Some("text/javascript"),
+                    "invalid background script"
+                );
+                if !files.contains_key(path) {
+                    ensure!(files.len() < 256, "too many popup resources");
+                    files.insert(path.clone(), STANDARD.encode(read(path)?));
+                }
+            }
+            Some(PopupBundle {
+                entry,
+                files,
+                background,
+            })
         };
         let icon = icon_path(&action.default_icon)
             .or_else(|| icon_path(&manifest.icons))
@@ -485,7 +513,7 @@ impl State {
         let info = serde_json::json!({
             "manifest":{"name":ext.name,"version":ext.version,"description":ext.description,"permissions":ext.permissions},
             "locale":self.lang.code(), "messages":ext.messages,
-            "badge":ext.badge
+            "badge":ext.badge, "background":bundle.background
         });
         self.popup
             .open(bundle, self.popup_area(), info, ext.storage_key().is_some())?;
@@ -866,6 +894,18 @@ mod tests {
         assert!(popup.files.contains_key("panel/panel.js"));
         assert!(popup.files.contains_key("style.css"));
         assert!(!popup.files.contains_key("unused.js"));
+        let background = |file: &str| {
+            fs::write(root.join("manifest.json"),serde_json::json!({"manifest_version":2,"name":"Panel","version":"1","browser_action":{"default_popup":"panel/index.html"},"background":{"scripts":[file]}}).to_string()).unwrap();
+            Extension::read(root)
+        };
+        assert!(background("../unused.js").is_err());
+        assert!(background("https://example.test/other.js").is_err());
+        assert!(background("unused.js")
+            .unwrap()
+            .popup
+            .unwrap()
+            .files
+            .contains_key("unused.js"));
         for path in [
             "../outside.html",
             "https://example.test/index.html",

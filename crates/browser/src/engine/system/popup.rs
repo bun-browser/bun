@@ -10,6 +10,61 @@ use wry::{http::Response, NewWindowResponse};
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'";
 
+// A lazily created blank frame shares the popup's origin, permissions, CSP and
+// lifetime. Package scripts get a separate global object. The frame has no URL
+// of its own and only scripts admitted by the Rust package loader can load.
+const BACKGROUND: &str = r#"
+    const listeners=new Set();
+    const onMessage={
+        addListener:f=>listeners.add(f), removeListener:f=>listeners.delete(f),
+        hasListener:f=>listeners.has(f), hasListeners:()=>listeners.size>0
+    };
+    async function startBackground(){
+        const frame=document.createElement('iframe');
+        frame.hidden=true;
+        document.documentElement.append(frame);
+        const bg=frame.contentWindow;
+        const api=bg.chrome||={};
+        api.runtime={getManifest:chrome.runtime.getManifest,getURL:chrome.runtime.getURL,onMessage};
+        for(const k of ['storage','tabs','action','browserAction','i18n'])if(chrome[k])api[k]=chrome[k];
+        for(const path of info.background){
+            await new Promise((resolve,reject)=>{
+                const script=bg.document.createElement('script');
+                script.src=chrome.runtime.getURL(path);
+                script.onload=resolve;
+                script.onerror=reject;
+                bg.document.head.append(script);
+            });
+        }
+    }
+    let started;
+    chrome.runtime.sendMessage=(message,options,cb)=>{
+        if(typeof options==='function')cb=options;
+        if(!info.background.length)return result(cb,null);
+        const data=JSON.stringify(message);
+        if(!data || data.length>262144)return result(cb,null);
+        const promise=new Promise(resolve=>{
+            const timer=setTimeout(()=>resolve(null),8000);
+            function reply(value){
+                clearTimeout(timer);
+                try{resolve(JSON.parse(JSON.stringify(value)))}catch{resolve(null)}
+            }
+            started ||= startBackground();
+            started.then(()=>{
+                let pending=false;
+                for(const handler of listeners){
+                    const ret=handler(JSON.parse(data),{},reply);
+                    if(ret===true)pending=true;
+                    if(ret?.then){pending=true;ret.then(reply,()=>reply(null))}
+                }
+                if(!pending)reply(null);
+            }).catch(()=>reply(null));
+        });
+        if(cb){promise.then(cb);return}
+        return promise
+    };
+"#;
+
 pub(crate) struct PopupHost {
     pub(super) parent: Rc<platform::Parent>,
     events: Events,
@@ -94,6 +149,7 @@ impl PopupHost {
         let events = self.events.clone();
         let script = format!(
             r#"(()=>{{
+            if(window!==window.top)return;
             const post = message => window.ipc.postMessage(message);
             addEventListener('keydown', e=>{{if(e.key==='Escape')post('close')}});
             window.close=()=>post('close');
@@ -159,6 +215,7 @@ impl PopupHost {
                 }},
                 getBadgeText:(_,cb)=>result(cb,info.badge)
             }};
+            {BACKGROUND}
             }})()"#,
             serde_json::to_string(&info.to_string())?
         );

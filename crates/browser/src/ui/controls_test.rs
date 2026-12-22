@@ -158,7 +158,7 @@ fn stored_counter(db: &Profile) -> serde_json::Value {
 async fn extension_popup(mut state: Signal<State>, window: &DesktopContext) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    std::fs::write(root.join("manifest.json"),r#"{"manifest_version":3,"name":"__MSG_title__","default_locale":"en","version":"1","permissions":["storage"],"action":{"default_popup":"popup.html"},"content_scripts":[{"matches":["http://127.0.0.1/*"],"js":["page.js"]}]}"#).unwrap();
+    std::fs::write(root.join("manifest.json"),r#"{"manifest_version":3,"name":"__MSG_title__","default_locale":"en","version":"1","permissions":["storage"],"action":{"default_popup":"popup.html"},"background":{"service_worker":"background.js"},"content_scripts":[{"matches":["http://127.0.0.1/*"],"js":["page.js"]}]}"#).unwrap();
     std::fs::create_dir_all(root.join("_locales/en")).unwrap();
     std::fs::write(
         root.join("_locales/en/messages.json"),
@@ -173,6 +173,17 @@ async fn extension_popup(mut state: Signal<State>, window: &DesktopContext) {
     std::fs::write(
         root.join("page.js"),
         "document.body.dataset.extension='local'",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("background.js"),
+        r#"
+        var backgroundCounter=0;
+        chrome.runtime.onMessage.addListener(async message=>{
+            const {nested}=await chrome.storage.local.get("nested");
+            return {flag:nested.flag, text:message.text, index:++backgroundCounter};
+        });
+    "#,
     )
     .unwrap();
     std::fs::write(
@@ -191,6 +202,14 @@ async fn extension_popup(mut state: Signal<State>, window: &DesktopContext) {
             const check=await new Promise(resolve=>local.get(null,resolve));
             if(check.nested.flag!==1 || 'discard' in check){
                 window.resizeTo(190,100);return;
+            }
+            const send=chrome.runtime.sendMessage;
+            if(!send){window.resizeTo(191,100);return;}
+            const one=await send({text:'hello'});
+            const two=await new Promise(resolve=>send({text:'again'},resolve));
+            if(one?.flag!==1 || one.text!=='hello' || one.index!==1 ||
+              two?.index!==2 || two.text!=='again' || 'backgroundCounter' in window){
+                window.resizeTo(191,100);return;
             }
             await chrome.action.setBadgeText({text:String(count+1)});
             await local.set({count:count+1});
@@ -214,6 +233,11 @@ async fn extension_popup(mut state: Signal<State>, window: &DesktopContext) {
         until(window, "q('.extension-panel')").await;
         tokio::time::timeout(Duration::from_secs(30), async {
             while state.read().popup.size != (width, 200) {
+                assert_ne!(
+                    state.read().popup.size,
+                    (191, 100),
+                    "background message missing"
+                );
                 assert_ne!(
                     state.read().popup.size,
                     (190, 100),

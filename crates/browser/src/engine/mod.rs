@@ -78,6 +78,8 @@ pub enum StorageOp {
 pub(crate) struct PopupBundle {
     pub entry: String,
     pub files: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub background: Vec<String>,
 }
 
 impl PopupBundle {
