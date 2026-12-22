@@ -27,6 +27,17 @@ fn compile_filters() {
 }
 
 fn main() {
+    #[cfg(windows)]
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rerun-if-changed=../../assets/bun.ico");
+        winresource::WindowsResource::new()
+            .set_icon("../../assets/bun.ico")
+            .set("ProductName", "Bun Browser")
+            .set("FileDescription", "Bun Browser")
+            .set("CompanyName", "Bun")
+            .compile_for("bun-browser")
+            .expect("could not embed the Windows application icon and version");
+    }
     compile_filters();
     // WebKitGTK loads send-request handlers in its web process. Build the
     // dependency-free Rust module for the target, then embed it in Bun.
