@@ -183,7 +183,7 @@ struct State {
     downloads: Downloads,
     lang: Language,
     panel: Panel,
-    grip: Option<Grip>,
+    grip: Option<actions::Resize>,
     fullscreen: bool,
     frame_id: u64,
     preview: Option<String>,

@@ -5,7 +5,7 @@ use super::{
 use crate::tabs::internal;
 use bun_automation::{Action, Navigation, TabId};
 use bun_core::{
-    settings::{PastelMode, SidebarSide, UiState},
+    settings::{PastelMode, SidebarSide, UiState, SIDEBAR_WIDTH_RANGE},
     url::{normalize_input_with, DONATE_URL, NEWTAB_URL},
 };
 use dioxus::html::input_data::MouseButton;
@@ -56,7 +56,20 @@ pub(super) fn Shell() -> Element {
         SidebarSide::Left => "side-left",
         SidebarSide::Right => "side-right",
     };
-    let dragging = ui.grip.is_some();
+    let grip = ui.grip.map(|resize| resize.kind);
+    // A quick press and release can arrive before the next render. Read the
+    // current pointer from the signal and leave unrelated input alone.
+    let resizing = move |id| {
+        state
+            .try_peek()
+            .is_ok_and(|s| s.grip.is_some_and(|r| r.pointer == id))
+    };
+    let finish = move |e: PointerEvent| {
+        if resizing(e.pointer_id()) {
+            state.write().end_resize();
+        }
+        mover.0.set(None);
+    };
     let modal = ui.panel.hides_page();
     let ratio = ui.tabs.ratio.clamp(15, 85);
     let divider = format!("calc((100% - 6px) * {})", f64::from(ratio) / 100.);
@@ -75,25 +88,29 @@ pub(super) fn Shell() -> Element {
                     state.write().shortcut(cmd);
                 }
             },
-            onpointermove:move |e|if dragging {
-                if let Ok(mut ui)=state.try_write(){ui.drag(e.client_coordinates().x);}
+            onpointermove:move |e|if resizing(e.pointer_id()) {
+                state.write().drag(e.client_coordinates().x);
             }else{mover.move_window(e,&window);},
-            onpointerup:move |_|if dragging {state.write().end_resize();}else{mover.0.set(None);},
-            onpointercancel:move |_|if dragging {state.write().end_resize();}else{mover.0.set(None);},
+            onpointerup:finish,
+            onpointercancel:finish,
             div {class:"shell {side}",class:if prefs.always_show_tab_close {"always-close"},
                 class:if prefs.sidebar_side!=SidebarSide::Top && prefs.sidebar_width<240 {"narrow"},
-                class:if ui.fullscreen {"fullscreen"},class:if dragging {"resizing"},
+                class:if ui.fullscreen {"fullscreen"},class:if grip.is_some() {"resizing"},
                 // Inert is a presence attribute. Dioxus 0.7 otherwise leaves
                 // inert="false" on the shell and the browser ignores all input.
                 inert:modal.then_some(true),
                 Sidebar {}
                 if prefs.sidebar_side!=SidebarSide::Top {
-                    div {class:"sidebar-resizer",class:if ui.grip==Some(Grip::Sidebar) {"active"}, role:"separator",tabindex:"0", aria_orientation:"vertical",
+                    div {class:"sidebar-resizer",class:if grip==Some(Grip::Sidebar) {"active"}, role:"separator",tabindex:"0", aria_orientation:"vertical",
                         aria_label:l.t("Resize sidebar"),aria_valuenow:"{prefs.sidebar_width}",
-                        onpointerdown:move |_|state.write().begin_resize(Grip::Sidebar),
+                        aria_valuemin:"{SIDEBAR_WIDTH_RANGE.0}",aria_valuemax:"{SIDEBAR_WIDTH_RANGE.1}",
+                        title:l.t("Drag to resize the sidebar — double-click to reset"),
+                        onpointerdown:move |e|state.write().begin_resize(Grip::Sidebar,e),
                         ondoubleclick:move |_|state.write().save_preferences(|p|p.ui.sidebar_width=UiState::default().sidebar_width),
                         onkeydown:move |e|{
-                            let step=match e.key(){Key::ArrowLeft=>-8,Key::ArrowRight=>8,_=>return};
+                            let step=match e.key(){Key::ArrowLeft=>-12,Key::ArrowRight=>12,_=>return};
+                            e.prevent_default();
+                            e.stop_propagation();
                             let sign=if state.read().sidebar()==SidebarSide::Right {-1} else {1};
                             state.write().save_preferences(|p|p.ui.sidebar_width=p.ui.sidebar_width.saturating_add_signed(sign*step));
                         }
@@ -114,11 +131,12 @@ pub(super) fn Shell() -> Element {
                                 Backdrop {url:other.url.clone(),suspended:false}
                             }
                             div {class:"split-handle",class:if !(6..=94).contains(&ui.tabs.ratio) {"closing"},
-                                class:if ui.grip==Some(Grip::Split) {"dragging"},
+                                class:if grip==Some(Grip::Split) {"dragging"},
                                 left:"{divider}",role:"separator",aria_orientation:"vertical",aria_valuenow:"{ratio}",
                                 aria_valuemin:"15",aria_valuemax:"85",
                                 aria_label:l.t("Resize split panes"),
-                                onpointerdown:move |_|state.write().begin_resize(Grip::Split),
+                                title:l.t("Drag to resize — double-click for 50/50, drag to the edge to close"),
+                                onpointerdown:move |e|state.write().begin_resize(Grip::Split,e),
                                 ondoubleclick:move |_|{let mut ui=state.write();ui.tabs.ratio=50;ui.resize();},
                                 span {class:"split-grip"}
                             }

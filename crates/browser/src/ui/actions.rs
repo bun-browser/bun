@@ -3,7 +3,7 @@ use crate::{shortcuts::Shortcut, tabs::internal};
 use anyhow::Result;
 use bun_automation::{Action, Navigation, Output, TabId};
 use bun_core::{
-    settings::{Settings, SidebarSide},
+    settings::{Settings, SidebarSide, SIDEBAR_WIDTH_RANGE},
     url::{site_key_of, DONATE_URL, NEWTAB_URL},
 };
 use dioxus::prelude::*;
@@ -35,6 +35,14 @@ impl Panel {
 pub(super) enum Grip {
     Sidebar,
     Split,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Resize {
+    pub kind: Grip,
+    pub pointer: i32,
+    start_x: f64,
+    start_width: u16,
 }
 
 impl State {
@@ -204,24 +212,48 @@ impl State {
         self.record(result);
     }
 
-    pub fn begin_resize(&mut self, grip: Grip) {
-        self.grip = Some(grip);
+    pub fn begin_resize(&mut self, kind: Grip, event: PointerEvent) {
+        use dioxus::html::input_data::MouseButton;
+        if self.grip.is_some() || event.trigger_button() != Some(MouseButton::Primary) {
+            return;
+        }
+        event.prevent_default();
+        event.stop_propagation();
+        let pointer = event.pointer_id();
+        self.grip = Some(Resize {
+            kind,
+            pointer,
+            start_x: event.client_coordinates().x,
+            start_width: self.settings.ui.sidebar_width,
+        });
+        // Dioxus Desktop doesn't expose pointer capture through MountedData.
+        // The browser releases it automatically on pointerup or pointercancel.
+        let handle = match kind {
+            Grip::Sidebar => ".sidebar-resizer",
+            Grip::Split => ".split-handle",
+        };
+        let _ = self.window.webview.evaluate_script(&format!(
+            "try{{document.querySelector('{handle}')?.setPointerCapture({pointer})}}catch{{}}"
+        ));
         self.snapshot();
         self.resize();
     }
 
     pub fn drag(&mut self, x: f64) {
-        let scale = self.window.scale_factor();
-        match self.grip {
-            Some(Grip::Sidebar) => {
-                let width = if self.sidebar() == SidebarSide::Right {
-                    self.window.inner_size().width as f64 / scale - x
+        let Some(resize) = self.grip else { return };
+        match resize.kind {
+            Grip::Sidebar => {
+                let delta = if self.sidebar() == SidebarSide::Right {
+                    resize.start_x - x
                 } else {
-                    x
+                    x - resize.start_x
                 };
-                self.settings.ui.sidebar_width = (width.round() as u16).clamp(180, 480);
+                let width = f64::from(resize.start_width) + delta;
+                let (min, max) = SIDEBAR_WIDTH_RANGE;
+                self.settings.ui.sidebar_width = (width.round() as u16).clamp(min, max);
             }
-            Some(Grip::Split) => {
+            Grip::Split => {
+                let scale = self.window.scale_factor();
                 let area = if self.fullscreen {
                     bun_shell::Rect::new(0, 0, self.window.inner_size().width as i32, 0)
                 } else {
@@ -237,12 +269,11 @@ impl State {
                     percent.round() as u8
                 };
             }
-            None => {}
         }
     }
 
     pub fn end_resize(&mut self) {
-        match self.grip.take() {
+        match self.grip.take().map(|resize| resize.kind) {
             Some(Grip::Sidebar) => {
                 let result = self.desktop.db.save_settings(&self.settings);
                 self.record(result);

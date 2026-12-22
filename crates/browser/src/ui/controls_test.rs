@@ -325,6 +325,44 @@ async fn drag_tab(window: &DesktopContext, from: &str, to: &str, at: f64, marker
     until(window, "!q('.tab.dragging') && !q('.strip-drop')").await;
 }
 
+async fn resize_pointer(
+    window: &DesktopContext,
+    target: &str,
+    phase: &str,
+    id: i32,
+    x: i32,
+    button: u8,
+) {
+    until(window, &format!("(q('{target}').dispatchEvent(new PointerEvent('pointer{phase}',{{bubbles:true,cancelable:true,pointerId:{id},clientX:{x},button:{button}}})),true)")).await;
+}
+
+async fn sidebar_controls(state: Signal<State>, window: &DesktopContext) {
+    let handle = ".sidebar-resizer";
+    until(window, "q('.shell.side-right:not([inert]) .sidebar-resizer') && (q('.sidebar-resizer').focus(),true)").await;
+    key(window, "ArrowLeft", handle).await;
+    assert_eq!(state.read().settings.ui.sidebar_width, 268);
+    key(window, "ArrowRight", handle).await;
+    assert_eq!(state.read().settings.ui.sidebar_width, 256);
+    resize_pointer(window, handle, "down", 7, 620, 2).await;
+    assert!(state.read().grip.is_none(), "right button started a resize");
+    resize_pointer(window, handle, "down", 7, 620, 0).await;
+    until(window, "q('.sidebar-resizer.active')").await;
+    resize_pointer(window, handle, "up", 8, 620, 0).await;
+    resize_pointer(window, handle, "move", 7, 590, 0).await;
+    resize_pointer(window, handle, "up", 7, 590, 0).await;
+    until(window, "q('.sidebar-resizer:not(.active)')").await;
+    assert_eq!(
+        state.read().desktop.db.settings().unwrap().ui.sidebar_width,
+        286
+    );
+    until(
+        window,
+        "(q('.sidebar-resizer').dispatchEvent(new MouseEvent('dblclick',{bubbles:true})),true)",
+    )
+    .await;
+    until(window, "q('.sidebar-resizer[aria-valuenow=\"256\"][aria-valuemin=\"180\"][aria-valuemax=\"480\"]')").await;
+}
+
 async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: &str) {
     let first = state.read().tabs.active().id;
     state
@@ -353,14 +391,15 @@ async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: 
         let ui = state.read();
         area(window, &ui.settings.ui, ui.lang)
     };
-    {
-        let mut ui = state.write();
-        ui.begin_resize(Grip::Split);
-        ui.drag((f64::from(bounds.x) + 0.08 * f64::from(bounds.w)) / window.scale_factor());
-        ui.end_resize();
-        assert_eq!(ui.tabs.split, Some(first));
-        assert_eq!(ui.tabs.ratio, 15);
-    }
+    let handle = ".split-handle";
+    let x = ((f64::from(bounds.x) + 0.08 * f64::from(bounds.w)) / window.scale_factor()) as i32;
+    resize_pointer(window, handle, "down", 9, 400, 0).await;
+    until(window, "q('.split-handle.dragging')").await;
+    resize_pointer(window, handle, "move", 9, x, 0).await;
+    resize_pointer(window, handle, "up", 9, x, 0).await;
+    until(window, "q('.split-handle:not(.dragging)')").await;
+    assert_eq!(state.read().tabs.split, Some(first));
+    assert_eq!(state.read().tabs.ratio, 15);
     until(window,"(q('.tab.active').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true})),true)").await;
     click(window, ".tab-menu-item:first-child").await;
     until(window, "!q('.split-handle') && !q('.tab-menu')").await;
@@ -480,6 +519,7 @@ pub(super) async fn exercise(mut state: Signal<State>) {
         }
     }
     click(&win, ".set-close").await;
+    sidebar_controls(state, &win).await;
     extension_popup(state, &win).await;
     install_messenger(state);
     click(&win, ".support-corner-btn").await;
