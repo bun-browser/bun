@@ -91,7 +91,14 @@ fn run() -> Result<()> {
         bail!("{MISSING} ({error})");
     }
     let temp = if options.ephemeral {
-        Some(tempfile::Builder::new().prefix("bun-private-").tempdir()?)
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("bun-private-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        Some(builder.tempdir()?)
     } else {
         None
     };
@@ -102,7 +109,6 @@ fn run() -> Result<()> {
             .context("no local data directory")?
             .join("Bun/profiles/default"),
     };
-    std::fs::create_dir_all(&root)?;
     #[cfg(target_os = "linux")]
     if options.ephemeral {
         // Do this before starting GTK, WebKit or any worker threads. Wry

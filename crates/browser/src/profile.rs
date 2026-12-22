@@ -95,7 +95,15 @@ impl ImportOptions {
 
 impl Profile {
     pub fn open(root: &Path) -> Result<Self> {
-        std::fs::create_dir_all(root)?;
+        // Restrict newly created profile directories without changing the
+        // permissions of an existing directory selected by the user.
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.recursive(true).create(root)?;
         let mut db = Connection::open(root.join("bun.sqlite3")).context("open profile database")?;
         db.busy_timeout(Duration::from_secs(2))?;
         db.execute_batch(

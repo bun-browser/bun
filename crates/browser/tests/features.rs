@@ -13,6 +13,17 @@ use bun_core::{
 };
 use tokio::sync::watch;
 
+#[cfg(target_os = "linux")]
+#[test]
+fn newly_created_profiles_are_private_to_the_user() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("profiles/default");
+    let db = Profile::open(&root).unwrap();
+    assert_eq!(root.metadata().unwrap().permissions().mode() & 0o077, 0);
+    assert!(db.root.join("bun.sqlite3").is_file());
+}
+
 #[test]
 fn applying_selected_key_parts_preserves_unselected_data() {
     use bun_browser::profile::{ImportOptions, TabImport};

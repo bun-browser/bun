@@ -71,6 +71,19 @@ impl Client {
             )
             .await;
         assert_eq!(info["serverInfo"]["name"], "bun-browser");
+        #[cfg(target_os = "linux")]
+        if root.is_none() {
+            use std::os::unix::fs::PermissionsExt;
+            let profile = client
+                .temp
+                .path()
+                .read_dir()
+                .unwrap()
+                .flatten()
+                .find(|e| e.file_name().to_string_lossy().starts_with("bun-private-"))
+                .expect("temporary profile");
+            assert_eq!(profile.metadata().unwrap().permissions().mode() & 0o077, 0);
+        }
         client
             .stdin
             .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
