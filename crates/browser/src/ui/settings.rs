@@ -2,7 +2,7 @@ use super::{
     icons::Icon, language::LANGUAGES, library::confirm, theme, Change, Panel, Section, State,
 };
 use crate::{
-    profile::{ImportOptions, PreparedImport, Profile, TabImport, TRANSFER_LIMIT},
+    profile::{ImportOptions, PreparedImport, Profile, SnapshotCommit, TabImport, TRANSFER_LIMIT},
     service::NativeClient,
     shield::LISTS,
     shortcuts::KEYBOARD,
@@ -1153,13 +1153,13 @@ async fn apply_bundle(
     );
     let snapshot = bundle.manifest.kind == bun_transfer::TransferKind::Snapshot;
     let mut message = None;
-    let mut recovery = None;
+    let mut commit = None;
     let mut restart = None;
     if snapshot {
         ensure!(!desktop.ephemeral, "persistent profile required");
         let password = backup_password.context("backup password required")?;
         tokio::task::yield_now().await;
-        let revision = desktop.db.revision();
+        let revision = desktop.db.revision()?;
         let sites = desktop.pages.capture_sites().await?;
         let session = desktop.session();
         let folder = desktop.db.root.clone();
@@ -1189,19 +1189,19 @@ async fn apply_bundle(
             );
         }
         ensure!(
-            desktop.db.revision() == revision && !desktop.downloads.busy(),
-            "profile changed while backing up; please retry the import"
+            !desktop.downloads.busy(),
+            "finish current downloads before importing"
         );
-        recovery = Some(backup.keep()?);
+        commit = Some(SnapshotCommit {
+            revision,
+            backup,
+            restart: restart.as_ref().map(|r| r.digest.as_slice()),
+        });
     }
     // Parsing, validation and password processing have finished off-thread.
     // Do not yield between checking the revision, committing and updating
     // the windows: their close handlers could otherwise save the old session.
-    let (session, sites) = desktop.db.apply_import(
-        bundle,
-        options,
-        restart.as_ref().map(|r| r.digest.as_slice()),
-    )?;
+    let (session, sites, recovery) = desktop.db.apply_import(bundle, options, commit)?;
     if let Some(next) = restart {
         desktop.restart.replace(Some(next));
         desktop.quit(&state.read().window);

@@ -460,7 +460,9 @@ impl Profile {
         password: Option<&str>,
         options: ImportOptions,
     ) -> Result<(Session, SiteData)> {
-        self.apply_import(PreparedImport::read(bytes, password)?, options, None)
+        let (session, sites, _) =
+            self.apply_import(PreparedImport::read(bytes, password)?, options, None)?;
+        Ok((session, sites))
     }
 
     /// Only the pipe contents authorized by the last committed snapshot
@@ -509,8 +511,26 @@ impl Profile {
         })
     }
 
-    pub(crate) fn revision(&self) -> u64 {
-        self.db.total_changes()
+    pub(crate) fn revision(&self) -> Result<Revision> {
+        // total_changes is local to this connection. data_version only
+        // advances for commits by *other* connections to the same database.
+        Ok(Revision {
+            local: self.db.total_changes(),
+            external: self
+                .db
+                .query_row("PRAGMA data_version", [], |row| row.get(0))?,
+        })
+    }
+
+    fn snapshot_transaction(&self, revision: Revision) -> Result<rusqlite::Transaction<'_>> {
+        // Acquire the writer lock before checking, so no second Bun process
+        // can change the profile between validation and replacement.
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        ensure!(
+            self.revision()? == revision,
+            "profile changed while backing up; please retry the import"
+        );
+        Ok(tx)
     }
 
     /// Only our last three automatic copies participate in rotation. Do not
@@ -551,6 +571,18 @@ pub(crate) fn checksum(bytes: &[u8]) -> Vec<u8> {
 pub(crate) struct PendingBackup {
     file: tempfile::NamedTempFile,
     checksum: Vec<u8>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Revision {
+    local: u64,
+    external: i64,
+}
+
+pub(crate) struct SnapshotCommit<'a> {
+    pub revision: Revision,
+    pub backup: PendingBackup,
+    pub restart: Option<&'a [u8]>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -724,8 +756,8 @@ impl Profile {
         &self,
         bundle: PreparedImport,
         options: ImportOptions,
-        restart: Option<&[u8]>,
-    ) -> Result<(Session, SiteData)> {
+        snapshot: Option<SnapshotCommit<'_>>,
+    ) -> Result<(Session, SiteData, Option<SavedBackup>)> {
         let PreparedImport {
             manifest,
             session,
@@ -743,10 +775,13 @@ impl Profile {
             manifest.kind != bun_transfer::TransferKind::Snapshot || options == ImportOptions::ALL,
             "snapshots must be restored in full"
         );
-        let tx = self.db.unchecked_transaction()?;
+        let tx = match &snapshot {
+            Some(change) => self.snapshot_transaction(change.revision)?,
+            None => self.db.unchecked_transaction()?,
+        };
         if manifest.kind == bun_transfer::TransferKind::Snapshot {
             tx.execute("DELETE FROM documents WHERE key='resume_import'", [])?;
-            if let Some(digest) = restart {
+            if let Some(digest) = snapshot.as_ref().and_then(|s| s.restart) {
                 write(&tx, "resume_import", &digest)?;
             }
         }
@@ -797,8 +832,9 @@ impl Profile {
                 insert_visit(&tx, &entry)?;
             }
         }
+        let recovery = snapshot.map(|s| s.backup.keep()).transpose()?;
         tx.commit()?;
-        Ok((session, sites))
+        Ok((session, sites, recovery))
     }
 }
 
@@ -822,6 +858,30 @@ fn insert_visit(db: &Connection, entry: &HistoryEntry) -> Result<()> {
     db.prepare_cached("INSERT INTO visits (url,title,visited_at) VALUES (?1,?2,?3)")?
         .execute(params![entry.url, entry.title, entry.visited_at])?;
     Ok(())
+}
+
+#[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[test]
+fn changes_during_snapshot_backup_prevent_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Profile::open(dir.path()).unwrap();
+    let other = Profile::open(dir.path()).unwrap();
+    let old = db.revision().unwrap();
+    drop(db.snapshot_transaction(old).unwrap());
+    let mut prefs = other.settings().unwrap();
+    prefs.downloads_ask = !prefs.downloads_ask;
+    other.save_settings(&prefs).unwrap();
+    assert!(
+        db.snapshot_transaction(old).is_err(),
+        "missed a write from a second connection"
+    );
+    assert_eq!(db.settings().unwrap().downloads_ask, prefs.downloads_ask);
+    let latest = db.revision().unwrap();
+    db.put("welcome", &true).unwrap();
+    assert!(
+        db.snapshot_transaction(latest).is_err(),
+        "missed a write on the UI connection"
+    );
 }
 
 #[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
