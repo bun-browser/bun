@@ -34,6 +34,13 @@ impl Desktop {
         ephemeral: bool,
         automated: bool,
     ) -> Result<Rc<Self>> {
+        // Wry would silently fall back to the application's default store
+        // on older macOS, mixing independent profiles and the trusted chrome.
+        #[cfg(target_os = "macos")]
+        anyhow::ensure!(
+            objc2::available!(macos = 14.0, ..),
+            "Bun requires macOS 14 or newer for isolated WebKit profiles"
+        );
         let (changes, _) = broadcast::channel(24);
         let settings = db.settings()?;
         let route = crate::network::Route::new(&settings.network)?;
@@ -44,6 +51,12 @@ impl Desktop {
                 ephemeral,
                 policy,
                 route.port(),
+                #[cfg(target_os = "macos")]
+                if ephemeral {
+                    None
+                } else {
+                    Some(db.web_store_id()?)
+                },
             ),
             route,
             downloads: crate::download::Manager::new(db.downloads()?),

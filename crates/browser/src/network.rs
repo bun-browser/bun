@@ -41,10 +41,6 @@ impl Route {
         if !settings.tor_enabled && !settings.doh_enabled {
             return Ok(route);
         }
-        ensure!(
-            !cfg!(target_os = "macos"),
-            "SOCKS routing requires a supported WebView backend"
-        );
         if settings.tor_enabled {
             // Hostnames go directly to the user's local Tor daemon. No
             // direct fallback, public proxy or automatic bundle download.

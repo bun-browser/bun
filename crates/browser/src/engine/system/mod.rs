@@ -42,6 +42,8 @@ pub(crate) struct PageProfile {
     live: RefCell<Vec<std::rc::Weak<SystemPage>>>,
     #[cfg(target_os = "linux")]
     linux: platform::Shared,
+    #[cfg(target_os = "macos")]
+    store_id: Option<[u8; 16]>,
     ephemeral: bool,
     pub policy: Policy,
     #[cfg(windows)]
@@ -50,7 +52,13 @@ pub(crate) struct PageProfile {
 }
 
 impl PageProfile {
-    pub fn new(data: PathBuf, ephemeral: bool, policy: Policy, proxy: Option<u16>) -> Rc<Self> {
+    pub fn new(
+        data: PathBuf,
+        ephemeral: bool,
+        policy: Policy,
+        proxy: Option<u16>,
+        #[cfg(target_os = "macos")] store_id: Option<[u8; 16]>,
+    ) -> Rc<Self> {
         #[cfg(windows)]
         let restrict_cookies = policy.read().restrict_cookies();
         Rc::new(Self {
@@ -63,6 +71,8 @@ impl PageProfile {
             live: RefCell::default(),
             #[cfg(target_os = "linux")]
             linux: platform::Shared::default(),
+            #[cfg(target_os = "macos")]
+            store_id,
             ephemeral,
             policy,
             proxy,
@@ -303,6 +313,14 @@ impl Renderer for SystemRenderer {
                 port: port.to_string(),
             })),
             None => builder,
+        };
+        #[cfg(target_os = "macos")]
+        let builder = {
+            use wry::WebViewBuilderExtDarwin;
+            match profile.store_id {
+                Some(id) => builder.with_data_store_identifier(id),
+                None => builder.with_incognito(true),
+            }
         };
         let web = platform::build(
             &self.parent,

@@ -39,6 +39,7 @@ impl<'a> Registration<'a> {
 <key>CFBundleExecutable</key><string>bun-browser</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>2</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>CFBundleURLTypes</key><array><dict>
 <key>CFBundleTypeRole</key><string>Viewer</string>

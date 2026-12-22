@@ -26,6 +26,20 @@ pub struct SiteData {
     pub local_storage: std::collections::BTreeMap<String, Vec<(String, String)>>,
 }
 
+#[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[test]
+fn web_store_id_is_local_to_a_persistent_profile() {
+    let first = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let identifier =
+        |dir: &tempfile::TempDir| Profile::open(dir.path()).unwrap().web_store_id().unwrap();
+    let original = identifier(&first);
+    assert_eq!(identifier(&first), original);
+    assert_ne!(identifier(&other), original);
+    assert_eq!(original[6] >> 4, 4);
+    assert_eq!(original[8] >> 6, 2);
+}
+
 impl SiteData {
     fn validate(&self) -> Result<()> {
         ensure!(self.cookies.len() <= 20000, "too many cookies");
@@ -179,6 +193,31 @@ impl Profile {
 
     pub(crate) fn put(&self, key: &str, value: &impl Serialize) -> Result<()> {
         write(&self.db, key, value)
+    }
+
+    /// WKWebView selects persistent website data by UUID, ignoring Wry's
+    /// directory. Keep this identity local to the profile, out of .bun files.
+    #[cfg(any(
+        target_os = "macos",
+        all(test, target_arch = "x86_64", any(windows, target_os = "linux"))
+    ))]
+    pub(crate) fn web_store_id(&self) -> Result<[u8; 16]> {
+        use ring::rand::{SecureRandom, SystemRandom};
+        const KEY: &str = "webkit_store";
+        if let Some(id) = self.get(KEY)? {
+            return Ok(id);
+        }
+        let mut id = [0; 16];
+        SystemRandom::new()
+            .fill(&mut id)
+            .map_err(|_| anyhow::anyhow!("could not allocate WebKit store"))?;
+        id[6] = (id[6] & 0x0f) | 0x40;
+        id[8] = (id[8] & 0x3f) | 0x80;
+        self.db.execute(
+            "INSERT OR IGNORE INTO documents VALUES (?1,?2)",
+            params![KEY, serde_json::to_string(&id)?],
+        )?;
+        self.get(KEY)?.context("missing WebKit store identifier")
     }
 
     pub fn settings(&self) -> Result<Settings> {
