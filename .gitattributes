@@ -1,0 +1,6 @@
+# Keep source and embedded text assets byte-identical across checkouts.
+* text=auto eol=lf
+
+*.ico binary
+*.png binary
+*.woff2 binary

@@ -3,6 +3,11 @@
 Build from the workspace root using the committed `Cargo.lock` and
 [platform prerequisites](DEVELOPMENT.md#prerequisites).
 
+Keep the LF line endings defined in [`.gitattributes`](../.gitattributes).
+Rust embeds the locale files as strings and the build script reads the filter
+lists directly. Check `git ls-files --eol -- assets/locales lists` before
+building on Windows. The index and working copies should both show `lf`.
+
 ```text
 cargo fmt --all -- --check
 rustfmt --edition 2021 --check crates/browser/webkit/filter.rs
