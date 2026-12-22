@@ -350,14 +350,14 @@ impl State {
             Bookmark => self.bookmark(),
             Settings => self.toggle(Panel::Settings(Section::General)),
             Menu => self.toggle(Panel::Menu),
-            Find => {
-                self.show(Panel::Find);
-                self.find.focus();
+            Find if self.panel == Panel::Find => {
+                let _ = self.window.webview.focus();
+                let _ = self.window.webview.evaluate_script(
+                    "{const input=document.querySelector('.find-input');input?.focus();input?.select()}",
+                );
             }
-            FindNext(forward) => {
-                self.show(Panel::Find);
-                self.search(forward, true);
-            }
+            Find => self.show(Panel::Find),
+            FindNext(forward) => self.search(forward, true),
             Picker => self.pick_element(),
             Fullscreen => {
                 self.fullscreen = !self.fullscreen;

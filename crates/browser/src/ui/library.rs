@@ -296,34 +296,50 @@ fn History() -> Element {
     let l = ui.lang;
     let query = search().to_lowercase();
     let offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
+    let today = time::OffsetDateTime::now_utc().to_offset(offset).date();
     let mut last = None;
     let mut any = false;
     let rows=ui.history.iter().enumerate().filter(|(_,h)|query.is_empty()||h.url.to_lowercase().contains(&query)||h.title.to_lowercase().contains(&query))
         .map(|(index,h)|{
             any=true;
-            let date=time::OffsetDateTime::from_unix_timestamp(h.visited_at).unwrap_or(time::OffsetDateTime::UNIX_EPOCH).to_offset(offset);
+            let date=time::OffsetDateTime::from_unix_timestamp(h.visited_at).ok()
+                .and_then(|d| d.checked_to_offset(offset)).unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
             let group=last.replace(date.date())!=Some(date.date());
             let url=h.url.clone();
             let stamp=format!("{:02}:{:02}",date.hour(),date.minute());
             rsx!{
-                if group {div {class:"lib-group","{date.date()}"}}
-                div {class:"lib-row",
+                if group {div {class:"lib-group",
+                    if date.date()==today {{l.t("Today")}}
+                    else if Some(date.date())==today.previous_day() {{l.t("Yesterday")}}
+                    else {"{date.date()}"}
+                }}
+                div {class:"lib-row compact",
                     span {class:"lib-time",dir:"ltr","{stamp}"}
-                    button {class:"lib-main",onclick:move |_|state.write().act(Action::Open(url.clone())),
+                    button {class:"lib-main",title:"{h.url}",onclick:move |_|state.write().act(Action::Open(url.clone())),
                         span {class:"lib-title","{h.title}"}span {class:"lib-url",dir:"ltr","{h.url}"}
                     }
-                    button {class:"lib-btn danger",aria_label:l.t("Delete"),onclick:move |_|state.write().delete_history(Some(index)),Icon {name:"close",size:13}}
+                    button {class:"lib-btn danger",title:l.t("Remove from history"),aria_label:l.t("Remove from history"),onclick:move |_|state.write().delete_history(Some(index)),Icon {name:"close",size:13}}
                 }
             }
         }).collect::<Vec<_>>();
     rsx! {
         div {class:"library-bar",
-            input {class:"library-search",autofocus:true,placeholder:l.t("Search history"),aria_label:l.t("Search history"),value:"{search}",oninput:move |e|search.set(e.value())}
+            input {class:"library-search",autofocus:true,spellcheck:"false",autocomplete:"off",placeholder:l.t("Search history"),aria_label:l.t("Search history"),value:"{search}",oninput:move |e|search.set(e.value())}
             span {class:"library-count",{l.n("Visits: {n}",ui.history.len())}}
             button {class:"btn",disabled:ui.history.is_empty(),onclick:move |_|state.write().delete_history(None),"{l.t(\"Clear all\")}"}
         }
-        if !any {div {class:"library-empty",if query.is_empty() {"{l.t(\"History is empty.\")}"}else {"{l.t(\"Nothing matches your search.\")}"}}}
+        if !any {div {class:"library-empty",if ui.history.is_empty() {"{l.t(\"History is empty.\")}"}else {"{l.t(\"Nothing matches your search.\")}"}}}
         {rows.into_iter()}
+    }
+}
+
+fn format_bytes(bytes: i64) -> String {
+    match bytes {
+        ..=0 => "0 B".into(),
+        ..1024 => format!("{bytes} B"),
+        ..1_048_576 => format!("{:.1} KB", bytes as f64 / 1024.),
+        ..1_073_741_824 => format!("{:.1} MB", bytes as f64 / 1_048_576.),
+        _ => format!("{:.2} GB", bytes as f64 / 1_073_741_824.),
     }
 }
 
@@ -357,8 +373,14 @@ fn Downloads() -> Element {
                     div {class:"download-row",key:"{id}",
                         div {class:"download-info",div {class:"download-top",
                             span {class:"lib-title",title:"{item.url}","{item.filename}"}span {class:"download-state {style}","{l.t(label)}"}}
-                            div {class:"download-bar",div {class:"download-fill",class:if done {"done"},width:"{pct}%"}}
-                            div {class:"download-meta",dir:"ltr","{item.received_bytes} B · {item.path}"}
+                            div {class:"download-bar",div {class:"download-fill",class:if done {"done"}else if style=="bad" {"bad"},width:"{pct}%"}}
+                            div {class:"download-meta",dir:"ltr",
+                                "{format_bytes(item.received_bytes)}"
+                                if item.total_bytes>0 {" / {format_bytes(item.total_bytes)}"}
+                                if running {" · {pct}%"}
+                                " · "
+                                span {class:"lib-url",if item.path.is_empty() {"{item.url}"}else{"{item.path}"}}
+                            }
                         }
                         div {class:"download-actions",
                             if running||paused{

@@ -544,6 +544,20 @@ fn FilterLists(item: Item) -> Element {
     let mut filters = use_signal(|| prefs.custom_filters.clone());
     let mut url = use_signal(String::new);
     let mut refreshing = use_signal(|| false);
+    let mut add = move || {
+        let value = url.peek().trim().to_owned();
+        if value.is_empty() || refreshing() {
+            return;
+        }
+        refreshing.set(true);
+        spawn(async move {
+            match add_list(state, value).await {
+                Ok(()) => url.set(String::new()),
+                Err(e) => state.write().error = e.to_string(),
+            }
+            refreshing.set(false);
+        });
+    };
     rsx! {
             div {class:"shield-config",
                 Caption {label:item.label,hint:item.hint}
@@ -567,12 +581,10 @@ fn FilterLists(item: Item) -> Element {
                     }
                 }
                 div {class:"shield-add-row",
-                    input {class:"shield-url-input",value:"{url}",placeholder:"https://…/filters.txt",aria_label:l.t("Custom list URL"),oninput:move |e|url.set(e.value())}
-                    button {class:"btn",disabled:refreshing()||url.read().is_empty(),onclick:move |_|async move{
-                        refreshing.set(true);
-                        match add_list(state,url().trim().to_owned()).await{Ok(())=>url.set(String::new()),Err(e)=>state.write().error=e.to_string()}
-                        refreshing.set(false);
-                    },"{l.t(\"Add list\")}"}
+                    input {class:"transfer-input shield-url-input",r#type:"url",value:"{url}",placeholder:"https://example.com/filters.txt",
+                        disabled:refreshing(),spellcheck:"false",autocomplete:"off",aria_label:l.t("Custom list URL"),
+                        oninput:move |e|url.set(e.value()),onkeydown:move |e|if e.key()==Key::Enter {e.prevent_default();add();}}
+                    button {class:"btn",disabled:refreshing()||url.read().trim().is_empty(),onclick:move |_|add(),"{l.t(\"Add list\")}"}
                     button {class:"btn",disabled:refreshing()||!prefs.custom_lists.iter().any(|i|i.enabled),onclick:move |_|async move{
                         refreshing.set(true);
                         let result=refresh_lists(state).await;

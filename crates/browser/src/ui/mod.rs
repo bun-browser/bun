@@ -338,6 +338,7 @@ impl State {
             }
             Event::Found(id, count, index) => {
                 if self.find.request == id {
+                    self.find.pending = false;
                     self.find.count = count;
                     self.find.index = index;
                 }

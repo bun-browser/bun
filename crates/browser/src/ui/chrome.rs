@@ -305,7 +305,10 @@ fn Sidebar() -> Element {
                                 ondoubleclick:move |e|e.stop_propagation(),
                                 onclick:move |_|state.write().act(Action::Activate(id)),
                                 onauxclick:move |e|if e.trigger_button()==Some(dioxus::html::input_data::MouseButton::Auxiliary){state.write().act(Action::Close(id));},
-                                onkeydown:move |e|if e.key()==Key::Enter {state.write().act(Action::Activate(id));},
+                                onkeydown:move |e|if e.key()==Key::Enter || e.code()==Code::Space {
+                                    e.prevent_default();
+                                    state.read().act(Action::Activate(id));
+                                },
                                 oncontextmenu:move |e|{
                                     e.prevent_default();
                                     if state.read().tabs.active().id==id && state.read().tabs.split.is_none(){return;}
@@ -337,6 +340,7 @@ fn Sidebar() -> Element {
                                 span {class:"tab-glyph",class:if tab.loading {"spinning"},"{glyph}"}
                                 span {class:"tab-title","{label}"}
                                 button {class:"tab-close",aria_label:l.t("Close {title}").replace("{title}",label),
+                                    onkeydown:move |e|if e.key()==Key::Enter || e.code()==Code::Space {e.stop_propagation();},
                                     onclick:move |e|{e.stop_propagation();state.write().act(Action::Close(id));},
                                     Icon {name:"close",size:12}
                                 }

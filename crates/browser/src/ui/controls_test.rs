@@ -404,6 +404,45 @@ async fn network_controls(mut state: Signal<State>, window: &DesktopContext) {
         "!q('.network-card .toggle.on') && !q('.network-status.warn')",
     )
     .await;
+    until(window,"(q('.shield-url-input').value='http://127.0.0.1/filters.txt',q('.shield-url-input').dispatchEvent(new Event('input',{bubbles:true})))").await;
+    until(window,"(q('.shield-url-input').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true,cancelable:true})),true)").await;
+    until(
+        window,
+        "q('.alert')?.textContent.includes('HTTPS filter list')",
+    )
+    .await;
+    assert!(state.read().settings.custom_lists.is_empty());
+    click(window, ".alert").await;
+}
+
+async fn find_controls(mut state: Signal<State>, win: &DesktopContext) {
+    state.write().shortcut(Shortcut::Find);
+    until(win, "document.activeElement.matches('.find-input')").await;
+    until(win,"(q('.find-input').value='Bun',q('.find-input').dispatchEvent(new Event('input',{bubbles:true})))").await;
+    until(win, "q('.find-count')?.textContent==='1/2'").await;
+    key(win, "Enter", ".find-input").await;
+    until(win, "q('.find-count')?.textContent==='2/2'").await;
+    assert_eq!(evaluate(state, "getSelection().toString()").await, "bun");
+    state.write().shortcut(Shortcut::FindNext(false));
+    until(win, "q('.find-count')?.textContent==='1/2'").await;
+    click(win, ".find-btn.text").await;
+    until(win, "q('.find-count')?.textContent==='1/1'").await;
+    state.write().shortcut(Shortcut::Find);
+    until(win,"document.activeElement.matches('.find-input') && document.activeElement.selectionStart===0 && document.activeElement.selectionEnd===3").await;
+    until(win,"(q('.find-input').value='[missing].*',q('.find-input').dispatchEvent(new Event('input',{bubbles:true})))").await;
+    until(win, "q('.find-count.none')?.textContent==='No results'").await;
+    assert_eq!(evaluate(state, "getSelection().toString()").await, "");
+    click(win, ".find-btn:last-child").await;
+    until(win, "!q('.findbar')").await;
+    state.write().shortcut(Shortcut::FindNext(true));
+    assert_eq!(state.read().panel, Panel::None);
+    state.write().shortcut(Shortcut::Find);
+    until(
+        win,
+        "q('.find-input')?.value==='' && !q('.find-count') && !q('.find-btn.text.on')",
+    )
+    .await;
+    click(win, ".find-btn:last-child").await;
 }
 
 async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: &str) {
@@ -415,7 +454,7 @@ async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: 
     let second = state.read().tabs.active().id;
     assert_ne!(first, second);
     cancel_page_download(state, window).await;
-    state.read().act(Action::Activate(first));
+    until(window,"(q('.tab:first-child').dispatchEvent(new KeyboardEvent('keydown',{key:' ',code:'Space',bubbles:true,cancelable:true})),true)").await;
     until(window, "q('.tab:first-child.active')").await;
     until(window,"(q('.tab:last-child').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true})),true)").await;
     click(window, ".tab-menu-item:first-child").await;
@@ -789,20 +828,21 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     click(&win, ".tab.active .tab-close").await;
     until(&win, "all('.tab').length===1").await;
     assert_eq!(state.read().tabs.active().id, original);
-    state.write().shortcut(Shortcut::Find);
-    until(&win,"q('.find-input') && (q('.find-input').value='Bun',q('.find-input').dispatchEvent(new Event('input',{bubbles:true})))").await;
-    until(&win, "q('.find-count')?.textContent==='1/2'").await;
-    click(&win, ".find-btn.text").await;
-    until(&win, "q('.find-count')?.textContent==='1/1'").await;
-    click(&win, ".find-btn:last-child").await;
+    find_controls(state, &win).await;
     for (item, selector) in [
-        (3, ".lib-row"),
+        (3, ".lib-row.compact"),
         (4, ".library-grow"),
         (5, ".ext-head-actions"),
     ] {
         click(&win, "button[aria-label='Menu']").await;
         click(&win, &format!(".menu-item:nth-of-type({item})")).await;
         until(&win, &format!("q('{selector}')")).await;
+        if item == 3 {
+            until(&win, "q('.lib-group')?.textContent==='Today' && q('.lib-main')?.title===q('.lib-url')?.textContent && q('button[aria-label=\"Remove from history\"]')").await;
+        }
+        if item == 4 {
+            until(&win, "q('.download-meta .lib-url')?.textContent.includes('local (1).txt') && q('.download-meta').textContent.includes('9 B')").await;
+        }
         click(&win, ".library-window .panel-close").await;
     }
     until(&win, "!q('.library-window')").await;
