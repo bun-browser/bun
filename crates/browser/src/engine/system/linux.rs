@@ -13,6 +13,13 @@ mod gtk_filter;
 
 pub(super) type Parent = gtk::Fixed;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Load {
+    Idle,
+    Document,
+    Failed,
+}
+
 pub(super) struct Shared {
     filter: std::cell::OnceCell<gtk_filter::Filter>,
     owners: downloads::Owners,
@@ -157,21 +164,27 @@ pub(super) fn build<'a>(
             gtk::glib::Propagation::Proceed
         }
     });
+    // A fragment change can set is-loading, notify the new URI, then clear
+    // is-loading without emitting any load-changed event. A document load
+    // clears the same flag *before* Finished, including on network errors.
+    let load = Rc::new(std::cell::Cell::new(Load::Idle));
+    let state = load.clone();
     let location = events.clone();
-    native.connect_uri_notify(move |page| {
-        if !page.is_loading() {
+    let same_document = move |page: &webkit2gtk::WebView| {
+        if !page.is_loading() && state.get() == Load::Idle {
             if let Some(url) = page.uri().and_then(|uri| web_url(&uri).ok()) {
                 let _ = location.send(Event::Location(view, url));
             }
         }
-    });
+    };
+    native.connect_uri_notify(same_document.clone());
+    native.connect_is_loading_notify(same_document);
     // WebKit emits Finished even after a load-failed signal.
-    let failed = std::rc::Rc::new(std::cell::Cell::new(false));
-    let error = failed.clone();
+    let error = load.clone();
     let complete = events.clone();
     native.connect_load_changed(move |page, state| match state {
-        LoadEvent::Started => failed.set(false),
-        LoadEvent::Finished if !failed.get() => {
+        LoadEvent::Started => load.set(Load::Document),
+        LoadEvent::Finished if load.replace(Load::Idle) == Load::Document => {
             if let Some(url) = page.uri().and_then(|uri| web_url(&uri).ok()) {
                 let _ = complete.send(Event::Loaded(view, url));
             }
@@ -179,7 +192,7 @@ pub(super) fn build<'a>(
         _ => {}
     });
     native.connect_load_failed(move |_, _, _, err| {
-        error.set(true);
+        error.set(Load::Failed);
         if err.matches(webkit2gtk::NetworkError::Cancelled) {
             return false;
         }

@@ -344,6 +344,39 @@ async fn fixture() -> String {
 }
 
 #[tokio::test]
+async fn fragment_navigation_and_history_finish_without_a_new_document() {
+    let url = format!("{}/one", fixture().await);
+    let mut client = Client::start().await;
+    client.text("open_url", json!({"url":url})).await;
+    client
+        .text(
+            "execute_js",
+            json!({"expression":"window.fixtureMarker = 928"}),
+        )
+        .await;
+    let fragment = format!("{url}#submit");
+    for (tool, args, expected) in [
+        ("open_url", json!({"url":fragment}), &fragment),
+        ("back", json!({}), &url),
+        ("forward", json!({}), &fragment),
+    ] {
+        let response = timeout(Duration::from_secs(15), client.text(tool, args))
+            .await
+            .unwrap_or_else(|_| panic!("no completion for {tool} to {expected}"));
+        let tab: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(tab["loading"], false, "{tool}: {tab}");
+        assert_eq!(tab["url"], *expected, "{tool}: {tab}");
+        assert_eq!(
+            client
+                .text("execute_js", json!({"expression":"window.fixtureMarker"}))
+                .await,
+            "928"
+        );
+    }
+    client.finish().await;
+}
+
+#[tokio::test]
 async fn request_policy_is_enforced_on_the_first_navigation() {
     use axum::http::HeaderMap;
     use bun_browser::profile::Profile;

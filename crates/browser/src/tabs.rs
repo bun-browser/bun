@@ -21,6 +21,7 @@ struct Entry {
     info: Tab,
     icon: Option<String>,
     previous: Option<(String, String, Option<String>)>,
+    traversing_history: bool,
     live: Option<Live>,
     pending: Option<Reply>,
     last_used: Instant,
@@ -40,6 +41,7 @@ impl Entry {
             live: None,
             icon: None,
             previous: None,
+            traversing_history: false,
             pending: None,
             last_used: Instant::now(),
         }
@@ -54,6 +56,7 @@ impl Entry {
 
     fn complete(&mut self, result: Result<()>) {
         self.previous = None;
+        self.traversing_history = false;
         self.info.loading = false;
         if let Some(reply) = self.pending.take() {
             let _ = reply.send(result.map(|()| Output::Json(json!(self.info))));
@@ -273,6 +276,7 @@ impl Tabs {
             entry.pending.as_ref().is_none_or(Reply::is_closed),
             "a navigation is pending on this tab; stop it first"
         );
+        entry.traversing_history = false;
         if internal(&url) {
             entry.live = None;
             entry.previous = None;
@@ -481,6 +485,8 @@ impl Tabs {
                     entry.complete(Err(anyhow!("navigation stopped")));
                 } else {
                     entry.info.loading = true;
+                    entry.traversing_history =
+                        matches!(nav, Navigation::Back | Navigation::Forward);
                 }
                 id
             }
@@ -551,6 +557,7 @@ impl Tabs {
         if let Some(entry) = self.source(view) {
             // Both native adapters send Started at document commit.
             entry.previous = None;
+            entry.traversing_history = false;
             entry.icon = None;
             entry.info.url = url;
             entry.info.loading = true;
@@ -569,9 +576,23 @@ impl Tabs {
 
     pub fn location(&mut self, view: ViewId, url: String) {
         if let Some(entry) = self.source(view) {
+            // Fragments and History API entries may commit without any
+            // document load. Accept a same-document notification only for
+            // history traversal or the exact fragment requested on this page.
+            // A provisional URI for an ordinary request cannot confirm it.
+            let fragment = entry.info.url == url
+                && entry.previous.as_ref().is_some_and(|(previous, _, _)| {
+                    previous != &url && previous.split('#').next() == url.split('#').next()
+                });
+            let finished = entry.traversing_history || fragment;
             entry.info.url = url;
-            // URI notifications can precede a failed load. Only a native
-            // navigation completion may resolve a pending MCP navigation.
+            if finished {
+                if let Some((_, title, icon)) = entry.previous.take() {
+                    entry.info.title = title;
+                    entry.icon = icon;
+                }
+                entry.complete(Ok(()));
+            }
         }
     }
 
