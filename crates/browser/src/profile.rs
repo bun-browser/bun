@@ -195,6 +195,23 @@ impl Profile {
         write(&self.db, key, value)
     }
 
+    pub(crate) fn save_extensions(
+        &self,
+        list: &impl Serialize,
+        storage_keys: &[String],
+    ) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        write(&tx, "extensions", list)?;
+        // Uninstall and permission revocation remove the associated data in
+        // the same transaction. Disabling an extension preserves its data.
+        tx.execute(
+            "DELETE FROM documents WHERE key GLOB 'extension.local:*'
+             AND key NOT IN (SELECT value FROM json_each(?1))",
+            [serde_json::to_string(storage_keys)?],
+        )?;
+        Ok(tx.commit()?)
+    }
+
     /// WKWebView selects persistent website data by UUID, ignoring Wry's
     /// directory. Keep this identity local to the profile, out of .bun files.
     #[cfg(any(

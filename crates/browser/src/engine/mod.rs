@@ -37,7 +37,6 @@ pub enum Event {
     ClosePopup(u64),
     ResizePopup(u64, i32, i32),
     PopupBadge(u64, String),
-    PopupStorage(u64),
     PopupRequest(u64, PopupRequest),
     PopupReply(u64, u32, serde_json::Value),
     Open(String),
@@ -47,6 +46,10 @@ pub enum Event {
 #[derive(Debug, serde::Deserialize)]
 #[serde(tag = "method", rename_all = "camelCase")]
 pub enum PopupRequest {
+    Storage {
+        seq: u32,
+        op: StorageOp,
+    },
     Query {
         seq: u32,
         active: Option<bool>,
@@ -60,6 +63,15 @@ pub enum PopupRequest {
         tab: TabId,
         data: serde_json::Value,
     },
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StorageOp {
+    Get,
+    Set(serde_json::Map<String, serde_json::Value>),
+    Remove(Vec<String>),
+    Clear,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]

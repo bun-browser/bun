@@ -23,6 +23,7 @@ pub(super) struct Desktop {
     pub ephemeral: bool,
     pub automated: bool,
     pub changes: broadcast::Sender<(WindowId, Change)>,
+    pub extension_revision: Cell<u64>,
     windows: RefCell<Vec<(WindowId, SessionWindow)>>,
     quitting: Cell<bool>,
 }
@@ -65,6 +66,7 @@ impl Desktop {
             ephemeral,
             automated,
             changes,
+            extension_revision: Cell::new(0),
             windows: RefCell::default(),
             quitting: Cell::new(false),
         }))
@@ -175,10 +177,10 @@ impl State {
             Change::Extensions => {
                 if matches!(self.panel, super::Panel::Popup(_)) {
                     // The other window may have removed or reordered the rows.
-                    self.popup.close();
                     self.show(super::Panel::None);
                 }
                 self.extensions = self.desktop.db.get("extensions")?.unwrap_or_default();
+                self.extension_revision = self.desktop.extension_revision.get();
             }
             Change::History => {
                 if self.panel == super::Panel::History {
@@ -192,9 +194,6 @@ impl State {
 
 impl Drop for State {
     fn drop(&mut self) {
-        if let super::Panel::Popup(index) = self.panel {
-            self.close_popup(index);
-        }
         let desktop = &self.desktop;
         if !desktop.quitting.get() {
             let _ = self.save_window();

@@ -1,5 +1,5 @@
 use super::{library::confirm, Change, Panel, State};
-use crate::engine::{Event, PopupBundle, PopupRequest, ViewId};
+use crate::engine::{Event, PopupBundle, PopupRequest, StorageOp, ViewId};
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use bun_shell::Rect;
@@ -366,6 +366,53 @@ impl Extension {
         self.permissions.iter().any(|p| p == permission)
     }
 
+    fn storage_key(&self) -> Option<String> {
+        if !self.has("storage") {
+            return None;
+        }
+        // Use the same identity as the install/replace confirmation below.
+        // An unsigned package cannot choose a publisher ID via its manifest.
+        Some(match &self.publisher {
+            Some(id) => format!("extension.local:crx:{id}"),
+            None => format!("extension.local:path:{}", self.source.as_ref()?.to_str()?),
+        })
+    }
+
+    pub(super) fn storage_request(
+        &self,
+        db: &crate::profile::Profile,
+        op: StorageOp,
+    ) -> Result<serde_json::Value> {
+        use serde_json::Value;
+        ensure!(self.enabled, "extension disabled");
+        let key = self
+            .storage_key()
+            .context("extension storage unavailable")?;
+        // All windows dispatch on the same GUI thread. Read the latest value
+        // and commit the operation without yielding or rewriting the package.
+        // Older profiles kept their initial value in the manifest record.
+        let mut data = db
+            .get(&key)?
+            .or_else(|| self.storage.as_object().cloned())
+            .unwrap_or_default();
+        match op {
+            StorageOp::Get => return Ok(Value::Object(data)),
+            StorageOp::Set(items) => data.extend(items),
+            StorageOp::Remove(keys) => {
+                for k in keys {
+                    data.remove(&k);
+                }
+            }
+            StorageOp::Clear => data.clear(),
+        }
+        ensure!(
+            serde_json::to_vec(&data)?.len() <= 256 * 1024,
+            "extension storage limit exceeded"
+        );
+        db.put(&key, &data)?;
+        Ok(Value::Bool(true))
+    }
+
     fn channel(&self) -> String {
         // A routing name, not a capability. Content scripts and their replies
         // live in the untrusted page and have no browser IPC privileges.
@@ -417,6 +464,10 @@ impl State {
 
     pub(super) fn open_popup(&mut self, index: usize) -> Result<()> {
         ensure!(!self.desktop.ephemeral, "extensions disabled");
+        ensure!(
+            self.extension_revision == self.desktop.extension_revision.get(),
+            "extension list changed"
+        );
         if matches!(self.panel, Panel::Popup(_)) {
             self.show(Panel::None);
         }
@@ -436,8 +487,8 @@ impl State {
             "locale":self.lang.code(), "messages":ext.messages,
             "badge":ext.badge
         });
-        let storage = ext.has("storage").then_some(&ext.storage);
-        self.popup.open(bundle, self.popup_area(), info, storage)?;
+        self.popup
+            .open(bundle, self.popup_area(), info, ext.storage_key().is_some())?;
         self.show(Panel::Popup(index));
         if let Some(web) = &self.popup.web {
             web.focus()?;
@@ -445,24 +496,16 @@ impl State {
         Ok(())
     }
 
-    pub(super) fn close_popup(&mut self, index: usize) {
-        let data = self.popup.close();
-        self.save_popup_storage(index, data);
-    }
-
-    pub(super) fn save_popup_storage(&mut self, index: usize, data: Option<serde_json::Value>) {
-        if let (Some(storage), Some(extension)) = (data, self.extensions.get_mut(index)) {
-            extension.storage = storage;
-            self.save_extensions();
-        }
-    }
-
     pub(super) fn popup_index(&self, id: u64) -> Option<usize> {
         let Panel::Popup(index) = self.panel else {
             return None;
         };
         let ext = self.extensions.get(index)?;
-        (self.popup.id == id && self.popup.web.is_some() && ext.enabled).then_some(index)
+        (self.popup.id == id
+            && self.popup.web.is_some()
+            && ext.enabled
+            && self.extension_revision == self.desktop.extension_revision.get())
+        .then_some(index)
     }
 
     pub(super) fn popup_request(
@@ -475,6 +518,10 @@ impl State {
         use serde_json::{json, Value};
         let ext = &self.extensions[index];
         match request {
+            PopupRequest::Storage { seq, op } => {
+                let result = ext.storage_request(&self.desktop.db, op);
+                self.popup.reply(id, seq, result.unwrap_or(Value::Null))
+            }
             PopupRequest::Query { seq, active } => {
                 let tabs = self
                     .tabs
@@ -552,7 +599,9 @@ impl State {
             .map(|s| format!("{s}{{display:none!important}}\n"))
             .collect::<String>();
         let mut code = String::new();
-        for ext in self.extensions.iter().filter(|e| e.enabled) {
+        for ext in self.extensions.iter().filter(|e| {
+            e.enabled && self.extension_revision == self.desktop.extension_revision.get()
+        }) {
             for scripts in ext.scripts.iter().filter(|s| s.applies_to(&page)) {
                 css.push_str(&scripts.css.join("\n"));
                 if scripts.js.is_empty() {
@@ -642,9 +691,27 @@ impl State {
         Ok(())
     }
     pub(super) fn save_extensions(&mut self) {
-        let result = self.desktop.db.put("extensions", &self.extensions);
-        self.record(result);
-        self.notify(Change::Extensions);
+        let result = if self.extension_revision != self.desktop.extension_revision.get() {
+            Err(anyhow::anyhow!(
+                "Extensions changed in another window. Try again."
+            ))
+        } else {
+            let keys: Vec<_> = self
+                .extensions
+                .iter()
+                .filter_map(Extension::storage_key)
+                .collect();
+            self.desktop.db.save_extensions(&self.extensions, &keys)
+        };
+        if let Err(error) = result {
+            self.error = error.to_string();
+            let refresh = self.refresh(Change::Extensions);
+            self.record(refresh);
+        } else {
+            self.extension_revision += 1;
+            self.desktop.extension_revision.set(self.extension_revision);
+            self.notify(Change::Extensions);
+        }
     }
 }
 
@@ -743,6 +810,45 @@ pub(super) fn Extensions() -> Element {
 #[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_changes_from_two_windows_share_the_installed_package() {
+        use crate::engine::StorageOp;
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("manifest.json"), r#"{"manifest_version":3,"name":"Panel","version":"1","permissions":["storage"],"action":{"default_popup":"popup.html"}}"#).unwrap();
+        fs::write(root.join("popup.html"), "<p>Storage</p>").unwrap();
+        let db = crate::profile::Profile::open(root).unwrap();
+        let a = Extension::read(root).unwrap();
+        let mut b = Extension::read(root).unwrap();
+        let set =
+            |key: &str, value| StorageOp::Set([(key.to_owned(), value)].into_iter().collect());
+        a.storage_request(&db, set("first", json!(1))).unwrap();
+        b.storage_request(&db, set("second", json!(2))).unwrap();
+        assert_eq!(
+            a.storage_request(&db, StorageOp::Get).unwrap(),
+            json!({"first":1,"second":2})
+        );
+        b.storage_request(&db, StorageOp::Remove(vec!["first".into()]))
+            .unwrap();
+        assert!(a
+            .storage_request(&db, set("full", json!("a".repeat(262144))))
+            .is_err());
+        assert_eq!(
+            b.storage_request(&db, StorageOp::Get).unwrap(),
+            json!({"second":2})
+        );
+        b.permissions.clear();
+        assert!(b.storage_request(&db, StorageOp::Clear).is_err());
+        assert_eq!(
+            a.storage_request(&db, StorageOp::Get).unwrap(),
+            json!({"second":2})
+        );
+        db.save_extensions(&[b], &[]).unwrap();
+        assert_eq!(a.storage_request(&db, StorageOp::Get).unwrap(), json!({}));
+    }
+
     #[test]
     fn popup_only_packages_are_confined_to_the_selected_folder() {
         let dir = tempfile::tempdir().unwrap();

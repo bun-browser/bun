@@ -177,6 +177,7 @@ struct State {
     settings: Settings,
     bookmarks: Bookmarks,
     extensions: Vec<extensions::Extension>,
+    extension_revision: u64,
     popup: crate::engine::PopupHost,
     history: Vec<HistoryEntry>,
     downloads: Downloads,
@@ -227,6 +228,7 @@ impl State {
             settings,
             bookmarks: desktop.db.bookmarks()?,
             extensions: desktop.db.get("extensions")?.unwrap_or_default(),
+            extension_revision: desktop.extension_revision.get(),
             popup,
             downloads: desktop.downloads.subscribe().borrow().clone(),
             history: Vec::new(),
@@ -417,11 +419,6 @@ impl State {
                 self.resize();
             }
             Event::ClosePopup(_) | Event::ResizePopup(..) => {}
-            Event::PopupStorage(id) => {
-                if let Some(index) = self.popup_index(id) {
-                    self.save_popup_storage(index, self.popup.take_storage());
-                }
-            }
             Event::PopupRequest(id, request) => {
                 if let Some(index) = self.popup_index(id) {
                     self.popup_request(id, index, request)?;

@@ -5,7 +5,7 @@ use crate::engine::{Events, PopupBundle};
 use anyhow::Result;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::Value;
-use std::{borrow::Cow, cell::RefCell, rc::Rc};
+use std::{borrow::Cow, rc::Rc};
 use wry::{http::Response, NewWindowResponse};
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'";
@@ -17,7 +17,6 @@ pub(crate) struct PopupHost {
     pub size: (i32, i32),
     pub web: Option<WebView>,
     pub opened_tab: bool,
-    pending: Rc<RefCell<Option<Value>>>,
     #[cfg(windows)]
     data: std::path::PathBuf,
 }
@@ -31,7 +30,6 @@ impl SystemRenderer {
             size: (360, 480),
             web: None,
             opened_tab: false,
-            pending: Rc::default(),
             #[cfg(windows)]
             data: self.profile.data.with_file_name("extension-ui"),
         }
@@ -39,14 +37,9 @@ impl SystemRenderer {
 }
 
 impl PopupHost {
-    pub fn close(&mut self) -> Option<Value> {
+    pub fn close(&mut self) {
         self.web = None;
         self.size = (360, 480);
-        self.pending.take()
-    }
-
-    pub fn take_storage(&self) -> Option<Value> {
-        self.pending.take()
     }
 
     pub fn reply(&self, id: u64, seq: u32, value: Value) -> Result<()> {
@@ -79,7 +72,7 @@ impl PopupHost {
         bundle: PopupBundle,
         area: Rect,
         info: Value,
-        storage: Option<&Value>,
+        can_store: bool,
     ) -> Result<()> {
         use ring::rand::{SecureRandom, SystemRandom};
         // Concurrent popups can share a WebView2 InPrivate environment.
@@ -99,9 +92,6 @@ impl PopupHost {
         self.opened_tab = false;
         let id = self.id;
         let events = self.events.clone();
-        let pending = Rc::new(RefCell::new(None));
-        self.pending = pending.clone();
-        let can_store = storage.is_some();
         let script = format!(
             r#"(()=>{{
             const post = message => window.ipc.postMessage(message);
@@ -110,28 +100,32 @@ impl PopupHost {
             window.resizeTo=(w,h)=>post(JSON.stringify([Math.round(w), Math.round(h)]));
             const chrome=window.chrome ||= {{}};
             const info=JSON.parse({});
-            const data=Object.assign(Object.create(null), JSON.parse({}) || {{}});
             function result(cb,v){{if(cb){{queueMicrotask(()=>cb(v));return}}return Promise.resolve(v)}}
-            function save(cb){{
-                const message=JSON.stringify(data);
-                if(new TextEncoder().encode(message).length>262144)throw Error('Storage limit exceeded');
-                post(message);return result(cb)
+            function storage(op,cb,keys){{
+                const promise=call('storage',{{op}}).then(data=>{{
+                    if(data===null)throw Error('Extension storage request failed');
+                    if(op!=='get')return;
+                    if(keys==null)return data;
+                    const out=Object.create(null);
+                    if(typeof keys==='string')keys=[keys];
+                    if(!Array.isArray(keys)){{Object.assign(out,keys);keys=Object.keys(keys)}}
+                    for(const k of keys)if(Object.hasOwn(data,k))out[k]=data[k];
+                    return out
+                }});
+                if(!cb)return promise;
+                promise.then(cb,error=>{{
+                    chrome.runtime.lastError={{message:error.message}};
+                    try{{cb()}}finally{{delete chrome.runtime.lastError}}
+                }})
             }}
             if({can_store})chrome.storage={{local:{{
               get(keys, cb){{
                 if(typeof keys==='function'){{cb=keys;keys=null}}
-                const out=Object.create(null);
-                if(keys==null)Object.assign(out,data);
-                else {{
-                  if(typeof keys==='string')keys=[keys];
-                  if(!Array.isArray(keys)){{Object.assign(out,keys);keys=Object.keys(keys)}}
-                  for(const k of keys)if(k in data)out[k]=data[k]
-                }}
-                return result(cb,out)
+                return storage('get',cb,keys)
               }},
-              set(items,cb){{Object.assign(data,items);return save(cb)}},
-              remove(keys,cb){{for(const k of [keys].flat())delete data[k];return save(cb)}},
-              clear(cb){{for(const k of Object.keys(data))delete data[k];return save(cb)}}
+              set:(items,cb)=>storage({{set:items}},cb),
+              remove:(keys,cb)=>storage({{remove:[keys].flat()}},cb),
+              clear:cb=>storage('clear',cb)
             }}}};
             chrome.runtime ||= {{}};
             chrome.runtime.getManifest=()=>info.manifest;
@@ -166,8 +160,7 @@ impl PopupHost {
                 getBadgeText:(_,cb)=>result(cb,info.badge)
             }};
             }})()"#,
-            serde_json::to_string(&info.to_string())?,
-            serde_json::to_string(&storage.unwrap_or(&Value::Null).to_string())?
+            serde_json::to_string(&info.to_string())?
         );
         #[cfg(windows)]
         let mut context = wry::WebContext::new(Some(self.data.clone()));
@@ -204,12 +197,6 @@ impl PopupHost {
                     let _ = events.send(Event::PopupBadge(id, text.chars().take(4).collect()));
                 } else if let Ok((width, height)) = serde_json::from_str::<(i32, i32)>(raw) {
                     let _ = events.send(Event::ResizePopup(id, width, height));
-                } else if can_store {
-                    if let Ok(data @ Value::Object(_)) = serde_json::from_str(raw) {
-                        if pending.replace(Some(data)).is_none() {
-                            let _ = events.send(Event::PopupStorage(id));
-                        }
-                    }
                 }
             })
             .with_initialization_script(script)

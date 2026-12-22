@@ -123,8 +123,8 @@ impl State {
     }
 
     pub fn show(&mut self, panel: Panel) {
-        if let Panel::Popup(index) = self.panel {
-            self.close_popup(index);
+        if matches!(self.panel, Panel::Popup(_)) {
+            self.popup.close();
         }
         if self.panel == Panel::Welcome && panel != Panel::Welcome {
             let result = self.desktop.db.put("welcome", &true);

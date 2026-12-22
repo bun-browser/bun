@@ -39,8 +39,7 @@ fn desktop_controls_change_a_real_profile() {
             .is_some_and(|s| s.starts_with("data:image/png;base64,iVBOR")));
         assert_eq!(db.history(5).unwrap().len(), 4);
         assert_eq!(db.session().unwrap().unwrap().windows.len(), 2);
-        let extensions = db.get::<serde_json::Value>("extensions").unwrap().unwrap();
-        assert_eq!(extensions[0]["storage"]["count"], 2);
+        assert_eq!(stored_counter(&db), 2);
         return;
     };
     std::panic::set_hook(Box::new(|err| {
@@ -145,6 +144,17 @@ async fn key(window: &DesktopContext, key: &str, expected_focus: &str) {
     .await;
 }
 
+fn stored_counter(db: &Profile) -> serde_json::Value {
+    let installed = db
+        .get::<Vec<extensions::Extension>>("extensions")
+        .unwrap()
+        .unwrap();
+    installed[0]
+        .storage_request(db, crate::engine::StorageOp::Get)
+        .unwrap()["count"]
+        .clone()
+}
+
 async fn extension_popup(mut state: Signal<State>, window: &DesktopContext) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -173,8 +183,17 @@ async fn extension_popup(mut state: Signal<State>, window: &DesktopContext) {
             if(chrome.i18n.getMessage('title')!=='Counter' || chrome.i18n.getUILanguage()!=='en')return;
             const [tab]=await chrome.tabs.query({active:true});
             if(!tab.active || !tab.id || 'url' in tab || 'title' in tab)return;
+            const local=chrome.storage.local;
+            await local.set({nested:{flag:1},discard:true});
+            const copy=await local.get('nested');
+            copy.nested.flag=9;
+            await local.remove('discard');
+            const check=await new Promise(resolve=>local.get(null,resolve));
+            if(check.nested.flag!==1 || 'discard' in check){
+                window.resizeTo(190,100);return;
+            }
             await chrome.action.setBadgeText({text:String(count+1)});
-            chrome.storage.local.set({count:count+1});
+            await local.set({count:count+1});
             window.resizeTo(320+count, 200);
         });
     "#,
@@ -195,6 +214,11 @@ async fn extension_popup(mut state: Signal<State>, window: &DesktopContext) {
         until(window, "q('.extension-panel')").await;
         tokio::time::timeout(Duration::from_secs(30), async {
             while state.read().popup.size != (width, 200) {
+                assert_ne!(
+                    state.read().popup.size,
+                    (190, 100),
+                    "storage.get must return a copy"
+                );
                 tokio::time::sleep(Duration::from_millis(40)).await;
             }
         })
@@ -207,23 +231,7 @@ async fn extension_popup(mut state: Signal<State>, window: &DesktopContext) {
         .await;
         // A popup can remain open until the user quits the application.
         // Writes must survive without an explicit click on Close.
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let saved = state
-                    .read()
-                    .desktop
-                    .db
-                    .get::<serde_json::Value>("extensions")
-                    .unwrap()
-                    .unwrap();
-                if saved[0]["storage"]["count"] == width - 319 {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(40)).await;
-            }
-        })
-        .await
-        .expect("storage saved while the popup is still open");
+        assert_eq!(stored_counter(&state.read().desktop.db), width - 319);
         click(window, ".extension-panel button").await;
         until(window, "!q('.extension-panel')").await;
     }
