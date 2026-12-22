@@ -1,4 +1,6 @@
 {
+  "A small .bun file without cookies or passwords. Applied immediately, no restart needed.": "Çerezler veya şifreler içermeyen küçük bir .bun dosyası. Hemen uygulandı, yeniden başlatmaya gerek yok.",
+  "The browser closes and reopens to write a consistent snapshot. Cookies contain site logins — the file is always encrypted with the password you enter.": "Tarayıcı, tutarlı bir anlık görüntü kaydetmek için kapanıp yeniden açılır. Çerezler sitelere giriş bilgilerini içerir — dosya her zaman girdiğiniz parolayla şifrelenir.",
   "Password for the backup of your current profile": "Geçerli profilinizin yedeği için parola",
   "Tor error: {detail}": "Tor error: {detail}",
   "Connecting to the Tor network… {progress}%": "Connecting to the Tor network… {progress}%",

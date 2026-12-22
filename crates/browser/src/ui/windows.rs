@@ -12,6 +12,7 @@ pub(super) enum Change {
     Bookmarks,
     Extensions,
     History,
+    Transfer,
 }
 
 pub(super) struct Desktop {
@@ -24,9 +25,8 @@ pub(super) struct Desktop {
     pub automated: bool,
     pub changes: broadcast::Sender<(WindowId, Change)>,
     pub extension_revision: Cell<u64>,
-    pub importing: tokio::sync::Mutex<()>,
+    pub transferring: tokio::sync::Mutex<()>,
     pub restart: Rc<RefCell<Option<super::restart::Restart>>>,
-    pub import_message: RefCell<Option<String>>,
     windows: RefCell<Vec<(WindowId, SessionWindow)>>,
     quitting: Cell<bool>,
 }
@@ -70,9 +70,8 @@ impl Desktop {
             automated,
             changes,
             extension_revision: Cell::new(0),
-            importing: tokio::sync::Mutex::new(()),
+            transferring: tokio::sync::Mutex::new(()),
             restart: Rc::default(),
-            import_message: RefCell::default(),
             windows: RefCell::default(),
             quitting: Cell::new(false),
         }))
@@ -83,6 +82,7 @@ impl Desktop {
         let dom = VirtualDom::new(app).with_root_context(Rc::new(Launch {
             desktop: self.clone(),
             saved,
+            resumed: false,
             additional: Vec::new(),
             url: None,
             inbox: RefCell::new(None),
@@ -183,6 +183,7 @@ impl State {
                 self.apply_preferences();
             }
             Change::Bookmarks => self.bookmarks = db.bookmarks()?,
+            Change::Transfer => self.transfer_notice = db.get("transfer_notice")?.flatten(),
             Change::Extensions => {
                 if matches!(self.panel, super::Panel::Popup(_)) {
                     // The other window may have removed or reordered the rows.

@@ -1,4 +1,6 @@
 {
+  "A small .bun file without cookies or passwords. Applied immediately, no restart needed.": "Eine kleine .bun-Datei ohne Cookies oder Passwörter. Sofort angewendet, kein Neustart erforderlich.",
+  "The browser closes and reopens to write a consistent snapshot. Cookies contain site logins — the file is always encrypted with the password you enter.": "Der Browser wird geschlossen und wieder geöffnet, um einen konsistenten Schnappschuss zu speichern. Cookies enthalten Anmeldedaten für Websites — die Datei wird immer mit dem von Ihnen eingegebenen Passwort verschlüsselt.",
   "Password for the backup of your current profile": "Passwort für die Sicherung deines aktuellen Profils",
   "Tor error: {detail}": "Tor error: {detail}",
   "Connecting to the Tor network… {progress}%": "Connecting to the Tor network… {progress}%",

@@ -47,7 +47,33 @@ fn desktop_controls_change_a_real_profile() {
             db.get::<u32>("before_restart").unwrap().unwrap(),
             db.get::<u32>("after_restart").unwrap().unwrap()
         );
-        assert!(db.get::<Vec<u8>>("resume_import").unwrap().is_none());
+        assert_ne!(
+            db.get::<u32>("after_restart").unwrap().unwrap(),
+            db.get::<u32>("after_export").unwrap().unwrap()
+        );
+        let exported = bun_transfer::read_snapshot(
+            &std::fs::read(dir.path().join("snapshot.bun")).unwrap(),
+            Some("second password"),
+        )
+        .unwrap();
+        assert_eq!(exported.session.windows.len(), 2);
+        assert!(exported
+            .cookies
+            .iter()
+            .any(|c| c.name == "bun" && c.value == "private"));
+        assert!(exported
+            .storage
+            .iter()
+            .any(|file| file.path == bun_transfer::LOCAL_STORAGE
+                && std::str::from_utf8(&file.bytes)
+                    .unwrap()
+                    .contains("restored")));
+        assert!(db
+            .get::<Option<settings::TransferNotice>>("transfer_notice")
+            .unwrap()
+            .flatten()
+            .is_none());
+        assert!(db.get::<Vec<u8>>("resume_transfer").unwrap().is_none());
         assert_eq!(
             db.settings().unwrap().search_engine,
             SearchEngine::DuckDuckGo
@@ -762,6 +788,16 @@ async fn serve_fixture() -> String {
 pub(super) async fn exercise(mut state: Signal<State>) {
     let url = std::env::var(FIXTURE).unwrap();
     if std::env::var_os(RESUMED).is_some() {
+        if state
+            .read()
+            .desktop
+            .db
+            .get::<u32>("after_restart")
+            .unwrap()
+            .is_none()
+        {
+            return export_restored_session(state).await;
+        }
         return restored_controls(state, url).await;
     }
     let win = state.read().window.clone();
@@ -954,18 +990,23 @@ pub(super) async fn exercise(mut state: Signal<State>) {
         "all('.transfer-block button').some(b=>b.textContent==='Import snapshot…' && !b.disabled)",
     )
     .await;
-    std::fs::write(
-        desktop.db.root.join("settings.bun"),
-        desktop
-            .db
-            .export_bundle(&desktop.session(), false, None)
-            .unwrap(),
+    click(&win, ".export-key").await;
+    until(&win, "q('.transfer-banner-text')?.textContent.startsWith('Settings key saved: 2 tabs') && q('.transfer-banner-path')?.title.endsWith('settings.bun')").await;
+    click(&win, ".set-close").await;
+    until(&win, "!q('.set-close')").await;
+    state.write().show(Panel::Settings(Section::Transfer));
+    until(
+        &win,
+        "q('.transfer-banner-path')?.title.endsWith('settings.bun')",
     )
-    .unwrap();
+    .await;
     click(&win, ".import-key").await;
     until(&win, "q('.transfer-file')?.title.endsWith('settings.bun') && q('.transfer-preview .set-status')?.textContent.startsWith('Bun ') && ['UTC','Tabs: 2','Paused sites:', 'Bookmarks', 'Sidebar right'].every(s=>q('.transfer-meta')?.textContent.includes(s)) && q('.transfer-tabs')?.textContent.includes('Fixture')").await;
     until(&win, "all('.transfer-options input[type=checkbox]').length===3 && q('.transfer-radio input')?.checked").await;
     click(&win, ".transfer-preview .cancel").await;
+    until(&win, "!q('.transfer-preview') && q('.transfer-banner-close[aria-label=\"Dismiss notification\"]')").await;
+    click(&win, ".transfer-banner-close").await;
+    until(&win, "!q('.transfer-banner')").await;
     click(&win, ".import-snapshot").await;
     until(&win, "q('.transfer-preview .transfer-file')?.textContent==='snapshot.bun' && q('.transfer-preview .set-status')?.textContent==='encrypted' && !q('.transfer-tab')").await;
     click(&win, ".transfer-preview .cancel").await;
@@ -999,11 +1040,11 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     assert_ne!(desktop.db.settings().unwrap().downloads_ask, ask);
     assert!(!desktop.db.root.join("backups").exists());
     {
-        let _import = desktop.importing.try_lock().unwrap();
+        let _import = desktop.transferring.try_lock().unwrap();
         state
             .write()
             .request_download(url.clone(), "during-import.txt".into(), None);
-        assert!(state.read().error.contains("Finish importing"));
+        assert!(state.read().error.contains("Finish the profile transfer"));
         assert!(!desktop.downloads.busy());
         state.write().error.clear();
     }
@@ -1024,7 +1065,7 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     panic!("import did not restart Bun");
 }
 
-async fn restored_controls(state: Signal<State>, url: String) {
+async fn export_restored_session(mut state: Signal<State>) {
     let desktop = state.read().desktop.clone();
     desktop
         .db
@@ -1032,9 +1073,41 @@ async fn restored_controls(state: Signal<State>, url: String) {
         .unwrap();
     let ask = desktop.db.get::<bool>("expected_ask").unwrap().unwrap();
     let win = state.read().window.clone();
-    let origin = url.trim_end_matches('/');
     until(&win, "q('.transfer-banner.ok')?.textContent.includes('before-import-') && !q('.transfer-preview')").await;
     assert_eq!(desktop.db.settings().unwrap().downloads_ask, ask);
+    click(&win, ".set-close").await;
+    until(&win, "!q('.set-close')").await;
+    state.write().show(Panel::Settings(Section::Transfer));
+    until(
+        &win,
+        "q('.transfer-banner-text')?.textContent.includes('before-import-')",
+    )
+    .await;
+    click(&win, ".transfer-banner-close").await;
+    until(&win, "!q('.transfer-banner')").await;
+    until(&win, "q('.transfer-block .transfer-password-row') && all('.transfer-block .set-row-hint').some(e=>e.textContent.includes('closes and reopens'))").await;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while desktop.session().windows.len() != 2 {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("two restored windows for export");
+    assert!(state.read().tabs.active().suspended);
+    until(&win,"(q('.transfer-input').value='second password',q('.transfer-input').dispatchEvent(new Event('input',{bubbles:true})))").await;
+    click(&win, ".export-snapshot").await;
+    until(&win, "q('.transfer-error') || q('.transfer-banner.ok')").await;
+    panic!("export did not restart Bun");
+}
+
+async fn restored_controls(state: Signal<State>, url: String) {
+    let desktop = state.read().desktop.clone();
+    desktop.db.put("after_export", &std::process::id()).unwrap();
+    let win = state.read().window.clone();
+    let origin = url.trim_end_matches('/');
+    until(&win, "q('.transfer-banner-text')?.textContent.startsWith('Full snapshot saved:') && q('.transfer-banner-path')?.title.endsWith('snapshot.bun')").await;
+    click(&win, ".transfer-banner-close").await;
+    until(&win, "!q('.transfer-banner')").await;
     click(&win, ".set-close").await;
     until(&win, "!q('.set-close')").await;
     *STEP.lock().unwrap() = "activate restored tab".into();

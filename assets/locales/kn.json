@@ -1,4 +1,6 @@
 {
+  "A small .bun file without cookies or passwords. Applied immediately, no restart needed.": "ಕುಕೀಸ್ ಅಥವಾ ಪಾಸ್‌ವರ್ಡ್ ಇಲ್ಲದ ಒಂದು ಸಣ್ಣ .bun ಫೈಲ್. ತಕ್ಷಣ ಅನುಸರಿಸಲಾಗುತ್ತದೆ, ಪುನರಾರಂಭ ಅಗತ್ಯವಿಲ್ಲ.",
+  "The browser closes and reopens to write a consistent snapshot. Cookies contain site logins — the file is always encrypted with the password you enter.": "ಡೇಟಾದ ಸುಸಂಗತತೆಯನ್ನು ಕಾಪಾಡಿಕೊಂಡು ಸ್ನ್ಯಾಪ್‌ಶಾಟ್ ಉಳಿಸಲು ಬ್ರೌಸರ್ ಮುಚ್ಚಿ ಮತ್ತೆ ತೆರೆಯುತ್ತದೆ. ಕುಕೀಗಳಲ್ಲಿ ಸೈಟ್‌ಗಳಿಗೆ ಲಾಗಿನ್ ಮಾಡುವ ಮಾಹಿತಿ ಇರುತ್ತದೆ — ನೀವು ನಮೂದಿಸುವ ಪಾಸ್‌ವರ್ಡ್‌ನಿಂದ ಫೈಲ್ ಅನ್ನು ಯಾವಾಗಲೂ ಎನ್‌ಕ್ರಿಪ್ಟ್ ಮಾಡಲಾಗುತ್ತದೆ.",
   "Password for the backup of your current profile": "ನಿಮ್ಮ ಪ್ರಸ್ತುತ ಪ್ರೊಫೈಲ್‌ನ ಬ್ಯಾಕಪ್‌ಗಾಗಿ ಪಾಸ್‌ವರ್ಡ್",
   "Tor error: {detail}": "Tor error: {detail}",
   "Connecting to the Tor network… {progress}%": "Connecting to the Tor network… {progress}%",

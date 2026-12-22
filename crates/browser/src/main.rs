@@ -11,7 +11,7 @@ const HELP: &str = "bun-browser [--ephemeral | --profile-dir DIR] [--mcp stdio |
 struct Options {
     profile: Option<PathBuf>,
     ephemeral: bool,
-    resume_import: bool,
+    resume_transfer: bool,
     transport: Option<String>,
     port: Option<u16>,
     url: Option<String>,
@@ -36,7 +36,7 @@ fn options() -> Result<Options> {
                 options.profile = Some(args.next().context("missing profile directory")?.into());
             }
             "--ephemeral" | "--private" if !positional => options.ephemeral = true,
-            "--resume-import" if !positional => options.resume_import = true,
+            "--resume-transfer" if !positional => options.resume_transfer = true,
             "--mcp" if !positional => {
                 ensure!(options.transport.is_none(), "choose one MCP transport");
                 let mode = args.next().context("missing transport")?;
@@ -61,7 +61,7 @@ fn options() -> Result<Options> {
         !(options.ephemeral && options.profile.is_some()),
         "choose a temporary or a persistent profile"
     );
-    if options.resume_import {
+    if options.resume_transfer {
         ensure!(
             options.profile.is_some() && options.transport.is_none() && options.url.is_none(),
             "snapshot restart requires a dedicated profile and stdin"
@@ -163,7 +163,7 @@ fn run() -> Result<()> {
         temp,
         options.url,
         automation.then_some(inbox),
-        options.resume_import,
+        options.resume_transfer,
     )
 }
 

@@ -57,8 +57,8 @@ impl State {
             self.error = "Automatic file downloads are disabled in MCP sessions".into();
             return;
         }
-        if self.desktop.importing.try_lock().is_err() {
-            self.error = "Finish importing before starting a download".into();
+        if self.desktop.transferring.try_lock().is_err() {
+            self.error = "Finish the profile transfer before starting a download".into();
             return;
         }
         let suggested = suggested_name(&hint);

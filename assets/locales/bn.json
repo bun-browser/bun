@@ -1,4 +1,6 @@
 {
+  "A small .bun file without cookies or passwords. Applied immediately, no restart needed.": "কুকিজ বা পাসওয়ার্ড ছাড়া একটি ছোট .bun ফাইল। সঙ্গে সঙ্গে প্রয়োগ করুন, পুনরায় চালু করার প্রয়োজন নেই।",
+  "The browser closes and reopens to write a consistent snapshot. Cookies contain site logins — the file is always encrypted with the password you enter.": "সামঞ্জস্যপূর্ণ স্ন্যাপশট সংরক্ষণ করতে ব্রাউজার বন্ধ হয়ে আবার খোলে। কুকিতে সাইটে লগইন করার তথ্য থাকে — ফাইলটি সবসময় আপনার দেওয়া পাসওয়ার্ড দিয়ে এনক্রিপ্ট করা হয়।",
   "Password for the backup of your current profile": "আপনার বর্তমান প্রোফাইলের ব্যাকআপের পাসওয়ার্ড",
   "Tor error: {detail}": "Tor error: {detail}",
   "Connecting to the Tor network… {progress}%": "Connecting to the Tor network… {progress}%",

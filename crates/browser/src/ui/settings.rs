@@ -787,6 +787,104 @@ fn About() -> Element {
     }
 }
 
+// Persist only the result and file path. Render it in the current language
+// even if the transfer itself changed the language or restarted the browser.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) enum TransferNotice {
+    KeySaved {
+        path: String,
+        tabs: usize,
+        paused: usize,
+        bookmarks: usize,
+    },
+    SnapshotSaved {
+        path: String,
+        cookies: usize,
+        files: usize,
+    },
+    Restored {
+        backup: String,
+        tabs: usize,
+        cookies: usize,
+    },
+    Applied {
+        settings: bool,
+        bookmarks: Option<usize>,
+        added: Option<usize>,
+        restored: Option<usize>,
+    },
+}
+
+impl TransferNotice {
+    fn message(&self, l: super::Language) -> String {
+        match self {
+            Self::KeySaved {
+                tabs,
+                paused,
+                bookmarks,
+                ..
+            } => l
+                .t("Settings key saved: {tabs} tabs, {paused} paused sites, {bookmarks} bookmarks")
+                .replace("{tabs}", &tabs.to_string())
+                .replace("{paused}", &paused.to_string())
+                .replace("{bookmarks}", &bookmarks.to_string()),
+            Self::SnapshotSaved { cookies, files, .. } => l
+                .t("Full snapshot saved: {cookies} cookies, {files} storage files (encrypted)")
+                .replace("{cookies}", &cookies.to_string())
+                .replace("{files}", &files.to_string()),
+            Self::Restored {
+                backup,
+                tabs,
+                cookies,
+            } => l
+                .t("Snapshot imported: {tabs} tabs, {cookies} cookies (backup kept in {path})")
+                .replace("{tabs}", &tabs.to_string())
+                .replace("{cookies}", &cookies.to_string())
+                .replace("{path}", backup),
+            Self::Applied {
+                settings,
+                bookmarks,
+                added,
+                restored,
+            } => {
+                let mut parts = Vec::new();
+                if *settings {
+                    parts.push(l.t("settings applied").to_owned());
+                }
+                if let Some(n) = bookmarks {
+                    parts.push(l.n(
+                        if *n == 1 {
+                            "{n} bookmark imported"
+                        } else {
+                            "{n} bookmarks imported"
+                        },
+                        n,
+                    ));
+                }
+                if let Some(n) = added {
+                    parts.push(l.n("{n} tabs added", n));
+                }
+                if let Some(n) = restored {
+                    parts.push(l.n("{n} tabs restored", n));
+                }
+                l.t("Key applied: {parts}")
+                    .replace("{parts}", &parts.join(", "))
+            }
+        }
+    }
+}
+
+impl State {
+    fn set_transfer_notice(&mut self, notice: Option<TransferNotice>) {
+        let result = self.desktop.db.put("transfer_notice", &notice);
+        self.transfer_notice = notice;
+        if result.is_ok() {
+            self.notify(Change::Transfer);
+        }
+        self.record(result);
+    }
+}
+
 #[component]
 fn Transfer() -> Element {
     let mut state = use_context::<Signal<State>>();
@@ -794,7 +892,6 @@ fn Transfer() -> Element {
     let l = ui.lang;
     let mut secret = use_signal(String::new);
     let restart = !ui.desktop.automated;
-    let mut status = use_signal(|| ui.desktop.import_message.take().unwrap_or_default());
     let mut busy = use_signal(|| false);
     let mut preview = use_signal(|| None::<Preview>);
     let mut password = use_signal(String::new);
@@ -847,7 +944,7 @@ fn Transfer() -> Element {
         if busy() {
             return;
         }
-        let Some(Preview::Ready { path, bundle }) = preview.take() else {
+        let Some(Preview::Ready { bundle, .. }) = preview.take() else {
             return;
         };
         let snapshot = bundle.manifest.kind == bun_transfer::TransferKind::Snapshot;
@@ -866,33 +963,74 @@ fn Transfer() -> Element {
             let result = apply_bundle(state, *bundle, backup, parts).await;
             if let Ok(mut flag) = busy.try_write() {
                 *flag = false;
-                match result {
-                    Ok(Some(message)) => status.set(message),
-                    Ok(None) => status.set(format!("✓ {}", path.display())),
-                    Err(e) => failure.set(e.to_string()),
-                }
-            } else if let Err(e) = result {
-                state.write().error = e.to_string();
+            }
+            match result {
+                Ok(Some(notice)) => state.write().set_transfer_notice(Some(notice)),
+                Ok(None) => {}
+                Err(e) => match failure.try_write() {
+                    Ok(mut message) => *message = e.to_string(),
+                    Err(_) => state.write().error = e.to_string(),
+                },
             }
         });
     };
     let current = preview.read();
     rsx! {
-        if !status.read().is_empty(){div {class:"transfer-banner ok",role:"status",
-            span {class:"transfer-banner-text",overflow_wrap:"anywhere","{status}"}
-            button {class:"transfer-banner-close",aria_label:l.t("Close"),onclick:move |_|status.set(String::new()),"×"}
+        if let Some(notice)=&ui.transfer_notice {div {class:"transfer-banner ok",role:"status",
+            span {class:"transfer-banner-text",overflow_wrap:"anywhere",{notice.message(l)}}
+            if let TransferNotice::KeySaved{path,..} | TransferNotice::SnapshotSaved{path,..}=notice {
+                span {class:"transfer-banner-path",title:"{path}","{path}"}
+            }
+            button {class:"transfer-banner-close",aria_label:l.t("Dismiss notification"),onclick:move |_|state.write().set_transfer_notice(None),"×"}
         }}
         if !failure.read().is_empty(){div {class:"transfer-error",role:"alert","{failure}"}}
         for (full,label,export,import) in [(false,"Settings key","Export key…","Import key…"),(true,"Full snapshot","Export snapshot…","Import snapshot…")]{
             h3 {class:"set-group","{l.t(label)}"}
-            div {class:"set-card transfer-block",
-                p {class:"set-row-hint","{l.t(\"Settings\")} · {l.t(\"Tabs\")} · {l.t(\"Bookmarks\")}"
-                    if full {" · {l.t(\"History\")} · {l.t(\"Downloads\")} · {l.t(\"Cookies from a loaded page\")}" }}
+            div {class:"set-card",
+              div {class:"transfer-block",
+                div {class:"set-row-text",
+                    if full {
+                        span {class:"set-row-label",
+                            "{l.t(\"Settings\")} · {l.t(\"Tabs\")} · {l.t(\"Bookmarks\")} · {l.t(\"History\")} · {l.t(\"Downloads\")} · {l.t(\"Cookies from a loaded page\")}"}
+                        if restart && !ui.desktop.ephemeral {
+                            span {class:"set-row-hint",{l.t("The browser closes and reopens to write a consistent snapshot. Cookies contain site logins — the file is always encrypted with the password you enter.")}}
+                        }
+                    } else {
+                        span {class:"set-row-label",{l.t("Light key — settings, layout, paused sites, bookmarks and open tabs")}}
+                        span {class:"set-row-hint",{l.t("A small .bun file without cookies or passwords. Applied immediately, no restart needed.")}}
+                    }
+                }
                 if full && !current.as_ref().is_some_and(Preview::snapshot) {
-                    input {class:"transfer-input",r#type:"password",autocomplete:"new-password",value:"{secret}",disabled:ui.desktop.ephemeral||busy(),
-                        aria_label:l.t("Snapshot password"),placeholder:l.t("Password"),oninput:move |e|secret.set(e.value())}
+                    div {class:"transfer-password-row",
+                        input {class:"transfer-input",r#type:"password",autocomplete:"new-password",value:"{secret}",disabled:ui.desktop.ephemeral||busy(),
+                            aria_label:l.t("Snapshot password"),placeholder:l.t("Password"),oninput:move |e|secret.set(e.value())}
+                    }
                     if ui.desktop.ephemeral {span {class:"transfer-note","{l.t(\"Full snapshots are disabled in ephemeral mode\")}"}}
                 }
+                div {class:"widget-actions",
+                    for (save,title) in [(true,export),(false,import)]{
+                        button {class:match (save,full){
+                            (true,true)=>"btn export-snapshot", (true,false)=>"btn export-key",
+                            (false,true)=>"btn import-snapshot", (false,false)=>"btn import-key",
+                        },
+                            disabled:busy()||current.is_some()||(full&&(ui.desktop.ephemeral||(save&&secret.read().is_empty()))),
+                            onclick:move |_|async move{
+                                if busy() {return;}
+                                busy.set(true);
+                                failure.set(String::new());
+                                let pass=if full && save {secret.take()}else{String::new()};
+                                let result=transfer(state,full,save,pass,preview,options).await;
+                                busy.set(false);
+                                match result {
+                                    Ok(Some(notice))=>state.write().set_transfer_notice(Some(notice)),
+                                    Ok(None)=>{},
+                                    Err(e)=>failure.set(e.to_string())
+                                }
+                            },"{l.t(title)}"
+                        }
+                    }
+                }
+              }
                 if let Some(item)=current.as_ref().filter(|item|item.snapshot()==full){
                     div {class:"transfer-preview",
                         {item.header(l)}
@@ -956,24 +1094,6 @@ fn Transfer() -> Element {
                             },{l.t("Cancel")}}
                         }
                     }
-                }else{
-                div {class:"widget-actions",
-                    for (save,title) in [(true,export),(false,import)]{
-                        button {class:"btn",class:if !save && full {"import-snapshot"}else if !save {"import-key"},
-                            disabled:busy()||current.is_some()||(full&&(ui.desktop.ephemeral||(save&&secret.read().is_empty()))),
-                            onclick:move |_|async move{
-                                if busy() {return;}
-                                busy.set(true);
-                                failure.set(String::new());
-                                status.set(String::new());
-                                let pass=if full && save {secret.take()}else{String::new()};
-                                let result=transfer(state,full,save,pass,preview,options).await;
-                                busy.set(false);
-                                match result {Ok(message)=>status.set(message),Err(e)=>failure.set(e.to_string())}
-                            },"{l.t(title)}"
-                        }
-                    }
-                }
                 }
             }
         }
@@ -1054,7 +1174,7 @@ async fn transfer(
     secret: String,
     mut preview: Signal<Option<Preview>>,
     mut options: Signal<ImportOptions>,
-) -> Result<String> {
+) -> Result<Option<TransferNotice>> {
     ensure!(
         !full || (!state.read().desktop.ephemeral && (!save || !secret.is_empty())),
         "snapshot password and persistent profile required"
@@ -1072,26 +1192,73 @@ async fn transfer(
     } else {
         dialog.pick_file()
     }) else {
-        return Ok(String::new());
+        return Ok(None);
     };
     let path = file.display().to_string();
     let pass = (!secret.is_empty()).then_some(secret);
     if save {
-        let session = state.read().desktop.session();
+        enum Export {
+            Saved(TransferNotice),
+            Restart(super::restart::Restart),
+        }
+        let desktop = state.read().desktop.clone();
+        let _guard = desktop
+            .transferring
+            .try_lock()
+            .context("another profile transfer is in progress")?;
+        let restart = full && !desktop.automated;
+        ensure!(
+            !restart || !desktop.downloads.busy(),
+            "finish current downloads before exporting a snapshot"
+        );
+        let revision = desktop.db.revision()?;
+        let session = desktop.session();
         let sites = if full {
-            let pages = state.read().desktop.pages.clone();
             // Return from the synchronous WebView2 event before querying cookies.
             tokio::task::yield_now().await;
-            pages.capture_sites().await?
+            desktop.pages.capture_sites().await?
         } else {
             Default::default()
         };
-        tokio::task::spawn_blocking(move || -> Result<()> {
+        let result = tokio::task::spawn_blocking(move || -> Result<_> {
             let db = Profile::open(&root)?;
             let bytes = db.export_with_sites(&session, full, pass.as_deref(), &sites)?;
-            bun_transfer::write_file_atomic(&file, &bytes).map_err(anyhow::Error::msg)
+            let counts = bun_transfer::read_manifest(&bytes)
+                .map_err(anyhow::Error::msg)?
+                .counts;
+            let notice = if full {
+                TransferNotice::SnapshotSaved {
+                    path,
+                    cookies: counts.cookies,
+                    files: counts.storage_files,
+                }
+            } else {
+                TransferNotice::KeySaved {
+                    path,
+                    tabs: counts.tabs,
+                    paused: counts.paused_sites,
+                    bookmarks: db.bookmarks()?.items.len(),
+                }
+            };
+            bun_transfer::write_file_atomic(&file, &bytes).map_err(anyhow::Error::msg)?;
+            if restart {
+                Ok(Export::Restart(super::restart::Restart::prepare(
+                    &root, sites, notice,
+                )?))
+            } else {
+                Ok(Export::Saved(notice))
+            }
         })
         .await??;
+        match result {
+            Export::Saved(notice) => Ok(Some(notice)),
+            Export::Restart(next) => {
+                desktop.db.restart_after_export(revision, &next.digest)?;
+                desktop.restart.replace(Some(next));
+                desktop.quit(&state.read().window);
+                Ok(None)
+            }
+        }
     } else {
         let item = tokio::task::spawn_blocking(move || -> Result<_> {
             use std::io::Read;
@@ -1131,9 +1298,8 @@ async fn transfer(
             });
         }
         preview.set(Some(item));
-        return Ok(String::new());
+        Ok(None)
     }
-    Ok(format!("✓ {path}"))
 }
 
 async fn apply_bundle(
@@ -1141,12 +1307,12 @@ async fn apply_bundle(
     mut bundle: PreparedImport,
     backup_password: Option<String>,
     options: ImportOptions,
-) -> Result<Option<String>> {
+) -> Result<Option<TransferNotice>> {
     let desktop = state.read().desktop.clone();
     let _guard = desktop
-        .importing
+        .transferring
         .try_lock()
-        .context("another import is in progress")?;
+        .context("another profile transfer is in progress")?;
     ensure!(
         !desktop.downloads.busy(),
         "finish current downloads before importing"
@@ -1168,13 +1334,11 @@ async fn apply_bundle(
         })
         .await??;
         let counts = &bundle.manifest.counts;
-        let banner = state
-            .read()
-            .lang
-            .t("Snapshot imported: {tabs} tabs, {cookies} cookies (backup kept in {path})")
-            .replace("{tabs}", &counts.tabs.to_string())
-            .replace("{cookies}", &counts.cookies.to_string())
-            .replace("{path}", &backup.path().display().to_string());
+        let banner = TransferNotice::Restored {
+            tabs: counts.tabs,
+            cookies: counts.cookies,
+            backup: backup.path().display().to_string(),
+        };
         if desktop.automated {
             // An MCP client owns this process and its transport.
             message = Some(banner);
@@ -1196,6 +1360,18 @@ async fn apply_bundle(
             revision,
             backup,
             restart: restart.as_ref().map(|r| r.digest.as_slice()),
+        });
+    } else {
+        let tabs = bundle.session.tabs_len();
+        message = Some(TransferNotice::Applied {
+            settings: options.settings,
+            bookmarks: bundle
+                .bookmarks
+                .as_ref()
+                .filter(|_| options.bookmarks)
+                .map(|b| b.items.len()),
+            added: (options.tabs == TabImport::Append).then_some(tabs),
+            restored: (options.tabs == TabImport::Replace).then_some(tabs),
         });
     }
     // Parsing, validation and password processing have finished off-thread.

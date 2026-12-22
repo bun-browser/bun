@@ -465,13 +465,19 @@ impl Profile {
         Ok((session, sites))
     }
 
+    pub(crate) fn restart_after_export(&self, revision: Revision, digest: &[u8]) -> Result<()> {
+        let tx = self.snapshot_transaction(revision)?;
+        write(&tx, "resume_transfer", &digest)?;
+        Ok(tx.commit()?)
+    }
+
     /// Only the pipe contents authorized by the last committed snapshot
     /// may resume a profile. No cookie or storage values go into SQLite.
     pub(crate) fn consume_restart(&self, bytes: &[u8]) -> Result<()> {
         let value = serde_json::to_string(&checksum(bytes))?;
         ensure!(
             self.db.execute(
-                "DELETE FROM documents WHERE key='resume_import' AND value=?1",
+                "DELETE FROM documents WHERE key='resume_transfer' AND value=?1",
                 [value],
             )? == 1,
             "no matching snapshot restart for this profile"
@@ -528,7 +534,7 @@ impl Profile {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         ensure!(
             self.revision()? == revision,
-            "profile changed while backing up; please retry the import"
+            "profile changed during the snapshot; please retry"
         );
         Ok(tx)
     }
@@ -780,9 +786,9 @@ impl Profile {
             None => self.db.unchecked_transaction()?,
         };
         if manifest.kind == bun_transfer::TransferKind::Snapshot {
-            tx.execute("DELETE FROM documents WHERE key='resume_import'", [])?;
+            tx.execute("DELETE FROM documents WHERE key='resume_transfer'", [])?;
             if let Some(digest) = snapshot.as_ref().and_then(|s| s.restart) {
-                write(&tx, "resume_import", &digest)?;
+                write(&tx, "resume_transfer", &digest)?;
             }
         }
         if options.settings {
@@ -891,7 +897,8 @@ fn snapshot_restart_only_accepts_the_committed_data_once() {
     let db = Profile::open(dir.path()).unwrap();
     let packet = b"fixture: approved data";
     assert!(db.consume_restart(packet).is_err());
-    db.put("resume_import", &checksum(packet)).unwrap();
+    db.restart_after_export(db.revision().unwrap(), &checksum(packet))
+        .unwrap();
     assert!(db.consume_restart(b"other data").is_err());
     drop(db);
     let db = Profile::open(dir.path()).unwrap();

@@ -1,4 +1,6 @@
 {
+  "A small .bun file without cookies or passwords. Applied immediately, no restart needed.": "Sebuah file .bun kecil tanpa cookie atau kata sandi. Diterapkan segera, tidak perlu memulai ulang.",
+  "The browser closes and reopens to write a consistent snapshot. Cookies contain site logins — the file is always encrypted with the password you enter.": "Browser akan ditutup dan dibuka kembali untuk menyimpan snapshot yang konsisten. Cookie berisi informasi login ke situs — file selalu dienkripsi dengan sandi yang Anda masukkan.",
   "Password for the backup of your current profile": "Kata sandi untuk cadangan profil Anda saat ini",
   "Tor error: {detail}": "Tor error: {detail}",
   "Connecting to the Tor network… {progress}%": "Connecting to the Tor network… {progress}%",

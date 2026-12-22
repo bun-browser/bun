@@ -47,6 +47,7 @@ use windows::{Change, Desktop};
 struct Launch {
     desktop: Rc<Desktop>,
     first: bool,
+    resumed: bool,
     saved: SessionWindow,
     additional: Vec<SessionWindow>,
     url: Option<String>,
@@ -90,9 +91,9 @@ pub fn launch(
     mut temp: Option<tempfile::TempDir>,
     url: Option<String>,
     inbox: Option<Inbox>,
-    resume_import: bool,
+    resume_transfer: bool,
 ) -> Result<()> {
-    let restored = resume_import
+    let restored = resume_transfer
         .then(|| restart::Restart::receive(&profile))
         .transpose()?;
     let mut saved = profile
@@ -105,9 +106,9 @@ pub fn launch(
     #[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
     let cfg = controls_test::test_loop(cfg);
     let desktop = Desktop::new(profile, service, temp.is_some(), inbox.is_some())?;
-    if let Some((sites, message)) = restored {
+    if let Some((sites, notice)) = restored {
         desktop.pages.restore_sites(sites);
-        desktop.import_message.replace(Some(message));
+        desktop.db.put("transfer_notice", &notice)?;
     }
     let restart = desktop.restart.clone();
     #[cfg(target_os = "linux")]
@@ -115,6 +116,7 @@ pub fn launch(
     let ctx = Rc::new(Launch {
         desktop,
         first: true,
+        resumed: resume_transfer,
         saved: primary,
         additional: saved.take(15).collect(),
         url,
@@ -202,6 +204,7 @@ struct State {
     popup: crate::engine::PopupHost,
     history: Vec<HistoryEntry>,
     downloads: Downloads,
+    transfer_notice: Option<settings::TransferNotice>,
     lang: Language,
     panel: Panel,
     grip: Option<actions::Resize>,
@@ -252,9 +255,10 @@ impl State {
             extension_revision: desktop.extension_revision.get(),
             popup,
             downloads: desktop.downloads.subscribe().borrow().clone(),
+            transfer_notice: desktop.db.get("transfer_notice")?.flatten(),
             history: Vec::new(),
             lang,
-            panel: if ctx.first && desktop.import_message.borrow().is_some() {
+            panel: if ctx.resumed {
                 Panel::Settings(Section::Transfer)
             } else if welcome {
                 Panel::Welcome
@@ -520,6 +524,7 @@ fn app() -> Element {
                         Change::Bookmarks,
                         Change::Extensions,
                         Change::History,
+                        Change::Transfer,
                     ],
                     Err(RecvError::Closed) => break,
                 };

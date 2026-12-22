@@ -1,6 +1,7 @@
-//! A confirmed snapshot restarts the desktop with its new network settings.
+//! A snapshot export or confirmed restore restarts the desktop.
 //! Keep the site data in an anonymous pipe, never in argv, the environment or
 //! a temporary plaintext file. The child waits for the old event loop to end.
+use super::settings::TransferNotice;
 use crate::profile::{checksum, Profile, SiteData, TRANSFER_LIMIT};
 use anyhow::{ensure, Context, Result};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -18,12 +19,12 @@ pub(super) struct Restart {
 impl Restart {
     /// Run off the GUI thread. If preparation or the transaction fails, the
     /// waiting child is discarded without opening any windows.
-    pub fn prepare(root: &Path, sites: SiteData, message: String) -> Result<Self> {
+    pub fn prepare(root: &Path, sites: SiteData, notice: TransferNotice) -> Result<Self> {
         let mut nonce = [0; 16];
         SystemRandom::new()
             .fill(&mut nonce)
             .map_err(|_| anyhow::anyhow!("could not prepare a snapshot restart"))?;
-        let bytes = serde_json::to_vec(&(nonce, sites, message))?;
+        let bytes = serde_json::to_vec(&(nonce, sites, notice))?;
         ensure!(
             bytes.len() <= TRANSFER_LIMIT,
             "too much site data to resume"
@@ -50,7 +51,7 @@ impl Restart {
         Ok(())
     }
 
-    pub fn receive(db: &Profile) -> Result<(SiteData, String)> {
+    pub fn receive(db: &Profile) -> Result<(SiteData, TransferNotice)> {
         let mut bytes = Vec::new();
         std::io::stdin()
             .lock()
@@ -61,9 +62,10 @@ impl Restart {
             "incomplete snapshot restart"
         );
         db.consume_restart(&bytes)?;
-        let (_, sites, message): ([u8; 16], SiteData, String) = serde_json::from_slice(&bytes)?;
+        let (_, sites, notice): ([u8; 16], SiteData, TransferNotice) =
+            serde_json::from_slice(&bytes)?;
         sites.validate()?;
-        Ok((sites, message))
+        Ok((sites, notice))
     }
 }
 
@@ -88,7 +90,7 @@ fn command(root: &Path) -> Result<Command> {
         command
             .arg("--profile-dir")
             .arg(root)
-            .arg("--resume-import");
+            .arg("--resume-transfer");
         Ok(command)
     }
 }
