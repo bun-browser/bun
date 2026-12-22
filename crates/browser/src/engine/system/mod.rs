@@ -489,6 +489,12 @@ impl Completion {
 }
 
 fn decode_response(raw: &str) -> Result<Output> {
+    // Wry on WebKitGTK supplies an empty string on a native evaluation
+    // failure. Even a JavaScript null in our wrapper is a JSON object.
+    ensure!(
+        !raw.is_empty(),
+        bun_automation::PageNotReady::NoScriptResult
+    );
     ensure!(raw.len() <= 8 * 1024 * 1024, "page result exceeds 8 MiB");
     let mut response: Value = serde_json::from_str(raw).context("invalid script result")?;
     if let Some(message) = response["error"].as_str() {

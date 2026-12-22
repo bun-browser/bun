@@ -26,6 +26,25 @@ pub fn web_url(input: &str) -> anyhow::Result<String> {
 
 pub type TabId = u64;
 
+/// Only read-only predicates may be retried after one of these errors. The
+/// renderer may have executed an expression even when it returned no result.
+#[derive(Debug)]
+pub enum PageNotReady {
+    Loading,
+    NoScriptResult,
+}
+
+impl std::fmt::Display for PageNotReady {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Loading => "page is still loading",
+            Self::NoScriptResult => "the WebView returned no script result",
+        })
+    }
+}
+
+impl std::error::Error for PageNotReady {}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Tab {
     pub id: TabId,

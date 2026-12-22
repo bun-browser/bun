@@ -506,7 +506,7 @@ impl Tabs {
                     let entry = &self.entries[i];
                     // WebView2 can defer evaluation until navigation finishes;
                     // Wry on GTK can additionally discard the pending callback.
-                    ensure!(!entry.info.loading, "page is still loading");
+                    ensure!(!entry.info.loading, bun_automation::PageNotReady::Loading);
                     entry.page()
                 }) {
                     Ok(page) => {

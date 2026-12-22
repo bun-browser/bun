@@ -3,7 +3,7 @@
     target_arch = "x86_64",
     any(windows, target_os = "linux")
 ))]
-use bun_automation::{channel, mcp, Action, Output};
+use bun_automation::{channel, mcp, Action, Output, PageNotReady};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -27,6 +27,10 @@ async fn desktop_client_discovers_tools_and_receives_ui_results() {
             "name":"open_url","arguments":{"tab_id":3,"url":"https://example.test/a"}}}),
         json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{
             "name":"get_text","arguments":{"tab_id":11}}}),
+        json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{
+            "name":"wait_for","arguments":{"tab_id":3,"selector":"#ready"}}}),
+        json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{
+            "name":"execute_js","arguments":{"tab_id":3,"expression":"count++"}}}),
     ];
     let ui = tokio::spawn(async move {
         let open = requests.recv().await.unwrap();
@@ -39,6 +43,25 @@ async fn desktop_client_discovers_tools_and_receives_ui_results() {
             .reply
             .send(Err(anyhow::anyhow!("unknown tab")))
             .unwrap();
+        for result in [
+            Err(PageNotReady::Loading.into()),
+            Err(PageNotReady::NoScriptResult.into()),
+            Ok(Output::Json(json!(false))),
+            Ok(Output::Json(json!(true))),
+        ] {
+            let check = requests.recv().await.unwrap();
+            assert_eq!(check.tab, Some(3));
+            assert!(matches!(check.action, Action::Evaluate(s) if s.contains("#ready")));
+            check.reply.send(result).unwrap();
+        }
+        let script = requests.recv().await.unwrap();
+        assert!(matches!(script.action, Action::Evaluate(s) if s=="count++"));
+        script
+            .reply
+            .send(Err(PageNotReady::NoScriptResult.into()))
+            .unwrap();
+        // Never replay an expression with possible side effects.
+        assert!(requests.recv().await.is_none());
     });
     for msg in requests_to_send {
         writer
@@ -88,12 +111,12 @@ async fn desktop_client_discovers_tools_and_receives_ui_results() {
                     assert_eq!(tool["inputSchema"]["type"], "object");
                 }
             }
-            3 | 5 => assert_eq!(result["isError"], true, "{result}"),
+            3 | 5 | 7 => assert_eq!(result["isError"], true, "{result}"),
             4 => assert_eq!(result["content"][0]["text"], r#"{"id":3}"#),
+            6 => assert_eq!(result["content"][0]["text"], "matched"),
             _ => unreachable!(),
         }
     }
-    ui.await.unwrap();
     drop(writer);
     drop(lines);
     tokio::time::timeout(Duration::from_secs(5), running)
@@ -101,4 +124,5 @@ async fn desktop_client_discovers_tools_and_receives_ui_results() {
         .unwrap()
         .unwrap()
         .unwrap();
+    ui.await.unwrap();
 }

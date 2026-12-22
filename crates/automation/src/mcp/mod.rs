@@ -257,7 +257,11 @@ impl BrowserTools {
                 let tab = match p.tab_id {
                     Some(id) => id,
                     None => {
-                        let Output::Json(tabs) = self.dispatch(None, Action::List).await? else {
+                        let Output::Json(tabs) =
+                            tokio::time::timeout_at(end, self.dispatch(None, Action::List))
+                                .await
+                                .context("wait timed out")??
+                        else {
                             bail!("missing tab list")
                         };
                         tabs.as_array()
@@ -266,19 +270,26 @@ impl BrowserTools {
                             .context("no active tab")?
                     }
                 };
-                loop {
+                while Instant::now() < end {
                     let check = self.dispatch(Some(tab), Action::Evaluate(js.clone()));
-                    let value = tokio::time::timeout_at(end, check)
+                    match tokio::time::timeout_at(end, check)
                         .await
-                        .context("wait timed out")??;
-                    if matches!(value, Output::Json(Value::Bool(true))) {
-                        return Ok(ContentBlock::text("matched"));
+                        .context("wait timed out")?
+                    {
+                        Ok(Output::Json(Value::Bool(true))) => {
+                            return Ok(ContentBlock::text("matched"))
+                        }
+                        Ok(_) => {}
+                        Err(error) if error.is::<super::PageNotReady>() => {}
+                        Err(error) => return Err(error),
                     }
-                    if Instant::now() >= end {
-                        bail!("wait timed out");
-                    }
-                    sleep(Duration::from_millis(100)).await;
+                    sleep(
+                        Duration::from_millis(100)
+                            .min(end.saturating_duration_since(Instant::now())),
+                    )
+                    .await;
                 }
+                bail!("wait timed out")
             }
             .await,
         )

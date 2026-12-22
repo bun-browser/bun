@@ -260,7 +260,7 @@ async fn commands_during_navigation_cannot_run_in_the_next_document() {
             json!({"name":"open_url","arguments":{"url":url}}),
         )
         .await;
-    // Hold the first response until both commands return. Wry can otherwise
+    // Hold the first response until these commands return. Wry can otherwise
     // queue a script without its callback and execute it in a different page.
     timeout(Duration::from_secs(60), started.notified())
         .await
@@ -282,6 +282,13 @@ async fn commands_during_navigation_cannot_run_in_the_next_document() {
             "{response}"
         );
     }
+    // A read-only waiter may recheck the same tab, but must not submit
+    // JavaScript to the loading document, or outlive its own deadline.
+    let wait = client
+        .call("wait_for", json!({"text":"ok","timeout_ms":250}))
+        .await;
+    assert_eq!(wait["isError"], true, "{wait}");
+    assert_eq!(wait["content"][0]["text"], "wait timed out");
     release.notify_one();
     assert_eq!(client.receive(pending).await["isError"], false);
     assert_eq!(
@@ -703,6 +710,15 @@ async fn all_tools_control_live_webview_tabs() {
     ] {
         assert_eq!(client.call(name, args).await["isError"], true, "{name}");
     }
+    let invalid = client.call("wait_for", json!({"selector":"["})).await;
+    assert_eq!(invalid["isError"], true);
+    assert!(
+        invalid["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("JavaScript:"),
+        "{invalid}"
+    );
     client
         .text("open_url", json!({"url":format!("{base}/two")}))
         .await;
