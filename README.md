@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/bun-browser/bun/releases/download/v2.0.1/BunSetup-2.0.1.exe"><img src="docs/assets/btn-windows.svg" alt="Download Bun 2.0.1 for Windows x64" height="60"></a>
+  <a href="https://github.com/bun-browser/bun/releases/download/v2.0.2/BunSetup-2.0.2.exe"><img src="docs/assets/btn-windows.svg" alt="Download Bun 2.0.2 for Windows x64" height="60"></a>
   &nbsp;&nbsp;
   <a href="#linux"><img src="docs/assets/btn-linux.svg" alt="Install Bun on Linux x64" height="60"></a>
 </p>
@@ -29,7 +29,7 @@
   <a href="#get-bun"><b>All downloads</b></a> ·
   <a href="#updating-from-bun-10"><b>Update from 1.0</b></a> ·
   <a href="docs/INSTALL.ru.md"><b>Установка на русском</b></a> ·
-  <a href="https://github.com/bun-browser/bun/releases/tag/v2.0.1">Release notes</a> ·
+  <a href="https://github.com/bun-browser/bun/releases/tag/v2.0.2">Release notes</a> ·
   <a href="#support-bun">Support Bun</a>
 </p>
 
@@ -103,26 +103,26 @@ or right. In **Widgets**, pin Shield to see how many requests it blocked.
 
 ## Get Bun
 
-**[Bun 2.0.1](https://github.com/bun-browser/bun/releases/tag/v2.0.1)** ·
+**[Bun 2.0.2](https://github.com/bun-browser/bun/releases/tag/v2.0.2)** ·
 [Установка и обновление на русском](docs/INSTALL.ru.md)
 
-These are unsigned builds. Check the [SHA-256 sums](https://github.com/bun-browser/bun/releases/download/v2.0.1/SHA256SUMS)
+These are unsigned builds. Check the [SHA-256 sums](https://github.com/bun-browser/bun/releases/download/v2.0.2/SHA256SUMS)
 before launching. See [platform coverage](docs/DEVELOPMENT.md#platforms).
 
 ### Windows
 
-<a href="https://github.com/bun-browser/bun/releases/download/v2.0.1/BunSetup-2.0.1.exe"><img src="docs/assets/btn-windows.svg" alt="Download Bun 2.0.1 for Windows x64" height="56"></a>
+<a href="https://github.com/bun-browser/bun/releases/download/v2.0.2/BunSetup-2.0.2.exe"><img src="docs/assets/btn-windows.svg" alt="Download Bun 2.0.2 for Windows x64" height="56"></a>
 
-On Windows 10 or 11 x64, run [BunSetup-2.0.1.exe](https://github.com/bun-browser/bun/releases/download/v2.0.1/BunSetup-2.0.1.exe). The installer works without
+On Windows 10 or 11 x64, run [BunSetup-2.0.2.exe](https://github.com/bun-browser/bun/releases/download/v2.0.2/BunSetup-2.0.2.exe). The installer works without
 administrator rights. Bun requires the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 
 ### Linux
 
 | Platform | Download and install |
 | --- | --- |
-| Debian 12 / compatible x64 desktops | Download the [Debian package](https://github.com/bun-browser/bun/releases/download/v2.0.1/bun_2.0.1_amd64.deb) and run `sudo apt install ./bun_2.0.1_amd64.deb` in the download folder. |
-| RPM-based Linux x64 | Download the [RPM package](https://github.com/bun-browser/bun/releases/download/v2.0.1/bun-2.0.1-1.x86_64.rpm) and run `sudo dnf install ./bun-2.0.1-1.x86_64.rpm`. |
-| Linux x64, per user | Download the [native installer](https://github.com/bun-browser/bun/releases/download/v2.0.1/BunSetup-2.0.1-linux-x86_64.run) or [AppImage](https://github.com/bun-browser/bun/releases/download/v2.0.1/Bun-2.0.1-x86_64.AppImage). |
+| Debian 12 / compatible x64 desktops | Download the [Debian package](https://github.com/bun-browser/bun/releases/download/v2.0.2/bun_2.0.2_amd64.deb) and run `sudo apt install ./bun_2.0.2_amd64.deb` in the download folder. |
+| RPM-based Linux x64 | Download the [RPM package](https://github.com/bun-browser/bun/releases/download/v2.0.2/bun-2.0.2-1.x86_64.rpm) and run `sudo dnf install ./bun-2.0.2-1.x86_64.rpm`. |
+| Linux x64, per user | Download the [native installer](https://github.com/bun-browser/bun/releases/download/v2.0.2/BunSetup-2.0.2-linux-x86_64.run) or [AppImage](https://github.com/bun-browser/bun/releases/download/v2.0.2/Bun-2.0.2-x86_64.AppImage). |
 
 All Linux packages use the **system WebKitGTK 4.1** runtime. See
 [runtime packages](docs/DEVELOPMENT.md#prerequisites) before using the per-user
@@ -130,19 +130,32 @@ installer or AppImage. For an installation without root, run these commands
 in the download folder:
 
 ```text
-chmod +x BunSetup-2.0.1-linux-x86_64.run
-./BunSetup-2.0.1-linux-x86_64.run
+chmod +x BunSetup-2.0.2-linux-x86_64.run
+./BunSetup-2.0.2-linux-x86_64.run
 ```
 
 Open Bun from the applications menu. The installer writes to `~/.local/opt/bun`
 and adds `~/.local/bin/bun-browser` if available. To run without installing,
-make `Bun-2.0.1-x86_64.AppImage` executable and open it instead.
+make `Bun-2.0.2-x86_64.AppImage` executable and open it instead.
+
+## Updating from Bun 2
+
+Finish downloads and save your work. In 2.0.0 and 2.0.1 on Windows, keep
+the current installation directory. Setup can close a single Bun window.
+For multiple windows or profiles, choose **Menu → Exit** in each instance
+before installing. On Linux, exit Bun and use the same package format.
+If you normally specify `--profile-dir`, start the updated browser with that
+same argument for this upgrade.
+
+Starting with 2.0.2, a confirmed in-app update on Windows or a per-user Linux
+`.run` installation saves all windows, exits Bun and starts the new version
+with the same profile. Cancelling or failing to start setup leaves Bun open.
 
 ## Updating from Bun 1.0
 
 **Linux: `libcef.so` missing at startup?** All four Linux packages published
 for 1.0.0 lack this library. If Bun cannot start, its updater cannot run.
-Back up your profile and [install the matching 2.0.1 package](#linux)
+Back up your profile and [install the matching 2.0.2 package](#linux)
 directly. Bun 2 uses system WebKitGTK 4.1 and does not require CEF.
 
 1. Save your work, finish downloads and **back up the profile with Bun closed**.
@@ -277,7 +290,7 @@ browser**. Windows and macOS require confirmation in system settings. See
 ## Support Bun
 
 You can donate using the addresses below, the [website](https://bun-browser.bun-browser.workers.dev/#support)
-or the heart button in Bun 2.0.1. Each QR code contains just the address.
+or the heart button in Bun 2.0.1 or later. Each QR code contains just the address.
 Select the network in your wallet before sending.
 
 ### USDT · BNB Smart Chain (BEP-20)

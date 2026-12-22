@@ -128,18 +128,32 @@ builds the browser executable.
 - **Windows:** build a per-user Inno Setup 6 package for x64. Install `bun.exe`,
   `ui\bun.ico` and `Bun-Browser-NOTICES.txt`. Preserve the 1.0 installation
   directory and uninstall identity only when the old uninstall entry belongs
-  to Bun. Use Windows Restart Manager to close `bun.exe` during upgrade. A
-  1.0 update passes `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS`.
-  For isolated testing of the 2.0.0 installer, also pass `/PORTABLE=1 /NOICONS`
-  and `/DIR=ABSOLUTE_TEMP_DIRECTORY`. This suppresses shortcuts, uninstall
-  registration and relaunch. Check that the installed binary exactly matches
-  the release binary, including version metadata. Use a disposable profile
-  with `--profile-dir` to verify migration.
+  to Bun. Preserve the 1.0 invocation
+  `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS`.
+  Build the [setup helper](../packaging/windows.rs) with
+  `cargo build --locked --release -p bun-build --features windows-setup --bin close-bun`.
+  Embed `target/release/close-bun.exe` with `Flags: dontcopy`. Disable Restart
+  Manager shutdown and restart (`CloseApplications=no`, a filter that excludes
+  `bun.exe` even with `/CLOSEAPPLICATIONS`, and `RestartApplications=no`).
+  In `PrepareToInstall`, extract and run the helper synchronously with the
+  absolute `{app}` directory as one argument and, when provided, the positive
+  decimal `/BUNWAITPID` value as a second argument. On extraction or launch
+  failure, or any nonzero exit, stop before replacing files. Tell the user
+  to use Menu → Exit and retry. The helper waits for the caller or sends
+  `WM_CLOSE` to a single legacy window from the exact installation. Closing
+  multiple legacy windows individually would discard part of the session.
+  Use mutually exclusive `[Run]` entries: one `postinstall skipifsilent` and
+  one `skipifnotsilent` for `/BUNWAITPID` or a non-portable legacy
+  `/CLOSEAPPLICATIONS` update. Pass `/BUNPROFILE` as one quoted
+  `--profile-dir` argument if present. For isolated tests use
+  `/PORTABLE=1 /NOICONS /DIR=ABSOLUTE_TEMP_DIRECTORY` to suppress shortcuts
+  and uninstall registration. This still relaunches for `/BUNWAITPID`;
+  **always supply a disposable `/BUNPROFILE` for that test**.
 - **Linux per-user:** the standalone [Rust helper](../packaging/linux.rs)
   embeds the executable and the combined notices. Set `BUN_RELEASE_BINARY`
   and `BUN_RELEASE_NOTICES` to their absolute paths and `BUN_RELEASE_VERSION`
   to the plain Cargo version. Build on Linux x64 with
-  `rustc --edition=2021 -Dwarnings -Copt-level=s -Cstrip=symbols -Cpanic=abort packaging/linux.rs -o BunSetup-2.0.0-linux-x86_64.run`.
+  `rustc --edition=2021 -Dwarnings -Copt-level=s -Cstrip=symbols -Cpanic=abort packaging/linux.rs -o BunSetup-2.0.2-linux-x86_64.run`.
   In a temporary home test a fresh install and an upgrade over a copy of the
   1.0 directory with `--silent --update --relaunch --wait-pid PID --dir DIR`.
   Check failure with a missing runtime, successful replacement, the old
@@ -154,6 +168,21 @@ builds the browser executable.
   The 2.0.0 build uses the [type 2 runtime](https://github.com/AppImage/type2-runtime/tree/fedfad51acc2860b2916a1eef32ba4a500ff31ef)
   for x86_64 (SHA-256 `617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46`).
   Check `--appimage-extract-and-run` with an actual WebKit page.
+
+### Test upgrades with the previous browser running
+
+Use an isolated installation, a profile path with spaces and two open tabs.
+Record the old PID, executable path, version and session. Start setup with the
+arguments in [the updater](../crates/browser/src/ui/updates.rs), including the
+PID and profile. Hold the old process open long enough to verify that the
+binary is unchanged and no replacement process starts. Allow a normal exit.
+Require exit code zero, a byte-for-byte match with the new release binary and
+exactly one new browser process using that same profile. Check the tabs.
+An independent installation must remain open. Also try setup without a PID:
+on Windows verify graceful closure with one old window and refusal with
+multiple profiles; on Linux require refusal while the old ELF is running.
+The desktop controls test covers two windows, cancellation, launch failure,
+profile transfer and duplicate confirmation.
 
 ### Verify the final Linux packages
 

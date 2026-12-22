@@ -306,10 +306,14 @@ to create an independent profile on the same machine.
 - The Windows and Linux update controls use `latest-windows.json` or
   `latest-linux.json` from the project's `updates` branch on GitHub. Checking
   is manual. Bun compares semantic versions, caps downloads at 512 MiB and
-  checks the supplied SHA-256 before saving a new file. Opening that file
-  requires another confirmation. On Linux, save the `.run` file, make it
-  executable and launch it directly. System packages and AppImages must be
-  updated using the matching download. See [release checks](RELEASING.md).
+  checks the supplied SHA-256 before saving a new file. After confirmation,
+  Bun checks the saved file again and starts setup with its PID, installation
+  directory and persistent profile. The desktop saves the session before
+  launch and closes all windows only if setup starts. Setup waits for exit,
+  replaces the executable and relaunches once. Active downloads and profile
+  transfers block this operation. Temporary profiles, MCP sessions, system
+  packages and AppImages use the GitHub downloads page. See
+  [release checks](RELEASING.md#test-upgrades-with-the-previous-browser-running).
 - WKWebView currently lacks Bun's native request interception, site permission
   policy and page-level shortcut integration. Inactive pages are retained when
   their audio status is unknown. The adapter passes the SOCKS5 configuration
