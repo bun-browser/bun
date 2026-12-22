@@ -17,6 +17,7 @@ const VERSION: &str = env!("BUN_RELEASE_VERSION");
 #[derive(Default)]
 struct Options {
     dir: Option<PathBuf>,
+    profile: Option<PathBuf>,
     wait: Option<u32>,
     update: bool,
     silent: bool,
@@ -33,6 +34,9 @@ fn options() -> Result<Options, String> {
             Some("--relaunch") => opts.relaunch = true,
             Some("--dir") => {
                 opts.dir = Some(args.next().ok_or("missing --dir path")?.into());
+            }
+            Some("--profile-dir") => {
+                opts.profile = Some(args.next().ok_or("missing profile path")?.into());
             }
             Some("--wait-pid") => {
                 opts.wait = Some(
@@ -62,9 +66,37 @@ fn stage(dir: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+// Linux permits renaming a running executable, but refuses a non-truncating
+// write handle (ETXTBSY). Keep that handle until replacement to prevent a
+// second launch of the old image. The kernel can release the file slightly
+// after /proc/PID/exe disappears.
+fn wait_for_exit(browser: &Path, pid: Option<u32>) -> io::Result<fs::File> {
+    let process = pid.map(|pid| PathBuf::from(format!("/proc/{pid}/exe")));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let running = match &process {
+            Some(path) => path.try_exists()?,
+            None => false,
+        };
+        if !running {
+            match fs::OpenOptions::new().write(true).open(browser) {
+                Err(e) if pid.is_some() && e.kind() == io::ErrorKind::ExecutableFileBusy => {}
+                result => return result,
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn install(opts: Options) -> Result<(), Box<dyn std::error::Error>> {
     let home = PathBuf::from(env::var_os("HOME").ok_or("HOME is unset")?);
     let dir = opts.dir.unwrap_or_else(|| home.join(".local/opt/bun"));
+    if opts.profile.as_ref().is_some_and(|p| !p.is_absolute()) {
+        return Err("choose an absolute profile directory".into());
+    }
     if !home.is_absolute() || !dir.is_absolute() || dir == home || dir.parent().is_none() {
         return Err("choose an absolute application directory".into());
     }
@@ -81,6 +113,8 @@ fn install(opts: Options) -> Result<(), Box<dyn std::error::Error>> {
         println!("Installing Bun Browser {VERSION} in {}", dir.display());
     }
     fs::create_dir_all(&dir)?;
+    let install_dir = fs::File::open(&dir)?;
+    install_dir.try_lock()?;
     let staging = stage(&dir)?;
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
         let next = staging.join("bun");
@@ -100,16 +134,16 @@ fn install(opts: Options) -> Result<(), Box<dyn std::error::Error>> {
             .into());
         }
         fs::write(staging.join("licenses"), LICENSES)?;
-        if let Some(pid) = opts.wait {
-            let process = PathBuf::from(format!("/proc/{pid}"));
-            let start = Instant::now();
-            while process.try_exists()? {
-                if start.elapsed() >= Duration::from_secs(60) {
-                    return Err("close Bun and retry the update".into());
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        }
+        let _previous = browser
+            .try_exists()?
+            .then(|| wait_for_exit(&browser, opts.wait))
+            .transpose()
+            .map_err(|e| {
+                format!(
+                    "Close Bun and retry the update. Cannot replace {}: {e}",
+                    browser.display()
+                )
+            })?;
         fs::rename(staging.join("licenses"), marker)?;
         fs::rename(next, &browser)?;
         Ok(())
@@ -149,7 +183,11 @@ fn install(opts: Options) -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     if opts.relaunch {
-        Command::new(browser)
+        let mut command = Command::new(browser);
+        if let Some(profile) = opts.profile {
+            command.arg("--profile-dir").arg(profile);
+        }
+        command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

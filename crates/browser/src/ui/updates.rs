@@ -6,7 +6,12 @@ use bun_automation::web_url;
 use dioxus::prelude::*;
 use ring::digest::{self, Digest, SHA256};
 use semver::Version;
-use std::path::Path;
+use std::{
+    fs::OpenOptions,
+    io::Read,
+    path::Path,
+    process::{Command, Stdio},
+};
 use tokio::io::AsyncWriteExt;
 
 const MAX_PACKAGE: u64 = 512 * 1024 * 1024;
@@ -96,6 +101,50 @@ impl Release {
         part.persist_noclobber(path)?;
         Ok(())
     }
+
+    fn launch(&self, path: &Path, profile: &Path) -> Result<()> {
+        let exe = std::env::current_exe()?;
+        let mut cmd = installer(path, &exe, profile)?;
+        // The confirmation dialog can stay open indefinitely. Check the actual
+        // file again, and keep it open until the OS has started the installer.
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(1); // FILE_SHARE_READ: no writes or replacement
+        }
+        ensure!(path.is_file() && !path.is_symlink(), "invalid installer");
+        let mut file = options.open(path)?;
+        let mut digest = digest::Context::new(&SHA256);
+        let mut buf = [0; 32768];
+        let mut size = 0;
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            size += n as u64;
+            ensure!(size <= MAX_PACKAGE, "oversized update");
+            digest.update(&buf[..n]);
+        }
+        self.verify(size, digest.finish())?;
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
+            file.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+            // Execute the verified ELF even if its directory entry changes.
+            let mut verified = Command::new(format!("/proc/self/fd/{}", file.as_raw_fd()));
+            verified.args(cmd.get_args());
+            cmd = verified;
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("could not start Bun setup")?;
+        Ok(())
+    }
 }
 
 async fn check(proxy: Option<u16>) -> Result<Release> {
@@ -105,6 +154,93 @@ async fn check(proxy: Option<u16>) -> Result<Release> {
     );
     let data = NativeClient::routed(proxy)?.fetch(&url, 256 * 1024).await?;
     Release::parse(&data)
+}
+
+fn installation(exe: &Path) -> Result<&Path> {
+    let dir = exe.parent().context("missing installation directory")?;
+    #[cfg(windows)]
+    let supported = exe.ends_with("bun.exe");
+    #[cfg(target_os = "linux")]
+    let supported = exe.ends_with("bun") && dir != Path::new("/opt/bun");
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let supported = false;
+    ensure!(
+        supported && dir.join("Bun-Browser-NOTICES.txt").is_file(),
+        "use the matching package from GitHub"
+    );
+    Ok(dir)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn installer(_: &Path, _: &Path, _: &Path) -> Result<Command> {
+    anyhow::bail!("use the matching package from GitHub")
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn installer(package: &Path, exe: &Path, profile: &Path) -> Result<Command> {
+    let dir = installation(exe)?;
+    let extension = if cfg!(windows) { "exe" } else { "run" };
+    ensure!(
+        package.is_absolute() && package.extension().is_some_and(|s| s == extension),
+        "expected a .{extension} installer"
+    );
+    let mut command = Command::new(package);
+    let pid = std::process::id().to_string();
+    #[cfg(windows)]
+    {
+        command
+            .args(["/SILENT", "/NORESTART", "/NOCLOSEAPPLICATIONS"])
+            .arg(format!("/DIR={}", dir.display()))
+            .arg(format!("/BUNWAITPID={pid}"))
+            .arg(format!("/BUNPROFILE={}", profile.display()));
+        // Preserve the isolation of an unregistered copy of the installer.
+        if !dir.join("unins000.exe").is_file() {
+            command.args(["/PORTABLE=1", "/NOICONS"]);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    command
+        .args([
+            "--silent",
+            "--update",
+            "--relaunch",
+            "--wait-pid",
+            &pid,
+            "--dir",
+        ])
+        .arg(dir)
+        .arg("--profile-dir")
+        .arg(profile);
+    Ok(command)
+}
+
+pub(super) fn install(
+    ui: &State,
+    confirmed: bool,
+    start: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    if !confirmed {
+        return Ok(());
+    }
+    let desktop = &ui.desktop;
+    ensure!(!desktop.is_quitting(), "Bun is already closing");
+    ensure!(
+        !desktop.ephemeral && !desktop.automated,
+        "use a regular browser window"
+    );
+    let _guard = desktop
+        .transferring
+        .try_lock()
+        .context("profile transfer in progress")?;
+    ensure!(
+        !desktop.downloads.busy(),
+        "finish current downloads before updating"
+    );
+    ui.save_window()?;
+    desktop.db.save_session(&desktop.session())?;
+    start()?;
+    desktop.quit(&ui.window);
+    Ok(())
 }
 
 #[component]
@@ -132,6 +268,15 @@ pub(super) fn Updates() -> Element {
                         button {class:"btn primary",disabled:busy(),onclick:move |_|{
                             let item=item.clone();
                             async move{
+                                let manual = {
+                                    let ui = state.read();
+                                    ui.desktop.ephemeral || ui.desktop.automated ||
+                                        !std::env::current_exe().is_ok_and(|exe| installation(&exe).is_ok())
+                                };
+                                if manual {
+                                    state.read().act(bun_automation::Action::NewTab(Some(RELEASES.into())));
+                                    return;
+                                }
                                 let suffix=url::Url::parse(&item.url).ok().and_then(|u|Path::new(u.path()).extension()?.to_str().map(str::to_owned))
                                     .filter(|s|matches!(s.as_str(),"exe"|"msi"|"zip"|"deb"|"rpm"|"run"|"AppImage"|"gz")).unwrap_or_else(||"bin".into());
                                 let Some(path)=rfd::FileDialog::new().set_file_name(format!("bun-{}.{suffix}",item.version)).save_file() else {return};
@@ -145,9 +290,10 @@ pub(super) fn Updates() -> Element {
                                     Ok(())=>{
                                         available.set(None);
                                         status.set(format!("✓ {}",path.display()));
-                                        // Never run an installer silently or run a command from a feed.
-                                        if confirm(l.t("Open"),&path.display().to_string()){
-                                            if let Err(e)=open::that(&path){status.set(error(e.into()));}
+                                        let confirmed=confirm(l.t("Download and install"),&format!("{}\n\n{}", l.t("Installing update and restarting…"),path.display()));
+                                        let ui=state.read();
+                                        if let Err(e)=install(&ui,confirmed,||item.launch(&path,&ui.desktop.db.root)){
+                                            status.set(error(e));
                                         }
                                     }
                                     Err(e)=>status.set(error(e)),
@@ -182,6 +328,49 @@ pub(super) fn Updates() -> Element {
 #[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_targets_the_running_copy_and_the_same_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let app = root.path().join("Bun installation");
+        let profile = root.path().join("My profile");
+        let exe = app.join(if cfg!(windows) { "bun.exe" } else { "bun" });
+        let package = root.path().join(if cfg!(windows) {
+            "setup.exe"
+        } else {
+            "setup.run"
+        });
+        std::fs::create_dir(&app).unwrap();
+        std::fs::write(&exe, []).unwrap();
+        assert!(installer(&package, &exe, &profile).is_err());
+        std::fs::write(app.join("Bun-Browser-NOTICES.txt"), []).unwrap();
+        assert!(installer(&package.with_extension("zip"), &exe, &profile).is_err());
+        assert!(installer(&package, &app.join("other"), &profile).is_err());
+        let cmd = installer(&package, &exe, &profile).unwrap();
+        assert_eq!(cmd.get_program(), package);
+        let args: Vec<_> = cmd.get_args().map(|arg| arg.to_string_lossy()).collect();
+        #[cfg(windows)]
+        for arg in [
+            format!("/DIR={}", app.display()),
+            format!("/BUNWAITPID={}", std::process::id()),
+            format!("/BUNPROFILE={}", profile.display()),
+            "/NOCLOSEAPPLICATIONS".into(),
+        ] {
+            assert!(args.iter().any(|a| a == &arg));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            for (key, value) in [
+                ("--dir", app.display().to_string()),
+                ("--wait-pid", std::process::id().to_string()),
+                ("--profile-dir", profile.display().to_string()),
+            ] {
+                assert!(args.windows(2).any(|a| a[0] == key && a[1] == value));
+            }
+            assert_eq!(args.iter().filter(|a| *a == "--relaunch").count(), 1);
+            assert!(installer(&package, Path::new("/opt/bun/bun"), &profile).is_err());
+        }
+    }
 
     #[test]
     fn update_feed_checks_version_url_and_package_before_saving() {

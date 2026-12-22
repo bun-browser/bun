@@ -1324,6 +1324,27 @@ async fn restored_controls(state: Signal<State>, url: String) {
     split_controls(state, &win, &url).await;
     let ui = state.read();
     assert!(ui.error.is_empty(), "{}", ui.error);
+    // The last desktop has two real windows. An update must preserve both.
+    ui.save_window().unwrap();
+    let before = ui.desktop.session();
+    assert_eq!(before.windows.len(), 2);
+    super::updates::install(&ui, false, || panic!("cancelled install launched")).unwrap();
+    assert!(super::updates::install(&ui, true, || anyhow::bail!("cannot start")).is_err());
+    {
+        let _transfer = ui.desktop.transferring.try_lock().unwrap();
+        assert!(super::updates::install(&ui, true, || panic!("transfer in progress")).is_err());
+    }
+    let mut started = false;
+    super::updates::install(&ui, true, || {
+        assert_eq!(ui.desktop.db.session()?.unwrap(), before);
+        started = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(started);
+    assert!(super::updates::install(&ui, true, || panic!("duplicate install")).is_err());
     ui.desktop.db.put("controls_verified", &true).unwrap();
-    ui.desktop.quit(&win);
+    drop(ui);
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    panic!("successful installer launch left the old browser running");
 }

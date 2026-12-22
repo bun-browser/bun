@@ -104,6 +104,10 @@ impl Desktop {
         }
     }
 
+    pub fn is_quitting(&self) -> bool {
+        self.quitting.get()
+    }
+
     pub fn quit(&self, window: &DesktopContext) {
         self.quitting.set(true);
         for &(id, _) in self.windows.borrow().iter() {
