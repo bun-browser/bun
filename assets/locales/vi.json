@@ -1,4 +1,7 @@
 {
+  "Save": "Lưu",
+  "Open a web page first": "Hãy mở một trang web trước",
+  "Replace current settings and tabs?": "Thay thế chế độ cài đặt và các thẻ hiện tại?",
   "--ephemeral": "--ephemeral",
   "Default browser": "Trình duyệt mặc định",
   "Set Bun as your default browser?": "Đặt Bun làm trình duyệt mặc định?",

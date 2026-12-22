@@ -1,4 +1,7 @@
 {
+  "Save": "保存",
+  "Open a web page first": "请先打开网页",
+  "Replace current settings and tabs?": "替换当前设置和标签页？",
   "--ephemeral": "--ephemeral",
   "Default browser": "默认浏览器",
   "Set Bun as your default browser?": "将 Bun 设为默认浏览器？",

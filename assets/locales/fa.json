@@ -1,4 +1,7 @@
 {
+  "Save": "ذخیره",
+  "Open a web page first": "ابتدا یک صفحهٔ وب باز کنید",
+  "Replace current settings and tabs?": "تنظیمات و زبانه‌های فعلی جایگزین شوند؟",
   "--ephemeral": "--ephemeral",
   "Default browser": "مرورگر پیش‌فرض",
   "Set Bun as your default browser?": "Bun مرورگر پیش‌فرض شود؟",

@@ -1,4 +1,7 @@
 {
+  "Save": "Opslaan",
+  "Open a web page first": "Open eerst een webpagina",
+  "Replace current settings and tabs?": "Huidige instellingen en tabbladen vervangen?",
   "--ephemeral": "--ephemeral",
   "Default browser": "Standaardbrowser",
   "Set Bun as your default browser?": "Bun instellen als standaardbrowser?",

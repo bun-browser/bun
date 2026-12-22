@@ -1,4 +1,7 @@
 {
+  "Save": "保存",
+  "Open a web page first": "先にウェブページを開いてください",
+  "Replace current settings and tabs?": "現在の設定とタブを置き換えますか？",
   "--ephemeral": "--ephemeral",
   "Default browser": "既定のブラウザー",
   "Set Bun as your default browser?": "Bun を既定のブラウザーにしますか？",

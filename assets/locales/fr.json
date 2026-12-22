@@ -1,4 +1,7 @@
 {
+  "Save": "Enregistrer",
+  "Open a web page first": "Ouvrez d’abord une page web",
+  "Replace current settings and tabs?": "Remplacer les paramètres et les onglets actuels ?",
   "--ephemeral": "--ephemeral",
   "Default browser": "Navigateur par défaut",
   "Set Bun as your default browser?": "Définir Bun comme navigateur par défaut ?",

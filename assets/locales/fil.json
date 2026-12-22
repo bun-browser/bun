@@ -1,4 +1,7 @@
 {
+  "Save": "I-save",
+  "Open a web page first": "Magbukas muna ng web page",
+  "Replace current settings and tabs?": "Palitan ang kasalukuyang mga setting at tab?",
   "--ephemeral": "--ephemeral",
   "Default browser": "Default na browser",
   "Set Bun as your default browser?": "Gawing default na browser ang Bun?",

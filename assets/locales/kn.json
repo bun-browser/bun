@@ -1,4 +1,7 @@
 {
+  "Save": "ಉಳಿಸಿ",
+  "Open a web page first": "ಮೊದಲು ವೆಬ್ ಪುಟ ತೆರೆಯಿರಿ",
+  "Replace current settings and tabs?": "ಪ್ರಸ್ತುತ ಸೆಟ್ಟಿಂಗ್‌ಗಳು ಮತ್ತು ಟ್ಯಾಬ್‌ಗಳನ್ನು ಬದಲಾಯಿಸಬೇಕೇ?",
   "--ephemeral": "--ephemeral",
   "Default browser": "ಡೀಫಾಲ್ಟ್ ಬ್ರೌಸರ್",
   "Set Bun as your default browser?": "Bun ಅನ್ನು ಡೀಫಾಲ್ಟ್ ಬ್ರೌಸರ್ ಆಗಿ ಹೊಂದಿಸುವುದೇ?",

@@ -1,4 +1,7 @@
 {
+  "Save": "सहेजें",
+  "Open a web page first": "पहले कोई वेब पेज खोलें",
+  "Replace current settings and tabs?": "मौजूदा सेटिंग और टैब बदलें?",
   "--ephemeral": "--ephemeral",
   "Default browser": "डिफ़ॉल्ट ब्राउज़र",
   "Set Bun as your default browser?": "Bun को डिफ़ॉल्ट ब्राउज़र बनाएं?",

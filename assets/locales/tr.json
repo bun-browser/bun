@@ -1,4 +1,7 @@
 {
+  "Save": "Kaydet",
+  "Open a web page first": "Önce bir web sayfası açın",
+  "Replace current settings and tabs?": "Geçerli ayarlar ve sekmeler değiştirilsin mi?",
   "--ephemeral": "--ephemeral",
   "Default browser": "Varsayılan tarayıcı",
   "Set Bun as your default browser?": "Bun varsayılan tarayıcı olsun mu?",

@@ -1,4 +1,7 @@
 {
+  "Save": "সংরক্ষণ করুন",
+  "Open a web page first": "প্রথমে একটি ওয়েব পৃষ্ঠা খুলুন",
+  "Replace current settings and tabs?": "বর্তমান সেটিংস ও ট্যাবগুলো প্রতিস্থাপন করবেন?",
   "--ephemeral": "--ephemeral",
   "Default browser": "ডিফল্ট ব্রাউজার",
   "Set Bun as your default browser?": "Bun-কে ডিফল্ট ব্রাউজার করবেন?",

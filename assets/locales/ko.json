@@ -1,4 +1,7 @@
 {
+  "Save": "저장",
+  "Open a web page first": "먼저 웹페이지를 여세요",
+  "Replace current settings and tabs?": "현재 설정과 탭을 교체할까요?",
   "--ephemeral": "--ephemeral",
   "Default browser": "기본 브라우저",
   "Set Bun as your default browser?": "Bun을 기본 브라우저로 설정할까요?",

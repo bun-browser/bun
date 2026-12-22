@@ -1,4 +1,7 @@
 {
+  "Save": "Simpan",
+  "Open a web page first": "Buka halaman web terlebih dahulu",
+  "Replace current settings and tabs?": "Ganti setelan dan tab saat ini?",
   "--ephemeral": "--ephemeral",
   "Default browser": "Peramban default",
   "Set Bun as your default browser?": "Jadikan Bun peramban default?",

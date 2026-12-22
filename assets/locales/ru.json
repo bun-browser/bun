@@ -1,4 +1,7 @@
 {
+  "Save": "Сохранить",
+  "Open a web page first": "Сначала откройте веб-страницу",
+  "Replace current settings and tabs?": "Заменить текущие настройки и вкладки?",
   "--ephemeral": "--ephemeral",
   "Default browser": "Браузер по умолчанию",
   "Set Bun as your default browser?": "Выбрать Bun браузером по умолчанию?",

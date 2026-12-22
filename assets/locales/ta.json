@@ -1,4 +1,7 @@
 {
+  "Save": "சேமி",
+  "Open a web page first": "முதலில் ஓர் இணையப் பக்கத்தைத் திறக்கவும்",
+  "Replace current settings and tabs?": "தற்போதைய அமைப்புகளையும் தாவல்களையும் மாற்றவா?",
   "--ephemeral": "--ephemeral",
   "Default browser": "இயல்புநிலை உலாவி",
   "Set Bun as your default browser?": "Bun ஐ இயல்புநிலை உலாவியாக அமைக்கவா?",

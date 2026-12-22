@@ -18,6 +18,15 @@ fn language_selection_resolves_local_catalogues_and_searches_translated_settings
     }
     let ru = Language::new("ru");
     assert_eq!(ru.t("Settings"), "Настройки");
+    assert_eq!(ru.t("Save"), "Сохранить");
+    assert_eq!(
+        ru.t("Open a web page first"),
+        "Сначала откройте веб-страницу"
+    );
+    assert_eq!(
+        ru.t("Replace current settings and tabs?"),
+        "Заменить текущие настройки и вкладки?"
+    );
     assert!(Section::Appearance.matches(ru, "внеш"));
     assert!(Section::Privacy.matches(ru, "easylist"));
     assert!(!Section::General.matches(ru, "easylist"));

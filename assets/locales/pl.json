@@ -1,4 +1,7 @@
 {
+  "Save": "Zapisz",
+  "Open a web page first": "Najpierw otwórz stronę internetową",
+  "Replace current settings and tabs?": "Zastąpić bieżące ustawienia i karty?",
   "--ephemeral": "--ephemeral",
   "Default browser": "Domyślna przeglądarka",
   "Set Bun as your default browser?": "Ustawić Bun jako domyślną przeglądarkę?",

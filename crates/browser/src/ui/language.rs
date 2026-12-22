@@ -155,8 +155,10 @@ impl Section {
             Self::Transfer => &[
                 "Settings key",
                 "Full snapshot",
-                "Import",
-                "Export",
+                "Import key…",
+                "Export key…",
+                "Import snapshot…",
+                "Export snapshot…",
                 ".bun bookmarks history downloads password",
             ],
             Self::Privacy => &[
@@ -180,7 +182,7 @@ impl Section {
                 "Check for updates",
                 "Open profile folder",
                 "Open logs folder",
-                "Licenses",
+                "Open-source licenses",
                 "MCP",
             ],
         };

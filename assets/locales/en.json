@@ -1,4 +1,7 @@
 {
+  "Save": "Save",
+  "Open a web page first": "Open a web page first",
+  "Replace current settings and tabs?": "Replace current settings and tabs?",
   "--ephemeral": "--ephemeral",
   "Default browser": "Default browser",
   "Set Bun as your default browser?": "Set Bun as your default browser?",
