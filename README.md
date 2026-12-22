@@ -1,139 +1,104 @@
-<div align="center">
-  <img src="docs/assets/banner.png" alt="Bun — a quiet browser" width="100%">
-</div>
+# Bun Browser
 
-<p align="center">
-  <img src="docs/assets/badge-windows.svg" alt="Windows 10 / 11" height="28">
-  &nbsp;
-  <img src="docs/assets/badge-linux.svg" alt="Linux x64" height="28">
-  &nbsp;
-  <img src="docs/assets/badge-languages.svg" alt="30 languages" height="28">
-  &nbsp;
-  <img src="docs/assets/badge-license.svg" alt="Open source" height="28">
-</p>
+Bun is a desktop browser written in Rust. It uses WebView2 on Windows,
+WebKitGTK on Linux and a WKWebView adapter on macOS. Tabs, profiles and the
+optional local [Model Context Protocol](docs/MCP.md) server run in the desktop app.
+This branch is a development version. [Platform status and limitations](docs/DEVELOPMENT.md#platforms)
+describe what has actually been exercised.
 
-<h2 align="center">A calm place to browse.</h2>
+## Build and run
 
-<p align="center">
-  A fast, private browser that blocks ads and trackers, encrypts your DNS,<br>
-  and puts Tor one switch away. No account. No cloud. No telemetry.
-</p>
+Install stable Rust and the [native prerequisites](docs/DEVELOPMENT.md#prerequisites).
+Run these commands from the workspace root:
 
-<p align="center">
-  <a href="https://github.com/bun-browser/bun/releases/latest"><img src="docs/assets/btn-windows.svg" alt="Download for Windows" height="60"></a>
-  &nbsp;&nbsp;
-  <a href="#linux"><img src="docs/assets/btn-linux.svg" alt="Install on Linux" height="60"></a>
-</p>
-
-<p align="center">
-  <sub><b>Windows 10/11</b> · no admin rights &nbsp;•&nbsp; <b>Linux x64</b> · one command, no root &nbsp;•&nbsp; <b>Free &amp; open source</b></sub>
-</p>
-
-<p align="center">
-  <a href="https://bun-browser.bun-browser.workers.dev/"><b>Website</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://github.com/bun-browser/bun/releases/latest"><b>Download</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://github.com/bun-browser/bun/releases"><b>Release Notes</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://github.com/bun-browser/bun/issues"><b>Issues</b></a>
-  &nbsp;·&nbsp;
-  <a href="SECURITY.md"><b>Security</b></a>
-</p>
-
-<div align="center">
-  <img src="docs/assets/hero.png" alt="Bun browser — new tab with a glass sidebar" width="100%">
-</div>
-
-## Why Bun
-
-<table>
-<tr>
-<td width="33%" align="center" valign="top">
-  <img src="docs/assets/icons/shield.svg" width="48" alt=""><br>
-  <b>Shield built in</b><br><br>
-  <sub>Ads and trackers blocked from the first page, plus an element picker.</sub>
-</td>
-<td width="33%" align="center" valign="top">
-  <img src="docs/assets/icons/tor.svg" width="48" alt=""><br>
-  <b>Tor when you need it</b><br><br>
-  <sub>One switch routes everything through Tor. Kill switch included.</sub>
-</td>
-<td width="33%" align="center" valign="top">
-  <img src="docs/assets/icons/cloud-off.svg" width="48" alt=""><br>
-  <b>No account. No cloud.</b><br><br>
-  <sub>Your data stays yours — move it with an encrypted snapshot.</sub>
-</td>
-</tr>
-<tr>
-<td width="33%" align="center" valign="top">
-  <img src="docs/assets/icons/palette.svg" width="48" alt=""><br>
-  <b>Yours to shape</b><br><br>
-  <sub>Matte, Glass, Pastel or Ribbed, with any accent. Top tabs or a sidebar.</sub>
-</td>
-<td width="33%" align="center" valign="top">
-  <img src="docs/assets/icons/bolt.svg" width="48" alt=""><br>
-  <b>Quietly fast</b><br><br>
-  <sub>Only the active tab loads at startup; background tabs go to sleep.</sub>
-</td>
-<td width="33%" align="center" valign="top">
-  <img src="docs/assets/icons/globe.svg" width="48" alt=""><br>
-  <b>Speaks your language</b><br><br>
-  <sub>30 languages, including right-to-left layouts.</sub>
-</td>
-</tr>
-</table>
-
-## Private by default.
-
-<div align="center">
-  <img src="docs/assets/privacy.png" alt="Bun Privacy & Security settings with Shield, DNS-over-HTTPS and Tor mode" width="100%">
-</div>
-
-- **Shield** — six filter lists, custom rules and an element picker. Pause it per site or everywhere.
-- **Less to leak** — third-party cookies blocked, DNT/GPC sent, WebRTC leaks closed, permissions denied.
-- **Encrypted DNS** — DNS-over-HTTPS via Quad9, Cloudflare, Google or custom.
-- **Tor mode** — one switch routes everything through Tor, no fallback. `--ephemeral` leaves nothing on disk.
-- **No telemetry** — no accounts, no cloud sync, no crash reports.
-
-## Quiet, by design.
-
-<div align="center">
-  <img src="docs/assets/themes.png" alt="Bun new tab in Matte dark and Pastel light themes" width="100%">
-</div>
-
-- **Layouts** — top tabs or a sidebar on either side, plus split view.
-- **Looks** — Matte, Glass, Pastel and Ribbed finishes with any accent color.
-- **Tabs** — sleeping tabs, session restore, bookmarks, history, downloads, find bar and extensions.
-
-<div align="center">
-  <img src="docs/assets/personalize.png" alt="Bun Appearance and Widgets settings" width="100%">
-</div>
-
-## Get Bun
-
-### Windows
-
-<a href="https://github.com/bun-browser/bun/releases/latest"><img src="docs/assets/btn-windows.svg" alt="Download for Windows" height="56"></a>
-
-Download the latest `BunSetup-<version>.exe` from [Releases](https://github.com/bun-browser/bun/releases/latest). Per-user install, no admin rights. Updates itself.
-
-### Linux
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/bun-browser/bun/main/install.sh | bash
+```text
+cargo bun -wMCP --target release --feature MCP-server
 ```
 
-No root. Installs to `~/.local/opt/bun` and adds Bun to your app menu. Add `--system` for `.deb`/`.rpm`, `--appimage`, `--version`, `--dir`, or `--uninstall [--purge]`.
+The equivalent Cargo command is `cargo build --locked --release -p bun-browser --features MCP-server`.
+To omit MCP, use `cargo build --locked --release -p bun-browser`. There is no
+frontend build step, script runner, hosted database or bundled browser engine.
 
-X11 / XWayland, x86_64. Every download is verified with SHA-256.
+| Action | Command after building |
+| --- | --- |
+| Open the regular profile | `target/release/bun-browser` |
+| Open a page | `target/release/bun-browser -- https://example.org/` |
+| Use a temporary profile | `target/release/bun-browser --ephemeral` |
+| Use a separate persistent profile | `target/release/bun-browser --profile-dir ./my-profile` |
+| Let a local MCP client start Bun | `target/release/bun-browser --mcp stdio` |
+| Start the local HTTP/SSE endpoint | `target/release/bun-browser --mcp http --port 39847` |
 
-## Developers
+On Windows the executable is `target\release\bun-browser.exe`. The MCP server
+starts only with `--mcp`. Both transports open a real browser window and default
+to a fresh temporary profile. **Any process that can reach the HTTP port can
+read pages and execute JavaScript.** Prefer stdio on shared machines.
 
-Open source under **MIT OR Apache-2.0**. Licenses: [`LICENSES.txt`](LICENSES.txt) and in-app **Settings → About**.
+[MCP guide](docs/MCP.md) · [Claude Desktop](configs/claude_desktop_config.json) ·
+[OpenCode](configs/opencode.json) · [Codex](configs/codex.toml)
 
-[Development notes](docs/DEVELOPMENT.md) · [Release engineering](docs/RELEASING.md)
+## In the browser
 
-<p align="center">
-  <sub>Made with care · <b>a quiet browser</b> · 🐰</sub>
-</p>
+- `Ctrl+L` focuses the address bar. `Ctrl+T`, `Ctrl+W`, `Ctrl+Shift+T` and
+  `Ctrl+N` open, close and restore tabs, or create a window. Drag a tab to the
+  edge of another tab to split the view.
+- `Ctrl+D` bookmarks the current page. `Ctrl+B`, `Ctrl+H` and `Ctrl+J` open
+  bookmarks, history and downloads. `Ctrl+F` opens find or selects the current
+  query. With find open, use `F3` or `Shift+F3` to move between matches.
+- Windows and Linux save the download response from the page, including files
+  generated in a tab and responses to forms. Bun asks where to save by default.
+  [Download controls](docs/DEVELOPMENT.md#downloads) depend on the WebView.
+- `Ctrl+,` opens settings. Choose the search engine, language, accent, surface,
+  top tabs or a left/right sidebar. Search across sections by setting, hint or
+  keyword. Escape clears a search before closing the panel.
+- Shield includes six local filter lists. Add an HTTPS list or refresh enabled
+  lists in Privacy & Security. `Ctrl+Shift+E` selects an element to hide.
+  Pin Shield in **Widgets** to move the blocked request count from the menu
+  to the tab bar or sidebar.
+- **Help & Guide** opens a single page with links to all 15 topics, including
+  keyboard shortcuts, backup options and known limitations.
+- **Extensions** accepts Manifest V2/V3 packages containing content scripts
+  or a toolbar popup. Read the [compatibility notes](docs/DEVELOPMENT.md#extensions)
+  before installing.
+- On Windows and Linux, **Settings → About → Check for updates** fetches
+  release information on demand. Downloading and opening a package are
+  separate actions.
+
+## Profiles and privacy
+
+The default profile is `Bun/profiles/default` under the OS local data directory.
+Use **Settings → About → Open profile folder** to find it. Bun keeps settings,
+windows, bookmarks, history, downloads and the local counter in `bun.sqlite3`.
+The system WebView manages its own website data. On first use, Bun can read
+legacy JSON files in that directory. Back up the entire closed profile before
+switching versions. Do not run two processes against the same profile.
+
+Restored tabs wait for selection before loading. **Settings → Transfer & Backup**
+previews a `.bun` archive before changing the profile. Settings keys are
+unencrypted and may include private URLs. Full snapshots require a password and
+a persistent profile. They include the library, cookies available through a
+live WebView, `localStorage` from loaded origins and imported site data still
+waiting to be restored. Finish downloads and save any work in open pages
+before exporting or restoring a full snapshot. Both actions restart the desktop
+browser and reopen the saved windows. Before restoring, Bun asks you to choose
+a password for a recovery copy of your current data. Keep that password.
+In an MCP session with a persistent profile, Bun performs both actions in
+the running process to keep the connection open.
+See [transfer limits](docs/DEVELOPMENT.md#profiles-and-transfer) before relying on a snapshot.
+
+Bun has no analytics sender, account, cloud sync, automatic update check or
+periodic list downloads. Secure DNS and Tor routing are opt-in and take
+effect after restart. Tor mode can use a local SOCKS5 service or a
+[Tor Expert Bundle you supply](docs/DEVELOPMENT.md#tor-routing). The OS,
+installed WebView runtime, visited sites and user extensions have their own
+network behavior. See [security and network boundaries](SECURITY.md).
+
+## Default browser
+
+Place the executable at its permanent path first. `bun-browser --register`
+registers HTTP and HTTPS handlers for the current user. `bun-browser --set-default`
+also requests selection. This is available from **Settings → About → Default
+browser**. Windows and macOS require confirmation in system settings. See
+[OS-specific behavior](docs/DEVELOPMENT.md#default-browser-registration).
+
+[Development](docs/DEVELOPMENT.md) · [Release build](docs/RELEASING.md) ·
+[Third-party notices](LICENSES.txt) · [Report a security issue](SECURITY.md)

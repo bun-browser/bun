@@ -1,86 +1,96 @@
-# Релизы Bun
+# Development builds
 
-Как устроена публикация сборок в `bun-browser/bun` и что видит обычный пользователь.
+Build from the workspace root using the committed `Cargo.lock` and
+[platform prerequisites](DEVELOPMENT.md#prerequisites).
 
-## Что видит пользователь
-
-На странице GitHub Release лежат **только установщики**:
-
-| Файл | Для кого |
-|---|---|
-| `BunSetup-<ver>.exe` | Windows 10/11 x64, per-user установка без прав администратора |
-| `BunSetup-<ver>-linux-x86_64.run` | Linux x64, per-user установщик (его же скачивает `install.sh`) |
-| `bun_<ver>_amd64.deb` | Debian / Ubuntu / Mint |
-| `bun-<ver>-1.x86_64.rpm` | Fedora / RHEL / openSUSE |
-| `Bun-<ver>-x86_64.AppImage` | Универсальный один файл |
-
-Текст релиза берётся из шаблона [`.github/release-notes.md`](../.github/release-notes.md): баннер, кнопки загрузки, скриншот, короткий список возможностей и команда для Linux. Шаблон намеренно написан без технических подробностей и без пометки «pre-release».
-
-GitHub сам добавляет в конец страницы ссылки **Source code (zip/tar.gz)** — это стандартное поведение, убрать их нельзя.
-
-## Скрытые служебные файлы
-
-Манифесты обновлений и контрольные суммы **не прикрепляются к релизу**. Они публикуются в отдельную ветку `updates` и доступны только по прямым ссылкам:
-
-```
-updates/
-  latest-linux.json        # последняя версия для Linux (install.sh и апдейтер)
-  latest-windows.json      # последняя версия для Windows (апдейтер)
-  SHA256SUMS               # суммы всех ассетов последнего релиза
-  v<version>/
-    latest-linux.json      # версия для install.sh --version <version>
-    latest-windows.json
-    SHA256SUMS
+```text
+cargo fmt --all -- --check
+rustfmt --edition 2021 --check crates/browser/webkit/filter.rs
+cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
+cargo check --locked -p bun-browser --no-default-features
+cargo test --locked --workspace --all-features -- --test-threads=1
+cargo bun -wMCP --target release --feature MCP-server
 ```
 
-Прямые URL:
+The WebKit web process module is compiled directly by `build.rs`, so run its
+format check separately. Tests use loopback fixtures, isolated profiles and a
+free port 9050 for a local SOCKS5 fixture. Do not run them against a real Tor
+service. Run on a Windows x64 desktop or a Linux x64 desktop. For Linux without
+a display the test command can be run as follows:
 
-- `https://raw.githubusercontent.com/bun-browser/bun/updates/latest-linux.json`
-- `https://raw.githubusercontent.com/bun-browser/bun/updates/latest-windows.json`
-- `https://raw.githubusercontent.com/bun-browser/bun/updates/v<version>/SHA256SUMS`
-
-Эти URL зашиты в `crates/app/src/shared/updater.rs` (`BUILTIN_UPDATE_FEED`) и используются по умолчанию в `install.sh` (`FEED_URL`, переопределяется `BUN_FEED_URL` для тестов/зеркал). В `latest-*.json` поле `url` указывает на ассет релиза (`releases/download/v<version>/...`).
-
-Ветку `updates` пишет только workflow релиза (бот `github-actions[bot]`); вручную её править не нужно. `raw.githubusercontent.com` кэширует файлы до ~5 минут, поэтому после релиза фид может обновиться не мгновенно.
-
-## Workflow
-
-Файл: [`.github/workflows/release.yml`](../.github/workflows/release.yml). Запускается:
-
-- пушем тега `v*` (например, `v1.0.0`);
-- вручную через **Actions → Release → Run workflow** с указанием версии без `v` (например, `1.0.0`).
-
-Шаги:
-
-1. **linux** (`ubuntu-22.04`) — собирает UI, качает `appimagetool`, запускает `scripts/build-linux.sh` (Tor Expert Bundle + CEF + бандл + пакеты), проверяет наличие `.run`, `.deb`, `.rpm`, AppImage и загружает их как артефакт `linux-dist`.
-2. **windows** (`windows-latest`) — собирает UI, качает Tor (`scripts/fetch-tor.ps1`), собирает бандл (`scripts/build-release.ps1 -SkipUi`, CEF скачивается автоматически), ставит Inno Setup, компилирует `scripts/installer/bun.iss` с `/DAppVersion=<version>` (получается `BunSetup-<version>.exe`) и загружает артефакт `windows-dist`.
-3. **publish** (`ubuntu-latest`) — складывает все ассеты в `dist/release`, запускает `scripts/gen-manifests.sh`, пушит манифесты и `SHA256SUMS` в ветку `updates`, подставляет версию в шаблон `.github/release-notes.md` и создаёт/обновляет GitHub Release (`contents: write`).
-
-Нужные права у workflow уже есть (`permissions: contents: write`); отдельных секретов не требуется — используется `github.token`.
-
-## Версия
-
-Версия берётся из тега (или ручного ввода) и должна совпадать с версией в `Cargo.toml` (`[workspace.package] version`), иначе имена файлов и `latest-*.json` разойдутся с тем, что ждёт апдейтер. Перед тегом:
-
-1. Поднять версию в `Cargo.toml` (и `Cargo.lock` через `cargo check`/`cargo metadata`).
-2. Для Windows `AppVersion` в `scripts/installer/bun.iss` подставляется workflow автоматически; локально `scripts/build-installer.ps1` тоже читает версию из `Cargo.toml`. При ручной компиляции без `/DAppVersion` используется значение по умолчанию из `bun.iss` — держите его синхронным с `Cargo.toml`.
-3. Проверить `bash -n install.sh scripts/gen-manifests.sh scripts/build-linux.sh scripts/package-linux.sh scripts/linux/installer.sh` и `scripts/build-linux.sh` на Linux-машине/в CI.
-4. Закоммитить, поставить тег `v<version>` и запушить тег (или запустить workflow вручную).
-
-## Локальная проверка
-
-`gen-manifests.sh`:
-
-```bash
-RELEASE_BASE="https://github.com/bun-browser/bun/releases" \
-  bash scripts/gen-manifests.sh dist/release 1.0.0 "" bun-browser/bun
+```text
+env WEBKIT_DISABLE_COMPOSITING_MODE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 JSC_useJIT=false dbus-run-session -- xvfb-run -a cargo test --locked --workspace --all-features --no-fail-fast -- --test-threads=1
 ```
 
-`install.sh` можно прогнать без GitHub: поднять локальный HTTP-сервер с раскладкой
-`/latest/download/latest-linux.json`, `/download/v<ver>/...` (или использовать `BUN_FEED_URL` + `BUN_BASE_URL`) и запустить с `BUN_TEST_OS=Linux BUN_TEST_ARCH=x86_64` (см. `install.sh --dry-run`).
+The environment overrides above are for software rendering in the test VM.
+Leave them unset when running on a normal desktop. Keep the WebKit sandbox
+enabled. Avoid concurrent compiler workloads under software CPU emulation.
 
-## Оформление репозитория
+`webview.rs` drives the real binary through all 18 MCP tools over stdio. A
+second client negotiates a Streamable HTTP session, opens a page and extracts
+text from an SSE response. Both clients decode the captured PNG and check the
+frame dimensions and byte count. The tests check fragment navigation without a
+reload, script rejection during navigation, `wait_for` deadlines, invalid
+selector errors and HTTP and JavaScript cookie access with third-party
+protection enabled and disabled. A temporary profile must share cookies and
+local storage across its tabs. After closing stdio, both the temporary
+profile and the WebKit filter directory must be gone.
+An attachment must end a pending MCP navigation with an error, leave the
+source page accessible and add no download record. On Linux the tests redirect
+both the XDG downloads directory and the working directory to the same empty
+folder and check that the browser leaves it empty. This also catches files
+saved directly by a WebView before a browser callback runs.
 
-- Баннер, карточка соцсети, кнопки, значки и скриншоты для README лежат в `docs/assets/`.
-- `docs/assets/social-card.png` (1280×640) стоит загрузить в **Settings → General → Social preview** репозитория, чтобы ссылка красиво выглядела в соцсетях и мессенджерах.
-- `docs/research/` и локальные заметки в репозиторий не коммитятся (см. `.gitignore`).
+On Windows a local proxy fixture checks the separation between shell and
+content. Opening blank tabs must leave the fixture's TCP listener untouched,
+including speculative connections that send no HTTP headers. The test then
+opens a page on a second loopback address and checks that the fixture served
+its content through the proxy.
+
+The desktop controls test operates the application UI,
+checks the resulting SQLite profile and reads the files returned by a local
+form and a generated download. It chooses a path inside the test profile in
+place of a native file chooser. The test visits all eight settings sections,
+matches all 15 guide headings to the index and follows the shortcuts link.
+It checks that a blocked script is counted once, with the count moving from
+the menu to the pinned Shield widget and back. It also checks duplicate
+filenames, cancellation of a partial response and, on Windows, pause, resume and cleanup when the
+native writer releases its file after cancellation. The transfer scenario
+exports and previews a key, cancels a snapshot, tries the wrong password,
+restores the same archive after file removal and reads the resulting backup.
+It then exports again before waking the restored tabs. It checks the two
+changes of process ID, the one-time restart record, the saved notifications,
+both windows, cookies and `localStorage`. A concurrent write during export
+must preserve the previous archive. Profile tests also cover conflicting
+SQLite connections, failed publication and automatic backup rotation.
+Linux tests verify access permissions for exported files and for both
+temporary and persistent profile directories.
+Extension tests cover the signed local CRX2 variant and CRX3. Modified
+packages and CRX2 responses to a store request must be rejected.
+These checks do not compare rendered pixels. The registration tests check
+descriptors without changing system defaults. For a Linux registration check,
+point `HOME`, `XDG_DATA_HOME` and `XDG_CONFIG_HOME` at a disposable test
+profile and run `bun-browser --register`. Inspect the desktop entry in
+`$XDG_DATA_HOME/applications` and the icon in `$XDG_DATA_HOME/icons/hicolor`.
+Real MCP client evidence is
+tracked separately in [MCP.md](MCP.md).
+
+To verify a separately built release on the target machine, set
+`BUN_TEST_BINARY` to the absolute path of the trusted executable and run
+`cargo test --locked -p bun-browser --all-features --test webview -- --test-threads=1`.
+Use the same display and environment as above. Unset the variable afterward.
+The test removes `BUN_TOR_DIR` from child environments to keep the SOCKS
+fixture independent of installed helpers.
+
+`target/release/bun-browser.exe` on Windows or `target/release/bun-browser`
+on Linux/macOS contains the application assets. A release build without MCP is
+`cargo build --locked --release -p bun-browser`. It writes to the same path,
+so keep variants separate if distributing both. `--triple` changes the output
+directory as described in [Development](DEVELOPMENT.md#build-commands).
+
+Record the commit, OS, CPU, toolchain, WebView version, enabled features and
+test results for each build. Include `LICENSES.txt`, `LICENSE-MIT`,
+`LICENSE-APACHE`, `assets/fonts/OFL.txt` and required dependency and list
+notices with any distribution. The build does not produce an installer, sign
+binaries, notarize an app, upload files or publish an update feed. A successful
+build alone does not establish support for another architecture.
