@@ -667,7 +667,7 @@ impl State {
         let Some(path) = (if folder {
             dialog.pick_folder()
         } else {
-            dialog.add_filter("CRX3 / ZIP", &["crx", "zip"]).pick_file()
+            dialog.add_filter("CRX / ZIP", &["crx", "zip"]).pick_file()
         }) else {
             return Ok(());
         };
@@ -798,7 +798,7 @@ pub(super) fn Extensions() -> Element {
                 },"{l.t(title)}"}
             }
         }
-        p {class:"set-row-hint","Manifest V2 / V3 · CRX3 / ZIP · JS + CSS content scripts · popup · {l.t(\"Reload page\")}"}
+        p {class:"set-row-hint","Manifest V2 / V3 · CRX / ZIP · JS + CSS content scripts · popup · {l.t(\"Reload page\")}"}
         if ui.extensions.is_empty(){div {class:"library-empty","{l.t(\"No extensions installed.\")}"}}
         for (i,e) in ui.extensions.iter().enumerate(){
             div {class:"ext-row",class:if !e.enabled {"disabled"},

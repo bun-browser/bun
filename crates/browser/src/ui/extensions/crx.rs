@@ -1,4 +1,4 @@
-//! Verify the CRX3 publisher proof and the extension ID before reading the ZIP.
+//! Verify the publisher signature and extension ID before reading the ZIP.
 use anyhow::{ensure, Context, Result};
 use prost::Message;
 use ring::digest::{digest, SHA256};
@@ -36,6 +36,28 @@ fn id(hash: &[u8]) -> String {
 }
 
 pub(super) fn verified<'a>(input: &'a [u8], expected: Option<&str>) -> Result<(&'a [u8], String)> {
+    // Only local files may use the previous Bun version's RSA/SHA-256
+    // variant of CRX2. Store downloads always require CRX3 and a matching ID.
+    if expected.is_none() && input.starts_with(b"Cr24\x02\0\0\0") {
+        ensure!(input.len() >= 16, "truncated CRX2 header");
+        let key_len = u32::from_le_bytes(input[8..12].try_into()?) as usize;
+        let sig_len = u32::from_le_bytes(input[12..16].try_into()?) as usize;
+        ensure!(
+            (1..=65536).contains(&key_len)
+                && (256..=1024).contains(&sig_len)
+                && input.len() > 16 + key_len + sig_len,
+            "invalid CRX2 header size"
+        );
+        let (key, rest) = input[16..].split_at(key_len);
+        let (signature, zip) = rest.split_at(sig_len);
+        let spki = SubjectPublicKeyInfoDer::from(key);
+        let publisher =
+            RawPublicKeyEntity::try_from(&spki).context("invalid CRX2 publisher key")?;
+        publisher
+            .verify_signature(webpki::ring::RSA_PKCS1_2048_8192_SHA256, zip, signature)
+            .context("CRX2 publisher signature verification failed")?;
+        return Ok((zip, id(&digest(&SHA256, key).as_ref()[..16])));
+    }
     ensure!(
         input.starts_with(b"Cr24\x03\0\0\0") && input.len() >= 12,
         "expected a CRX3 package"
@@ -93,6 +115,53 @@ mod tests {
         rand::SystemRandom,
         signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING},
     };
+
+    #[test]
+    fn legacy_local_extension_requires_a_valid_publisher_signature() {
+        use super::super::Extension;
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        // A two-file MV2 ZIP signed with OpenSSL (RSA-2048/SHA-256). Only
+        // the public key, signature and ZIP are included in this fixture.
+        let package = STANDARD.decode(concat!(
+            "Q3IyNAIAAAAmAQAAAAEAADCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBAJ8jkwdD0ABYKEaHsx0YZyFV",
+            "2Whtrmw0DevBnwEZhnETBl/kZKWl08ZSOv50Sm7yEiu7Rr8/5DMIYi+gyGySHqAMk0nY4WcrO1FkLcVr9FjVnlkc",
+            "n1Fqtl72AgZlO/SiQHktVszDspTTZvuAuQ8340z0lOl2SET5T++F9887mG9XU5qLXbm82XCKjkhYmP/rONtbh1O9",
+            "bRoaFrA7VP1dCwHo4/ukThvc2TClWxWsFoiDe626P9AFfVWmnj8Wx5DDLmcKPW3+ZWX94YcwRzqVzPIPD9UbnIUc",
+            "zJWhRJwtJ5utnJ7JqvBcx+9wJTjbIvZszasV4pDEaeKcW79nSphiCU8CAwEAAX9jFOuaYIDyrmZuSHiYsg9mYjdf",
+            "fyjrqaAEi7DuV5VQZUIe+sjSOXIoXA5/rlecb5oWH+9c5O8sKJg4STouGFjP8N88FceeTX14mJ05++17tfSfSaKM",
+            "AG0dv1DbGQqQIeZxyd2Mf1Gs/kYef3+EJuSwKJXsaJSoSbMNQ/8+DmsqxzHvfSpnQ8aAzFedsQm7NBZ3pzDOGsv1",
+            "XtDci+UV4i+uNhb+LCa/CT2iv0DBccJkrdl7jUtG1cI/2DPwasoogP/bu97YCiyeUSKB4pSJYippTZEYZ1iTDL6Z",
+            "CMKZpwgKUeAuDdJwuJYQlt3H6wmQa6ONAxdwT/8UA1OWePUQZntQSwMEFAAAAAAAAAAhAPaMRUdpAAAAaQAAAA0A",
+            "AABtYW5pZmVzdC5qc29ueyJtYW5pZmVzdF92ZXJzaW9uIjoyLCJuYW1lIjoiQnVuIExvY2FsIiwidmVyc2lvbiI6",
+            "IjEuMCIsImJyb3dzZXJfYWN0aW9uIjp7ImRlZmF1bHRfcG9wdXAiOiJwYW5lbC5odG1sIn19UEsDBBQAAAAAAAAA",
+            "IQDNm2o4CgAAAAoAAAAKAAAAcGFuZWwuaHRtbDxwPkJ1bjwvcD5QSwECFAAUAAAAAAAAACEA9oxFR2kAAABpAAAA",
+            "DQAAAAAAAAAAAAAAgAEAAAAAbWFuaWZlc3QuanNvblBLAQIUABQAAAAAAAAAIQDNm2o4CgAAAAoAAAAKAAAAAAAA",
+            "AAAAAACAAZQAAABwYW5lbC5odG1sUEsFBgAAAAACAAIAcwAAAMYAAAAAAA=="
+        )).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("local.crx");
+        std::fs::write(&path, &package).unwrap();
+        let ext = Extension::read(&path).unwrap();
+        let name = "jgbkfgabpolgibghfioabipbcgapaikm";
+        assert_eq!(ext.publisher.as_deref(), Some(name));
+        assert_eq!(ext.popup.unwrap().entry, "panel.html");
+        // The store requests CRX3 and must reject a format downgrade.
+        assert!(Extension::package(&path, &package, Some(name)).is_err());
+        for offset in [100, 400, 700] {
+            let mut changed = package.clone();
+            changed[offset] ^= 1;
+            assert!(verified(&changed, None).is_err());
+        }
+        for n in [8, 12, 15, 16, 309, 565, 566] {
+            assert!(verified(&package[..n], None).is_err());
+        }
+        for start in [8, 12] {
+            let mut bad = package.clone();
+            bad[start..start + 4].fill(0xff);
+            assert!(verified(&bad, None).is_err());
+        }
+    }
+
     #[test]
     fn signed_package_requires_matching_publisher_and_intact_payload() {
         let rng = SystemRandom::new();
