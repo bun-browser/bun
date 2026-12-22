@@ -145,8 +145,14 @@ impl Client {
     }
 
     async fn text(&mut self, name: &str, arguments: Value) -> String {
+        let context = (name == "wait_for").then(|| arguments.to_string());
         let result = self.call(name, arguments).await;
-        assert_ne!(result["isError"], true, "{name} -> {result}");
+        assert_ne!(
+            result["isError"],
+            true,
+            "{name} {} -> {result}",
+            context.as_deref().unwrap_or_default()
+        );
         result["content"][0]["text"].as_str().unwrap().into()
     }
 
@@ -170,19 +176,15 @@ impl Client {
             None,
             "an MCP session saved a page download"
         );
-        assert!(
-            !self
-                .temp
-                .path()
-                .read_dir()
-                .unwrap()
-                .flatten()
-                .any(|entry| entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with("bun-private-")),
-            "temporary WebView profile was left behind"
-        );
+        for entry in self.temp.path().read_dir().unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy();
+            assert!(
+                !name.starts_with("bun-private-") && !name.starts_with("bun-webkit-"),
+                "temporary WebView files were left behind at {}",
+                path.display()
+            );
+        }
     }
 }
 
@@ -873,7 +875,7 @@ async fn all_tools_control_live_webview_tabs() {
     client
         .text(
             "execute_js",
-            json!({"expression":"document.cookie='fixture=shared; Path=/'"}),
+            json!({"expression":"(localStorage.setItem('test','shared'), document.cookie='fixture=shared; Path=/')"}),
         )
         .await;
     client
@@ -886,6 +888,15 @@ async fn all_tools_control_live_webview_tabs() {
         .text("execute_js", json!({"expression":"document.cookie"}))
         .await
         .contains("fixture=shared"));
+    assert_eq!(
+        client
+            .text(
+                "execute_js",
+                json!({"expression":"localStorage.getItem('test')"})
+            )
+            .await,
+        "shared"
+    );
     assert_eq!(
         client.text("get_text", json!({"tab_id":one})).await.trim(),
         "Second page"

@@ -110,6 +110,8 @@ pub fn launch(
         desktop.import_message.replace(Some(message));
     }
     let restart = desktop.restart.clone();
+    #[cfg(target_os = "linux")]
+    let cleanup = desktop.pages.private_cleanup();
     let ctx = Rc::new(Launch {
         desktop,
         first: true,
@@ -122,6 +124,8 @@ pub fn launch(
     let cfg = cfg.with_custom_event_handler(move |event, _| {
         if matches!(event, WindowEvent::LoopDestroyed) {
             if let Some(dir) = temp.take() {
+                #[cfg(target_os = "linux")]
+                cleanup(dir.path());
                 remove_private_profile(dir);
             }
             if let Some(next) = restart.take() {

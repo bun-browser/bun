@@ -295,7 +295,11 @@ impl SystemRenderer {
         opened: tokio::sync::mpsc::Sender<String>,
     ) -> Result<Self> {
         Ok(Self {
-            parent: Rc::new(platform::parent(window)?),
+            parent: Rc::new(platform::parent(
+                window,
+                #[cfg(target_os = "linux")]
+                &profile.linux,
+            )?),
             profile,
             events,
             opened,

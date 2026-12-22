@@ -1,9 +1,11 @@
 use super::*;
 use dioxus_desktop::wry::{WebViewBuilderExtUnix, WebViewExtUnix};
 use gtk::prelude::*;
+use std::path::Path;
 use webkit2gtk::{
     CacheModel, LoadEvent, PermissionRequestExt, SettingsExt, SnapshotOptions, SnapshotRegion,
-    WebContextExt, WebViewExt,
+    WebContextExt, WebViewExt, WebsiteDataManager, WebsiteDataManagerExt,
+    WebsiteDataManagerExtManual, WebsiteDataTypes,
 };
 
 #[path = "linux/downloads.rs"]
@@ -24,6 +26,7 @@ pub(super) struct Shared {
     filter: std::cell::OnceCell<gtk_filter::Filter>,
     owners: downloads::Owners,
     ephemeral: bool,
+    private_stores: Rc<RefCell<Vec<WebsiteDataManager>>>,
 }
 
 impl Shared {
@@ -32,13 +35,70 @@ impl Shared {
             filter: std::cell::OnceCell::new(),
             owners: downloads::Owners::default(),
             ephemeral,
+            private_stores: Rc::default(),
+        }
+    }
+
+    fn track(&self, view: &webkit2gtk::WebView) {
+        if self.ephemeral {
+            if let Some(manager) = view.website_data_manager() {
+                self.private_stores.borrow_mut().push(manager);
+            }
         }
     }
 }
 
-pub(super) fn parent(window: &DesktopContext) -> Result<Parent> {
+impl PageProfile {
+    // Keep only the data managers until LoopDestroyed. WebKit's network process
+    // can otherwise recreate storage/.../origin after remove_dir_all succeeds.
+    pub(crate) fn private_cleanup(&self) -> impl Fn(&Path) + 'static {
+        let stores = self.linux.private_stores.clone();
+        move |root| {
+            use gtk::glib;
+            let stores = stores.take();
+            let (done, mut pending) = tokio::sync::mpsc::unbounded_channel();
+            for store in &stores {
+                if !store
+                    .base_data_directory()
+                    .is_some_and(|path| Path::new(path.as_str()).starts_with(root))
+                {
+                    continue;
+                }
+                let done = done.clone();
+                store.clear(
+                    WebsiteDataTypes::ALL,
+                    glib::TimeSpan(0),
+                    None::<&gtk::gio::Cancellable>,
+                    move |result| {
+                        let _ = done.send(result);
+                    },
+                );
+            }
+            drop(done);
+            let flush = async {
+                while let Some(result) = pending.recv().await {
+                    if let Err(e) = result {
+                        eprintln!("WebKit private storage cleanup: {e}");
+                    }
+                }
+            };
+            if glib::MainContext::default()
+                .block_on(glib::future_with_timeout(
+                    std::time::Duration::from_secs(5),
+                    flush,
+                ))
+                .is_err()
+            {
+                eprintln!("WebKit private storage cleanup timed out");
+            }
+        }
+    }
+}
+
+pub(super) fn parent(window: &DesktopContext, shared: &Shared) -> Result<Parent> {
     // Use real GTK children, so page positioning also works without XEmbed.
     let shell = window.webview.webview();
+    shared.track(&shell);
     // The shell displays a single local document.
     if let Some(context) = WebViewExt::context(&shell) {
         context.set_cache_model(CacheModel::DocumentViewer);
@@ -82,11 +142,11 @@ pub(super) fn build<'a>(
     let native = web.webview();
     downloads::navigation_policy(&native);
     if let Some(filter) = filter {
-        use webkit2gtk::WebsiteDataManagerExt;
         let _ = shared.filter.set(filter);
         // On GTK the download signal belongs to the entire context. Connecting
         // one handler per tab would prompt multiple times for the same file.
         let context = WebViewExt::context(&native).context("missing content context")?;
+        shared.track(&native);
         if shared.ephemeral {
             // WebKit's network process can outlive the window. Avoid late
             // writes of HTTP cache records into a removed temporary profile.
@@ -208,7 +268,7 @@ pub(super) fn build<'a>(
 }
 
 pub(super) fn cookie_policy(web: &WebView, restrict: bool) {
-    use webkit2gtk::{CookieAcceptPolicy, CookieManagerExt, WebContextExt, WebsiteDataManagerExt};
+    use webkit2gtk::{CookieAcceptPolicy, CookieManagerExt};
     let Some(ctx) = WebViewExt::context(&web.webview()) else {
         return;
     };
