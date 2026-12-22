@@ -155,6 +155,32 @@ builds the browser executable.
   for x86_64 (SHA-256 `617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46`).
   Check `--appimage-extract-and-run` with an actual WebKit page.
 
+### Verify the final Linux packages
+
+The [1.0.0 packaging failure](https://github.com/bun-browser/bun/pull/1)
+passed file-existence checks even though all four packages lacked `libcef.so`.
+Before publishing, install the `.run` in a temporary home and extract the
+`.deb`, `.rpm` and AppImage into separate directories outside the build tree.
+For each package:
+
+1. Compare the browser's SHA-256 with the tested release binary. Run
+   `env -u LD_LIBRARY_PATH ldd /absolute/path/to/browser` on each verified
+   copy. Require resolved WebKitGTK 4.1 and GTK 3 libraries, no `not found`
+   entries and no dependency on `libcef.so`.
+2. In an authenticated X11 session (for example `xvfb-run -a`), preserve
+   `XAUTHORITY` and unset `LD_LIBRARY_PATH`. Launch a loopback URL through
+   the package's desktop entry and verify that the page executes JavaScript.
+   For an extracted package, put its `usr/bin` first in the test session's
+   `PATH` and confirm the running executable matches the package.
+   Repeat with the old launcher after a manual `.run` upgrade.
+3. Run the compiled `webview` test executable with `BUN_TEST_BINARY` set
+   to the installed or extracted launcher. Require both
+   `all_tools_control_live_webview_tabs` and
+   `http_sse_controls_a_live_page_and_returns_a_decodable_screenshot` to
+   pass. Both tests decode the PNG returned by the browser.
+
+Stop publication if any package fails these checks.
+
 ## Publishing and rollback
 
 1. Make a draft GitHub release for the exact tested commit. Upload the five
@@ -168,8 +194,8 @@ builds the browser executable.
    one feed commit, with copies under `vVERSION/`. Each manifest has `version`,
    `url`, `sha256`, `size` (bytes) and `notes`. Test both raw manifest URLs and
    verify package bytes against those manifests. Leave the 1.0 archive intact.
-4. If a package is faulty, restore the previous root manifests and checksums
-   in a new feed commit and direct users to the previous release. Announce
-   the issue before recommending a downgrade. Never overwrite published
-   package bytes. Use a new patch version for a correction. The updater does
-   not force a downgrade or restore profiles.
+4. If a package is faulty, announce the issue. Roll back only to a release
+   verified on the affected platform, using a new feed commit. Never restore
+   the broken Linux 1.0.0 installer as an update target. Preserve published
+   package bytes and use a new patch version for a correction. The updater
+   does not force a downgrade or restore profiles.

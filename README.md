@@ -139,16 +139,22 @@ make `Bun-2.0.0-x86_64.AppImage` executable and open it instead.
 
 ## Updating from Bun 1.0
 
+**Linux: `libcef.so` missing at startup?** All four Linux packages published
+for 1.0.0 lack this library. If Bun cannot start, its updater cannot run.
+Back up your profile and [install the matching 2.0.0 package](#linux)
+directly. Bun 2 uses system WebKitGTK 4.1 and does not require CEF.
+
 1. Save your work, finish downloads and **back up the profile with Bun closed**.
    The usual path is `%LOCALAPPDATA%\Bun\profiles\default` on Windows or
    `~/.local/share/Bun/profiles/default` on Linux.
 2. Check that [WebView2 on Windows](https://developer.microsoft.com/microsoft-edge/webview2/)
    or the [Linux runtime libraries](docs/DEVELOPMENT.md#prerequisites) are installed.
-   Reopen Bun and choose **Settings → About → Check for updates**.
-   On Windows or a per-user Linux installation, select **Download and install**.
-   For a system package, install the new `.deb` or `.rpm` of the same type.
-   For AppImage, close Bun and replace the old file. The downloads above
-   also work if the update check is unavailable.
+   On Windows or a working per-user Linux installation, choose
+   **Settings → About → Check for updates → Download and install**.
+   To update a `.run` installation manually, run the new installer as the
+   same user. If you chose a custom install directory, pass `--dir` with its
+   absolute path. For a system package, install the new `.deb` or `.rpm` of
+   the same type. For AppImage, close Bun and replace the old file.
 3. Check your bookmarks, settings, history and tabs. On first run Bun 2 imports
    the old files into SQLite and keeps the originals. Sign in to sites again and
    reinstall compatible extensions. Site sessions and extension installations
