@@ -629,6 +629,122 @@ async fn webview_uses_local_socks_even_for_loopback_and_stops_on_failure() {
     client.finish().await;
 }
 
+fn decode_screenshot(shot: &Value) {
+    assert_ne!(shot["isError"], true, "{shot}");
+    let content = &shot["content"][0];
+    assert_eq!(content["type"], "image");
+    assert_eq!(content["mimeType"], "image/png");
+    let data = STANDARD.decode(content["data"].as_str().unwrap()).unwrap();
+    let mut reader = png::Decoder::new(Cursor::new(data)).read_info().unwrap();
+    let mut frame = vec![0; reader.output_buffer_size().unwrap()];
+    let decoded = reader.next_frame(&mut frame).unwrap();
+    assert!(decoded.width > 100 && decoded.height > 100);
+    assert_eq!(decoded.buffer_size(), frame.len());
+    reader.finish().unwrap();
+}
+
+#[tokio::test]
+async fn http_sse_controls_a_live_page_and_returns_a_decodable_screenshot() {
+    let temp = tempfile::tempdir().unwrap();
+    let exe = std::env::var_os("BUN_TEST_BINARY")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_bun-browser").into());
+    let mut app = Command::new(exe)
+        .env_remove("BUN_TOR_DIR")
+        .env("TEMP", temp.path())
+        .env("TMP", temp.path())
+        .env("TMPDIR", temp.path())
+        .args(["--mcp", "http", "--port", "0"])
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut logs = BufReader::new(app.stderr.take().unwrap()).lines();
+    let line = timeout(Duration::from_secs(60), logs.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let endpoint = line.strip_prefix("MCP ").expect("MCP server address");
+    assert!(endpoint.starts_with("http://127.0.0.1:") && endpoint.ends_with("/mcp"));
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(90))
+        .build()
+        .unwrap();
+    let post = client
+        .post(endpoint)
+        .header("Accept", "application/json, text/event-stream");
+    let init = post
+        .try_clone()
+        .unwrap()
+        .json(&json!({
+            "jsonrpc":"2.0","id":1,"method":"initialize","params":{
+                "protocolVersion":"2025-06-18","capabilities":{},
+                "clientInfo":{"name":"bun-http-test","version":"1"}
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let post = post
+        .header("Mcp-Session-Id", init.headers()["mcp-session-id"].clone())
+        .header("MCP-Protocol-Version", "2025-06-18");
+    assert!(init.text().await.unwrap().contains("bun-browser"));
+    let ready = post
+        .try_clone()
+        .unwrap()
+        .json(&json!({
+            "jsonrpc":"2.0","method":"notifications/initialized"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ready.status(), reqwest::StatusCode::ACCEPTED);
+    let base = fixture().await;
+    for (id, name, args) in [
+        (2, "open_url", json!({"url":format!("{base}/one")})),
+        (3, "get_text", json!({"selector":"h1"})),
+        (4, "screenshot", json!({})),
+    ] {
+        let response = post
+            .try_clone()
+            .unwrap()
+            .json(&json!({
+                "jsonrpc":"2.0","id":id,"method":"tools/call",
+                "params":{"name":name,"arguments":args}
+            }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert!(response.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/event-stream"));
+        let stream = response.text().await.unwrap();
+        let event = stream
+            .lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+            .find(|msg| msg["id"] == id)
+            .expect("SSE reply with the matching request ID");
+        let result = &event["result"];
+        assert!(
+            result["content"].is_array() && result["isError"] != true,
+            "{name}: {event}"
+        );
+        if name == "get_text" {
+            assert_eq!(result["content"][0]["text"], "Привет, Bun");
+        } else if name == "screenshot" {
+            decode_screenshot(result);
+        }
+    }
+    app.kill().await.unwrap();
+}
+
 #[tokio::test]
 async fn all_tools_control_live_webview_tabs() {
     let base = fixture().await;
@@ -684,18 +800,7 @@ async fn all_tools_control_live_webview_tabs() {
             .unwrap()
             > 0.
     );
-    let shot = client.call("screenshot", json!({})).await;
-    assert_ne!(shot["isError"], true, "{shot}");
-    let content = &shot["content"][0];
-    assert_eq!(content["type"], "image");
-    assert_eq!(content["mimeType"], "image/png");
-    let data = STANDARD.decode(content["data"].as_str().unwrap()).unwrap();
-    let mut reader = png::Decoder::new(Cursor::new(data)).read_info().unwrap();
-    let mut frame = vec![0; reader.output_buffer_size().unwrap()];
-    let decoded = reader.next_frame(&mut frame).unwrap();
-    assert!(decoded.width > 100 && decoded.height > 100);
-    assert_eq!(decoded.buffer_size(), frame.len());
-    reader.finish().unwrap();
+    decode_screenshot(&client.call("screenshot", json!({})).await);
 
     for (name, args) in [
         ("open_url", json!({"url":"javascript:alert(1)"})),
