@@ -1220,9 +1220,13 @@ async fn transfer(
         } else {
             Default::default()
         };
-        let result = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (staged, file, result) = tokio::task::spawn_blocking(move || -> Result<_> {
             let db = Profile::open(&root)?;
             let bytes = db.export_with_sites(&session, full, pass.as_deref(), &sites)?;
+            ensure!(
+                bytes.len() <= TRANSFER_LIMIT,
+                "transfer file exceeds 128 MiB"
+            );
             let counts = bun_transfer::read_manifest(&bytes)
                 .map_err(anyhow::Error::msg)?
                 .counts;
@@ -1240,20 +1244,24 @@ async fn transfer(
                     bookmarks: db.bookmarks()?.items.len(),
                 }
             };
-            bun_transfer::write_file_atomic(&file, &bytes).map_err(anyhow::Error::msg)?;
-            if restart {
-                Ok(Export::Restart(super::restart::Restart::prepare(
-                    &root, sites, notice,
-                )?))
+            let staged = bun_transfer::stage_file(&file, &bytes).map_err(anyhow::Error::msg)?;
+            drop(bytes);
+            let result = if restart {
+                Export::Restart(super::restart::Restart::prepare(&root, sites, notice)?)
             } else {
-                Ok(Export::Saved(notice))
-            }
+                Export::Saved(notice)
+            };
+            Ok((staged, file, result))
         })
         .await??;
+        let digest = match &result {
+            Export::Saved(_) => None,
+            Export::Restart(next) => Some(next.digest.as_slice()),
+        };
+        desktop.db.finish_export(revision, staged, &file, digest)?;
         match result {
             Export::Saved(notice) => Ok(Some(notice)),
             Export::Restart(next) => {
-                desktop.db.restart_after_export(revision, &next.digest)?;
                 desktop.restart.replace(Some(next));
                 desktop.quit(&state.read().window);
                 Ok(None)

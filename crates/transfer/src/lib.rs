@@ -871,6 +871,15 @@ pub fn apply_library_files(profile_root: &Path, files: &[StorageFile]) -> Res<()
 
 /// Writes a file atomically (temporary sibling + rename).
 pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> Res<()> {
+    stage_file(path, bytes)?
+        .persist(path)
+        .map_err(|e| format!("replace file: {e}"))?;
+    Ok(())
+}
+
+/// Prepare the bytes without replacing the destination. Dropping the returned
+/// file before `persist` discards a cancelled or outdated export.
+pub fn stage_file(path: &Path, bytes: &[u8]) -> Res<tempfile::NamedTempFile> {
     let parent = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -882,9 +891,7 @@ pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> Res<()> {
     tmp.write_all(bytes)
         .and_then(|_| tmp.as_file().sync_all())
         .map_err(|e| format!("write file: {e}"))?;
-    tmp.persist(path)
-        .map_err(|e| format!("replace file: {e}"))?;
-    Ok(())
+    Ok(tmp)
 }
 
 // ── Tests ───────────────────────────────────────────────────────────────

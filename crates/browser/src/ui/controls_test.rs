@@ -1094,8 +1094,38 @@ async fn export_restored_session(mut state: Signal<State>) {
     .await
     .expect("two restored windows for export");
     assert!(state.read().tabs.active().suspended);
-    until(&win,"(q('.transfer-input').value='second password',q('.transfer-input').dispatchEvent(new Event('input',{bubbles:true})))").await;
+    // A competing edit must abort the restart without replacing the user's
+    // previous archive. Wait for the export to actually acquire its guard.
+    let archive = desktop.db.root.join("snapshot.bun");
+    std::fs::write(&archive, b"previous archive").unwrap();
+    until(&win,"(q('.transfer-input').value='first attempt',q('.transfer-input').dispatchEvent(new Event('input',{bubbles:true})))").await;
     click(&win, ".export-snapshot").await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while desktop.transferring.try_lock().is_ok() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("snapshot export started");
+    desktop.db.put("concurrent_edit", &true).unwrap();
+    until(
+        &win,
+        "q('.transfer-error')?.textContent.includes('profile changed')",
+    )
+    .await;
+    assert!(
+        std::fs::read(&archive).unwrap() == b"previous archive",
+        "failed export overwrote the previous snapshot"
+    );
+    assert!(desktop
+        .db
+        .get::<Vec<u8>>("resume_transfer")
+        .unwrap()
+        .is_none());
+    until(&win,"(q('.transfer-input').value='second password',q('.transfer-input').dispatchEvent(new Event('input',{bubbles:true})))").await;
+    until(&win, "!q('.export-snapshot').disabled").await;
+    click(&win, ".export-snapshot").await;
+    until(&win, "!q('.transfer-error')").await;
     until(&win, "q('.transfer-error') || q('.transfer-banner.ok')").await;
     panic!("export did not restart Bun");
 }

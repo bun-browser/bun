@@ -387,6 +387,10 @@ impl Profile {
         use bun_transfer::{
             export_key_with_bookmarks, export_snapshot, unix_now, StorageFile, LIBRARY_DIR,
         };
+        ensure!(
+            session.windows.len() <= 16 && session.windows.iter().all(|w| w.tabs.len() <= 500),
+            "current session is too large to restore"
+        );
         let settings = self.settings()?;
         let bookmarks = serde_json::to_vec(&self.bookmarks()?)?;
         let version = env!("CARGO_PKG_VERSION");
@@ -465,10 +469,22 @@ impl Profile {
         Ok((session, sites))
     }
 
-    pub(crate) fn restart_after_export(&self, revision: Revision, digest: &[u8]) -> Result<()> {
+    pub(crate) fn finish_export(
+        &self,
+        revision: Revision,
+        staged: tempfile::NamedTempFile,
+        path: &Path,
+        restart: Option<&[u8]>,
+    ) -> Result<()> {
+        // Encryption, file I/O and child preparation can take several seconds.
+        // Keep the previous archive in place until the profile is revalidated.
         let tx = self.snapshot_transaction(revision)?;
-        write(&tx, "resume_transfer", &digest)?;
-        Ok(tx.commit()?)
+        if let Some(digest) = restart {
+            write(&tx, "resume_transfer", &digest)?;
+        }
+        staged.persist(path).context("could not save the export")?;
+        tx.commit()
+            .context("export saved but the profile transaction failed")
     }
 
     /// Only the pipe contents authorized by the last committed snapshot
@@ -491,10 +507,6 @@ impl Profile {
         sites: &SiteData,
         password: &str,
     ) -> Result<PendingBackup> {
-        ensure!(
-            session.windows.len() <= 16 && session.windows.iter().all(|w| w.tabs.len() <= 500),
-            "current session is too large to restore from a backup"
-        );
         let bytes = self.export_with_sites(session, true, Some(password), sites)?;
         self.write_backup(&bytes)
     }
@@ -868,6 +880,19 @@ fn insert_visit(db: &Connection, entry: &HistoryEntry) -> Result<()> {
 
 #[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
 #[test]
+fn export_refuses_a_session_that_cannot_be_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Profile::open(dir.path()).unwrap();
+    let session = Session {
+        version: Session::VERSION,
+        windows: vec![Default::default(); 17],
+    };
+    assert!(db.export_bundle(&session, false, None).is_err());
+    assert!(db.export_bundle(&session, true, Some("fixture")).is_err());
+}
+
+#[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[test]
 fn changes_during_snapshot_backup_prevent_replacement() {
     let dir = tempfile::tempdir().unwrap();
     let db = Profile::open(dir.path()).unwrap();
@@ -897,8 +922,20 @@ fn snapshot_restart_only_accepts_the_committed_data_once() {
     let db = Profile::open(dir.path()).unwrap();
     let packet = b"fixture: approved data";
     assert!(db.consume_restart(packet).is_err());
-    db.restart_after_export(db.revision().unwrap(), &checksum(packet))
-        .unwrap();
+    let target = dir.path().join("archive.bun");
+    let publish = || {
+        db.finish_export(
+            db.revision().unwrap(),
+            bun_transfer::stage_file(&target, b"archive").unwrap(),
+            &target,
+            Some(&checksum(packet)),
+        )
+    };
+    std::fs::create_dir(&target).unwrap();
+    assert!(publish().is_err());
+    assert!(db.consume_restart(packet).is_err());
+    std::fs::remove_dir(&target).unwrap();
+    publish().unwrap();
     assert!(db.consume_restart(b"other data").is_err());
     drop(db);
     let db = Profile::open(dir.path()).unwrap();
