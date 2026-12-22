@@ -11,24 +11,29 @@ use bun_core::{
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 
-impl State {
-    fn start_drag(&self, e: MouseEvent) {
+// Creating a child WebView can pump pointer events while the window state is
+// mutably borrowed. Title-bar gestures need only their own starting point.
+#[derive(Clone, Copy)]
+struct WindowDrag(Signal<Option<(f64, f64)>>);
+
+impl WindowDrag {
+    fn start(mut self, e: MouseEvent) {
         let p = e.client_coordinates();
-        self.drag_origin
+        self.0
             .set((e.trigger_button() == Some(MouseButton::Primary)).then_some((p.x, p.y)));
     }
 
-    fn move_window(&self, e: PointerEvent) {
-        let Some((x, y)) = self.drag_origin.get() else {
+    fn move_window(mut self, e: PointerEvent, window: &super::DesktopContext) {
+        let Some((x, y)) = *self.0.peek() else {
             return;
         };
         // Starting the native move loop on mouse-down consumes double-clicks.
         let p = e.client_coordinates();
         if !e.held_buttons().contains(MouseButton::Primary) {
-            self.drag_origin.set(None);
+            self.0.set(None);
         } else if (p.x - x).hypot(p.y - y) >= 5. {
-            self.drag_origin.set(None);
-            self.window.drag();
+            self.0.set(None);
+            window.drag();
         }
     }
 }
@@ -41,6 +46,8 @@ fn StyleSheet() -> Element {
 #[component]
 pub(super) fn Shell() -> Element {
     let mut state = use_context::<Signal<State>>();
+    let mut mover = use_context_provider(|| WindowDrag(Signal::new(None)));
+    let window = dioxus_desktop::use_window();
     let ui = state.read();
     let l = ui.lang;
     let prefs = &ui.settings.ui;
@@ -68,9 +75,11 @@ pub(super) fn Shell() -> Element {
                     state.write().shortcut(cmd);
                 }
             },
-            onpointermove:move |e|if dragging {state.write().drag(e.client_coordinates().x);}else{state.read().move_window(e);},
-            onpointerup:move |_|if dragging {state.write().end_resize();}else{state.read().drag_origin.set(None);},
-            onpointercancel:move |_|if dragging {state.write().end_resize();}else{state.read().drag_origin.set(None);},
+            onpointermove:move |e|if dragging {
+                if let Ok(mut ui)=state.try_write(){ui.drag(e.client_coordinates().x);}
+            }else{mover.move_window(e,&window);},
+            onpointerup:move |_|if dragging {state.write().end_resize();}else{mover.0.set(None);},
+            onpointercancel:move |_|if dragging {state.write().end_resize();}else{mover.0.set(None);},
             div {class:"shell {side}",class:if prefs.always_show_tab_close {"always-close"},
                 class:if prefs.sidebar_side!=SidebarSide::Top && prefs.sidebar_width<240 {"narrow"},
                 class:if ui.fullscreen {"fullscreen"},class:if dragging {"resizing"},
@@ -117,7 +126,7 @@ pub(super) fn Shell() -> Element {
                         if ui.panel==Panel::Find {FindBar {}}
                     }
                 }
-                div {class:"window-controls",onmousedown:move |e|state.read().start_drag(e),
+                div {class:"window-controls",onmousedown:move |e|mover.start(e),
                     ondoubleclick:move |_|state.read().window.toggle_maximized(),
                     for (name,title) in [("minimize","Minimize"),("maximize","Maximize"),("close","Close")] {
                         button {class:"win-btn",class:if name=="close" {"close"},title:l.t(title),aria_label:l.t(title),
@@ -211,6 +220,7 @@ impl DropZone {
 #[component]
 fn Sidebar() -> Element {
     let mut state = use_context::<Signal<State>>();
+    let mover = use_context::<WindowDrag>();
     let mut source = use_signal(|| None::<TabId>);
     let mut target = use_signal(|| None::<(TabId, DropZone)>);
     let mut strip = use_signal(|| None::<std::rc::Rc<MountedData>>);
@@ -229,7 +239,7 @@ fn Sidebar() -> Element {
     };
     rsx! {
         aside {class:"sidebar",
-            div {class:"brand-row", onmousedown:move |e|state.read().start_drag(e),ondoubleclick:move |_|state.read().window.toggle_maximized(),
+            div {class:"brand-row", onmousedown:move |e|mover.start(e),ondoubleclick:move |_|state.read().window.toggle_maximized(),
                 div {class:"brand",
                     img {class:"brand-icon",src:theme::ICON.as_str(),alt:"",draggable:"false"}
                     span {class:"brand-name","Bun"}
@@ -240,7 +250,7 @@ fn Sidebar() -> Element {
             div {class:"section-label","{l.t(\"Tabs\")}"}
             div {class:"tabs",class:if strip_drop() {"strip-drop"},role:"tablist",aria_label:l.t("Open tabs"),
                 onmounted:move |e|strip.set(Some(e.data())),
-                onmousedown:move |e|state.read().start_drag(e),
+                onmousedown:move |e|mover.start(e),
                 ondoubleclick:move |_|state.read().window.toggle_maximized(),
                 ondragover:move |e|if source().is_some(){
                     e.prevent_default();
@@ -317,7 +327,7 @@ fn Sidebar() -> Element {
                     }
                 }
             }
-            div {class:"sidebar-spacer",onmousedown:move |e|state.read().start_drag(e)}
+            div {class:"sidebar-spacer",onmousedown:move |e|mover.start(e)}
             if !top && prefs.show_new_tab_button && prefs.new_tab_button_bottom {NewTab {bottom:true}}
             if !top || prefs.sidebar_shield_widget {
                 div {class:"sidebar-footer",
@@ -406,6 +416,7 @@ fn Corners(top: bool) -> Element {
 #[component]
 fn Toolbar() -> Element {
     let mut state = use_context::<Signal<State>>();
+    let mover = use_context::<WindowDrag>();
     let mut draft = use_signal(|| None::<(TabId, String)>);
     let ui = state.read();
     let l = ui.lang;
@@ -425,7 +436,7 @@ fn Toolbar() -> Element {
     let saved = ui.bookmarks.contains(&tab.url);
     let blocked = ui.blocked();
     rsx! {
-        div {class:"toolbar",onmousedown:move |e|state.read().start_drag(e),ondoubleclick:move |_|state.read().window.toggle_maximized(),
+        div {class:"toolbar",onmousedown:move |e|mover.start(e),ondoubleclick:move |_|state.read().window.toggle_maximized(),
             div {class:"nav-group",onmousedown:move |e|e.stop_propagation(),ondoubleclick:move |e|e.stop_propagation(),
                 if ui.settings.ui.sidebar_side==SidebarSide::Top {Corners {top:true}}
                 for (key,icon,title) in [(Shortcut::Back,"back","Back"),(Shortcut::Forward,"forward","Forward")] {
