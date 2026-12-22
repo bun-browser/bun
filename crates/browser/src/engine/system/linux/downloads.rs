@@ -8,6 +8,37 @@ use webkit2gtk::{
 
 pub(super) type Owners = Rc<RefCell<HashMap<u64, (ViewId, WeakUnboundedSender<Event>)>>>;
 
+pub(super) fn navigation_policy(page: &webkit2gtk::WebView) {
+    use gtk::glib::Cast;
+    use webkit2gtk::{
+        NavigationPolicyDecision, NavigationPolicyDecisionExt, PolicyDecisionExt,
+        PolicyDecisionType,
+    };
+    page.connect_decide_policy(|_, decision, kind| {
+        if kind != PolicyDecisionType::NavigationAction {
+            return false;
+        }
+        let uri = decision
+            .dynamic_cast_ref::<NavigationPolicyDecision>()
+            .and_then(|d| d.navigation_action())
+            .and_then(|a| a.request())
+            .and_then(|r| r.uri());
+        if let Some(url) = uri {
+            if bun_automation::web_url(&url).is_ok() {
+                return false;
+            }
+            // A blob may only become a download, never a document with
+            // the old tab's URL. The originating WebView resolves its data.
+            if url.starts_with("blob:") && crate::download::validate_url(&url).is_ok() {
+                decision.download();
+                return true;
+            }
+        }
+        decision.ignore();
+        true
+    });
+}
+
 pub(super) fn install(context: &WebContext, owners: Owners) {
     context.connect_download_started(move |_, download| {
         let owner = download.web_view().and_then(|v| {

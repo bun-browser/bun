@@ -118,7 +118,7 @@ impl PageProfile {
             writes: RefCell::default(),
             live: RefCell::default(),
             #[cfg(target_os = "linux")]
-            linux: platform::Shared::default(),
+            linux: platform::Shared::new(ephemeral),
             #[cfg(target_os = "macos")]
             store_id,
             ephemeral,
@@ -327,17 +327,27 @@ impl Renderer for SystemRenderer {
         });
         let blocked = Arc::new(AtomicUsize::new(0));
         let count = blocked.clone();
-        let builder = WebViewBuilder::new_with_web_context(context)
-            .with_bounds(bounds(area))
-            // WebKitGTK otherwise creates one private context *per tab*.
-            // On Linux the entire data and cache roots live in our private
-            // directory, with a single context shared between all windows.
-            .with_incognito(profile.ephemeral && !cfg!(target_os = "linux"))
-            .with_autoplay(false)
-            .with_clipboard(false)
-            .with_devtools(false)
-            .with_focused(false)
-            .with_navigation_handler(|url| web_url(&url).is_ok())
+        // Wry defaults to accepting downloads. On GTK that installs the first
+        // decide-destination handler and saves files before Bun can veto them.
+        // Leave destination selection to the platform handlers below.
+        let builder = WebViewBuilder::new_with_attributes(wry::WebViewAttributes {
+            context: Some(context),
+            download_started_handler: None,
+            ..Default::default()
+        })
+        .with_bounds(bounds(area))
+        // WebKitGTK otherwise creates one private context *per tab*.
+        // On Linux the entire data and cache roots live in our private
+        // directory, with a single context shared between all windows.
+        .with_incognito(profile.ephemeral && !cfg!(target_os = "linux"))
+        .with_autoplay(false)
+        .with_clipboard(false)
+        .with_devtools(false)
+        .with_focused(false);
+        // GTK also routes download links through the navigation policy.
+        #[cfg(not(target_os = "linux"))]
+        let builder = builder.with_navigation_handler(|url| web_url(&url).is_ok());
+        let builder = builder
             .with_document_title_changed_handler(move |title| {
                 let _ = titles.send(Event::Title(view, title.chars().take(512).collect()));
             })

@@ -36,6 +36,20 @@ impl Client {
         let exe = std::env::var_os("BUN_TEST_BINARY")
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_bun-browser").into());
         let mut cmd = Command::new(exe);
+        #[cfg(target_os = "linux")]
+        {
+            // Wry can save a download before Bun ever receives the event.
+            // Isolate both its XDG destination and its working-directory fallback.
+            let downloads = temp.path().join("Downloads");
+            std::fs::create_dir(&downloads).unwrap();
+            std::fs::write(
+                temp.path().join("user-dirs.dirs"),
+                format!("XDG_DOWNLOAD_DIR=\"{}\"\n", downloads.display()),
+            )
+            .unwrap();
+            cmd.env("XDG_CONFIG_HOME", temp.path())
+                .current_dir(&downloads);
+        }
         if let Some(dir) = root {
             cmd.arg("--profile-dir").arg(dir);
         } else {
@@ -147,6 +161,15 @@ impl Client {
             .unwrap()
             .unwrap();
         assert!(exit.success(), "{exit}");
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            std::fs::read_dir(self.temp.path().join("Downloads"))
+                .unwrap()
+                .next()
+                .map(|entry| entry.unwrap().file_name()),
+            None,
+            "an MCP session saved a page download"
+        );
         assert!(
             !self
                 .temp

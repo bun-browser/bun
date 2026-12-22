@@ -2,7 +2,8 @@ use super::*;
 use dioxus_desktop::wry::{WebViewBuilderExtUnix, WebViewExtUnix};
 use gtk::prelude::*;
 use webkit2gtk::{
-    LoadEvent, PermissionRequestExt, SettingsExt, SnapshotOptions, SnapshotRegion, WebViewExt,
+    CacheModel, LoadEvent, PermissionRequestExt, SettingsExt, SnapshotOptions, SnapshotRegion,
+    WebContextExt, WebViewExt,
 };
 
 #[path = "linux/downloads.rs"]
@@ -12,15 +13,29 @@ mod gtk_filter;
 
 pub(super) type Parent = gtk::Fixed;
 
-#[derive(Default)]
 pub(super) struct Shared {
     filter: std::cell::OnceCell<gtk_filter::Filter>,
     owners: downloads::Owners,
+    ephemeral: bool,
+}
+
+impl Shared {
+    pub fn new(ephemeral: bool) -> Self {
+        Self {
+            filter: std::cell::OnceCell::new(),
+            owners: downloads::Owners::default(),
+            ephemeral,
+        }
+    }
 }
 
 pub(super) fn parent(window: &DesktopContext) -> Result<Parent> {
     // Use real GTK children, so page positioning also works without XEmbed.
     let shell = window.webview.webview();
+    // The shell displays a single local document.
+    if let Some(context) = WebViewExt::context(&shell) {
+        context.set_cache_model(CacheModel::DocumentViewer);
+    }
     let container = shell
         .parent()
         .context("missing GTK parent")?
@@ -58,12 +73,18 @@ pub(super) fn build<'a>(
     };
     let web = builder.build_gtk(parent)?;
     let native = web.webview();
+    downloads::navigation_policy(&native);
     if let Some(filter) = filter {
-        use webkit2gtk::{WebContextExt, WebsiteDataManagerExt};
+        use webkit2gtk::WebsiteDataManagerExt;
         let _ = shared.filter.set(filter);
         // On GTK the download signal belongs to the entire context. Connecting
         // one handler per tab would prompt multiple times for the same file.
         let context = WebViewExt::context(&native).context("missing content context")?;
+        if shared.ephemeral {
+            // WebKit's network process can outlive the window. Avoid late
+            // writes of HTTP cache records into a removed temporary profile.
+            context.set_cache_model(CacheModel::DocumentViewer);
+        }
         if let Some(base) = context
             .website_data_manager()
             .and_then(|m| m.base_data_directory())
