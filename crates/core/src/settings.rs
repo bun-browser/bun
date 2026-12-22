@@ -45,7 +45,7 @@ pub enum PastelMode {
 /// Default accent color (soft periwinkle blue).
 pub const DEFAULT_ACCENT_COLOR: &str = "#9db8ff";
 
-/// Default UI language: follow the operating system / Chromium locale.
+/// Default UI language: follow the operating system locale.
 pub const DEFAULT_LANGUAGE: &str = "system";
 
 /// The 30 supported UI/documentation locales (the 30 most widely used
@@ -290,8 +290,7 @@ pub struct NetworkSettings {
     pub doh_url: String,
     /// Never fall back to system DNS when DoH fails/returns an error.
     pub doh_strict: bool,
-    /// Route all browser and internal traffic through the bundled Tor helper
-    /// (IP hiding, kill switch: no direct connections while enabled).
+    /// Ask the content WebView and native HTTP client to use local Tor SOCKS5.
     pub tor_enabled: bool,
 }
 

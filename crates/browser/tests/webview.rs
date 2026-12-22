@@ -75,23 +75,35 @@ impl Client {
     }
 
     async fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.send(method, params).await;
+        self.receive(id).await
+    }
+
+    async fn send(&mut self, method: &str, params: Value) -> u64 {
         self.seq += 1;
         let packet = json!({"jsonrpc":"2.0","id":self.seq,"method":method,"params":params});
         self.stdin
             .write_all(format!("{packet}\n").as_bytes())
             .await
             .unwrap();
+        self.seq
+    }
+
+    async fn receive(&mut self, id: u64) -> Value {
         let msg = timeout(Duration::from_secs(100), self.stdout.next_line())
             .await
-            .unwrap_or_else(|_| panic!("timed out: {packet}"))
+            .unwrap_or_else(|_| panic!("timed out: request {id}"))
             .unwrap()
             .unwrap_or_else(|| {
-                panic!("unexpected EOF: {packet}, exit {:?}", self.child.try_wait())
+                panic!(
+                    "unexpected EOF: request {id}, exit {:?}",
+                    self.child.try_wait()
+                )
             });
         let resp: Value = serde_json::from_str(&msg)
             .unwrap_or_else(|_| panic!("non-MCP output on stdout: {msg}"));
-        assert_eq!(resp["id"], self.seq, "{resp}");
-        assert!(resp.get("error").is_none(), "{packet} -> {resp}");
+        assert_eq!(resp["id"], id, "{resp}");
+        assert!(resp.get("error").is_none(), "request {id} -> {resp}");
         resp["result"].clone()
     }
 
@@ -131,6 +143,58 @@ impl Client {
             "temporary WebView profile was left behind"
         );
     }
+}
+
+#[tokio::test]
+async fn commands_during_navigation_cannot_run_in_the_next_document() {
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/pending", origin.local_addr().unwrap());
+    let mut client = Client::start().await;
+    client.tabs().await;
+    let pending = client
+        .send(
+            "tools/call",
+            json!({"name":"open_url","arguments":{"url":url}}),
+        )
+        .await;
+    // Hold the first response until both commands return. Wry can otherwise
+    // queue a script without its callback and execute it in a different page.
+    let (mut socket, _) = timeout(Duration::from_secs(60), origin.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut request = String::new();
+    BufReader::new(&mut socket)
+        .read_line(&mut request)
+        .await
+        .unwrap();
+    assert!(request.starts_with("GET /pending "));
+    for (name, args) in [
+        (
+            "execute_js",
+            json!({"expression":"window.unexpected = true"}),
+        ),
+        ("screenshot", json!({})),
+    ] {
+        let response = client.call(name, args).await;
+        assert_eq!(response["isError"], true, "{name}");
+        assert!(
+            response["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("loading"),
+            "{response}"
+        );
+    }
+    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 9\r\nConnection: close\r\n\r\n<p>ok</p>").await.unwrap();
+    assert_eq!(client.receive(pending).await["isError"], false);
+    assert_eq!(
+        client
+            .text("execute_js", json!({"expression":"!!window.unexpected"}))
+            .await,
+        "false"
+    );
+    client.finish().await;
 }
 
 #[tokio::test]
@@ -174,6 +238,267 @@ async fn fixture() -> String {
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
     base
+}
+
+#[tokio::test]
+async fn request_policy_is_enforced_on_the_first_navigation() {
+    use axum::http::HeaderMap;
+    use bun_browser::profile::Profile;
+    use bun_core::settings::Settings;
+    use std::sync::{Arc, Mutex};
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let requests = seen.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = Router::new()
+        .route("/page", get(|| async { Html(
+            "<!doctype html><title>Policy</title><script src=\"/ads/cbr.js\"></script><script src=\"/bun-deny.js\"></script><script src=\"/bun-allow.js\"></script><p id=\"loaded\">Ready</p>"
+        )}))
+        .fallback(get(move |uri:axum::http::Uri, headers:HeaderMap| {
+            let requests=requests.clone();
+            async move {
+                requests.lock().unwrap().push((uri.path().to_owned(),headers));
+                ([("content-type","text/javascript")],"window.fromServer = true;")
+            }
+        }));
+    tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let db = Profile::open(dir.path()).unwrap();
+    db.save_settings(&Settings {
+        custom_filters: "/bun-deny.js$script".into(),
+        send_dnt: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let mut client = Client::with_profile(Some(dir.path())).await;
+    client
+        .text("open_url", json!({"url":format!("{base}/page")}))
+        .await;
+    client.text("wait_for", json!({"selector":"#loaded"})).await;
+    client.finish().await;
+    let requests = seen.lock().unwrap();
+    assert!(
+        !requests.iter().any(|(path, _)| path == "/ads/cbr.js"),
+        "EasyList was not active when the first document loaded"
+    );
+    assert!(
+        !requests.iter().any(|(path, _)| path == "/bun-deny.js"),
+        "blocked script reached origin"
+    );
+    let (_, headers) = requests
+        .iter()
+        .find(|(path, _)| path == "/bun-allow.js")
+        .expect("allowed script was lost");
+    assert_eq!(headers.get("DNT").unwrap(), "1");
+    assert_eq!(headers.get("Sec-GPC").unwrap(), "1");
+}
+
+#[tokio::test]
+async fn third_party_frames_cannot_read_or_send_first_party_cookies() {
+    check_frame_cookies(true).await;
+}
+
+#[tokio::test]
+async fn third_party_cookie_fixture_is_visible_when_protection_is_off() {
+    check_frame_cookies(false).await;
+}
+
+async fn check_frame_cookies(restrict: bool) {
+    use axum::http::HeaderMap;
+    use bun_browser::profile::Profile;
+    use bun_core::settings::Settings;
+    use std::sync::{Arc, Mutex};
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = origin.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let server=Router::new()
+        .route("/set",get(||async{Html("<p>First party</p>")}))
+        .route("/third",get(move ||async move {Html(format!(
+            "<script>window.onmessage=e=>document.body.textContent='result:'+e.data;</script><iframe src='http://localhost:{port}/frame'></iframe>"
+        ))}))
+        .route("/frame",get(move |headers:HeaderMap|{
+            let record=record.clone();
+            async move {
+                record.lock().unwrap().push(headers);
+                Html("<script>parent.postMessage(document.cookie,'*')</script>")
+            }
+        }));
+    tokio::spawn(async move { axum::serve(origin, server).await.unwrap() });
+    let root = tempfile::tempdir().unwrap();
+    Profile::open(root.path())
+        .unwrap()
+        .save_settings(&Settings {
+            block_third_party_cookies: restrict,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut client = Client::with_profile(Some(root.path())).await;
+    client
+        .text(
+            "open_url",
+            json!({"url":format!("http://localhost:{port}/set")}),
+        )
+        .await;
+    // On HTTP localhost WebKitGTK rejects Secure cookies, whereas WebView2
+    // requires Secure for SameSite=None. Check both first-party acceptance
+    // and the unprotected cross-site control on each engine.
+    let secure = if cfg!(windows) { " Secure;" } else { "" };
+    let cookie = client
+        .text(
+            "execute_js",
+            json!({"expression":format!(
+                "(document.cookie='fixture=private; SameSite=None;{secure} Path=/',document.cookie)"
+            )}),
+        )
+        .await;
+    assert!(
+        cookie.contains("fixture=private"),
+        "first party: {cookie:?}"
+    );
+    client
+        .text(
+            "open_url",
+            json!({"url":format!("http://127.0.0.1:{port}/third")}),
+        )
+        .await;
+    client.text("wait_for", json!({"text":"result:"})).await;
+    let response = client.text("get_text", json!({})).await;
+    assert_eq!(
+        response.contains("fixture=private"),
+        !restrict,
+        "unexpected third-party document.cookie with restriction={restrict}: {response}"
+    );
+    client.finish().await;
+    let seen = seen.lock().unwrap();
+    assert!(!seen.is_empty());
+    for headers in seen.iter() {
+        let cookie = headers.get("cookie").map(|h| h.to_str().unwrap());
+        assert_eq!(
+            cookie,
+            (!restrict).then_some("fixture=private"),
+            "unexpected iframe Cookie header with restriction={restrict}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn webview_does_not_fall_back_to_system_dns_in_strict_mode() {
+    use bun_browser::profile::Profile;
+    use bun_core::settings::{DohProvider, NetworkSettings, Settings};
+    let dir = tempfile::tempdir().unwrap();
+    let db = Profile::open(dir.path()).unwrap();
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = origin.local_addr().unwrap().port();
+    let resolver = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let doh_url = format!("https://{}/dns-query", resolver.local_addr().unwrap());
+    db.save_settings(&Settings {
+        network: NetworkSettings {
+            doh_enabled: true,
+            doh_strict: true,
+            doh_provider: DohProvider::Custom,
+            doh_url,
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    let mut client = Client::with_profile(Some(dir.path())).await;
+    let response = {
+        let request = client.call(
+            "open_url",
+            json!({"url":format!("http://localhost:{port}/probe")}),
+        );
+        tokio::pin!(request);
+        let mut attempted = false;
+        let response = loop {
+            tokio::select! {
+                res = &mut request => break res,
+                _ = origin.accept() => panic!("WebView bypassed strict DNS"),
+                connection = resolver.accept() => {
+                    drop(connection.unwrap());
+                    attempted = true;
+                }
+            }
+        };
+        assert!(attempted, "the WebView never used the configured DoH route");
+        response
+    };
+    assert_eq!(response["isError"], true, "{response}");
+    client.finish().await;
+}
+
+#[tokio::test]
+async fn webview_uses_local_socks_even_for_loopback_and_stops_on_failure() {
+    use bun_browser::profile::Profile;
+    use bun_core::settings::{NetworkSettings, Settings};
+    use tokio::io::AsyncReadExt;
+    // Never use an existing Tor service. This test owns both endpoints.
+    let proxy = TcpListener::bind("127.0.0.1:9050")
+        .await
+        .expect("test needs free loopback port 9050");
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = origin.local_addr().unwrap().port();
+    let dir = tempfile::tempdir().unwrap();
+    Profile::open(dir.path())
+        .unwrap()
+        .save_settings(&Settings {
+            network: NetworkSettings {
+                tor_enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    let mut client = Client::with_profile(Some(dir.path())).await;
+    let server = async {
+        let (mut socket, _) = proxy.accept().await.unwrap();
+        assert_eq!(socket.read_u8().await.unwrap(), 5);
+        let mut methods = vec![0; socket.read_u8().await.unwrap() as usize];
+        socket.read_exact(&mut methods).await.unwrap();
+        assert!(methods.contains(&0));
+        socket.write_all(&[5, 0]).await.unwrap();
+        let mut header = [0; 4];
+        socket.read_exact(&mut header).await.unwrap();
+        assert_eq!(header[..3], [5, 1, 0]);
+        match header[3] {
+            1 => assert_eq!(socket.read_u32().await.unwrap(), 0x7f000001),
+            3 => {
+                let mut host = vec![0; socket.read_u8().await.unwrap() as usize];
+                socket.read_exact(&mut host).await.unwrap();
+                assert_eq!(host, b"127.0.0.1");
+            }
+            other => panic!("unexpected SOCKS address type: {other}"),
+        }
+        assert_eq!(socket.read_u16().await.unwrap(), port);
+        socket
+            .write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0])
+            .await
+            .unwrap();
+        let mut request = String::new();
+        BufReader::new(&mut socket)
+            .read_line(&mut request)
+            .await
+            .unwrap();
+        assert!(request.starts_with("GET /route "));
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 12\r\nConnection: close\r\n\r\n<p>proxy</p>").await.unwrap();
+    };
+    let url = format!("http://127.0.0.1:{port}/route");
+    tokio::select! {
+        _ = origin.accept() => panic!("WebView bypassed SOCKS"),
+        result = timeout(Duration::from_secs(65), async {
+            tokio::join!(server, client.text("open_url", json!({"url":url})))
+        }) => { result.unwrap(); }
+    };
+    assert_eq!(client.text("get_text", json!({})).await.trim(), "proxy");
+    drop(proxy);
+    tokio::select! {
+        _ = origin.accept() => panic!("direct fallback after SOCKS shutdown"),
+        response = client.call("open_url",json!({"url":format!("{url}-offline")})) => {
+            assert_eq!(response["isError"], true, "{response}");
+        }
+    }
+    client.finish().await;
 }
 
 #[tokio::test]
@@ -271,11 +596,21 @@ async fn all_tools_control_live_webview_tabs() {
     client.text("reload", json!({})).await;
     client.text("stop", json!({})).await;
     client
+        .text(
+            "execute_js",
+            json!({"expression":"document.cookie='fixture=shared; Path=/'"}),
+        )
+        .await;
+    client
         .text("new_tab", json!({"url":format!("{base}/one")}))
         .await;
     let tabs = client.tabs().await;
     assert_eq!(tabs.len(), 2);
     assert_eq!(tabs[1]["active"], true);
+    assert!(client
+        .text("execute_js", json!({"expression":"document.cookie"}))
+        .await
+        .contains("fixture=shared"));
     assert_eq!(
         client.text("get_text", json!({"tab_id":one})).await.trim(),
         "Second page"
@@ -287,5 +622,13 @@ async fn all_tools_control_live_webview_tabs() {
         .await;
     client.text("close_tab", json!({"tab_id":one})).await;
     assert_eq!(client.tabs().await[0]["url"], "bun://newtab");
+    let unused = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let unreachable = format!("http://{}/closed", unused.local_addr().unwrap());
+    drop(unused);
+    let failed = client.call("open_url", json!({"url":unreachable})).await;
+    assert_eq!(
+        failed["isError"], true,
+        "failed native navigation: {failed}"
+    );
     client.finish().await;
 }

@@ -10,13 +10,16 @@ use tokio::sync::broadcast;
 pub(super) enum Change {
     Preferences,
     Bookmarks,
+    Extensions,
     History,
-    Downloads,
 }
 
 pub(super) struct Desktop {
     pub db: Profile,
     pub service: LocalService,
+    pub downloads: crate::download::Manager,
+    pub pages: Rc<crate::engine::PageProfile>,
+    pub route: crate::network::Route,
     pub ephemeral: bool,
     pub automated: bool,
     pub changes: broadcast::Sender<(WindowId, Change)>,
@@ -25,9 +28,25 @@ pub(super) struct Desktop {
 }
 
 impl Desktop {
-    pub fn new(db: Profile, service: LocalService, ephemeral: bool, automated: bool) -> Rc<Self> {
+    pub fn new(
+        db: Profile,
+        service: LocalService,
+        ephemeral: bool,
+        automated: bool,
+    ) -> Result<Rc<Self>> {
         let (changes, _) = broadcast::channel(24);
-        Rc::new(Self {
+        let settings = db.settings()?;
+        let route = crate::network::Route::new(&settings.network)?;
+        let policy = crate::shield::Policy::new(&settings, db.extra_lists(&settings)?);
+        Ok(Rc::new(Self {
+            pages: crate::engine::PageProfile::new(
+                db.root.join("web"),
+                ephemeral,
+                policy,
+                route.port(),
+            ),
+            route,
+            downloads: crate::download::Manager::new(db.downloads()?),
             db,
             service,
             ephemeral,
@@ -35,7 +54,7 @@ impl Desktop {
             changes,
             windows: RefCell::default(),
             quitting: Cell::new(false),
-        })
+        }))
     }
 
     pub fn new_window(self: &Rc<Self>, window: &DesktopContext, saved: SessionWindow) {
@@ -67,6 +86,19 @@ impl Desktop {
     pub fn quit(&self, window: &DesktopContext) {
         self.quitting.set(true);
         for &(id, _) in self.windows.borrow().iter() {
+            window.close_window(id);
+        }
+    }
+
+    pub fn close_others(&self, window: &DesktopContext) {
+        let ids = self
+            .windows
+            .borrow()
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| *id != window.id())
+            .collect::<Vec<_>>();
+        for id in ids {
             window.close_window(id);
         }
     }
@@ -124,15 +156,22 @@ impl State {
         match change {
             Change::Preferences => {
                 self.settings = db.settings()?;
-                self.resize();
+                self.apply_preferences();
             }
             Change::Bookmarks => self.bookmarks = db.bookmarks()?,
+            Change::Extensions => {
+                if matches!(self.panel, super::Panel::Popup(_)) {
+                    // The other window may have removed or reordered the rows.
+                    self.popup.close();
+                    self.show(super::Panel::None);
+                }
+                self.extensions = self.desktop.db.get("extensions")?.unwrap_or_default();
+            }
             Change::History => {
-                if !self.history.is_empty() {
+                if self.panel == super::Panel::History {
                     self.history = db.history(4000)?;
                 }
             }
-            Change::Downloads => self.downloads = db.downloads()?,
         }
         Ok(())
     }

@@ -43,7 +43,7 @@ fn sqlite_imports_a_legacy_profile_once_and_persists_edits() -> anyhow::Result<(
         visited_at: 12,
     };
     db.visit(&visit)?;
-    assert_eq!(db.history(1)?, [visit.clone()]);
+    assert_eq!(db.history(1)?.as_slice(), std::slice::from_ref(&visit));
     db.delete_visit(&visit)?;
     db.save_settings(&Settings {
         language: "ja".into(),

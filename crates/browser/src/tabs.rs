@@ -13,12 +13,13 @@ use std::time::{Duration, Instant};
 
 struct Live {
     view: ViewId,
-    page: Box<dyn Page>,
+    page: std::rc::Rc<dyn Page>,
     last_bounds: Option<Rect>,
 }
 
 struct Entry {
     info: Tab,
+    icon: Option<String>,
     live: Option<Live>,
     pending: Option<Reply>,
     last_used: Instant,
@@ -36,6 +37,7 @@ impl Entry {
                 loading: false,
             },
             live: None,
+            icon: None,
             pending: None,
             last_used: Instant::now(),
         }
@@ -108,6 +110,66 @@ impl Tabs {
             .info
     }
 
+    pub fn active_page(&self) -> Result<&dyn Page> {
+        self.entries[self.index(self.active)?].page()
+    }
+
+    pub fn active_icon(&self) -> Option<&str> {
+        self.entries
+            .get(self.index(self.active).ok()?)?
+            .icon
+            .as_deref()
+    }
+
+    pub fn favicon(&mut self, view: ViewId, url: &str, png: &[u8]) -> Option<String> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let entry = self.source(view)?;
+        if url != entry.info.url || png.len() > 96_000 || !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return None;
+        }
+        let data = format!("data:image/png;base64,{}", STANDARD.encode(png));
+        entry.icon = Some(data.clone());
+        Some(data)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn restrict_cookies(&self, enabled: bool) {
+        for live in self.entries.iter().filter_map(|entry| entry.live.as_ref()) {
+            live.page.restrict_cookies(enabled);
+        }
+    }
+
+    pub(crate) fn page_for(&self, view: ViewId) -> Option<&dyn Page> {
+        self.entries
+            .iter()
+            .filter_map(|e| e.live.as_ref())
+            .find(|l| l.view == view)
+            .map(|live| live.page.as_ref())
+    }
+
+    pub fn inject(&self, view: ViewId, script: &str) {
+        if let Some(page) = self.page_for(view) {
+            page.evaluate(script, tokio::sync::oneshot::channel().0);
+        }
+    }
+
+    pub fn active_view(&self) -> Option<ViewId> {
+        self.entries
+            .iter()
+            .find(|e| e.info.active)?
+            .live
+            .as_ref()
+            .map(|l| l.view)
+    }
+
+    pub fn visible(&self, view: ViewId) -> bool {
+        (self.active == view.tab || self.split == Some(view.tab))
+            && self
+                .entries
+                .iter()
+                .any(|e| e.live.as_ref().is_some_and(|p| p.view == view))
+    }
+
     fn index(&self, id: TabId) -> Result<usize> {
         self.entries
             .iter()
@@ -170,6 +232,9 @@ impl Tabs {
     fn mark_active(&mut self, id: TabId) {
         self.active = id;
         for entry in &mut self.entries {
+            if entry.info.active && entry.info.id != id {
+                entry.last_used = Instant::now();
+            }
             entry.info.active = entry.info.id == id;
             if entry.info.active {
                 entry.last_used = Instant::now();
@@ -221,6 +286,7 @@ impl Tabs {
             entry.info.title.clone_from(&url);
             entry.info.loading = true;
         }
+        entry.icon = None;
         entry.info.url = url;
         entry.info.suspended = false;
         entry.last_used = Instant::now();
@@ -296,8 +362,8 @@ impl Tabs {
             if !entry.info.active
                 && self.split != Some(entry.info.id)
                 && !entry.info.loading
-                && entry.live.is_some()
                 && entry.last_used.elapsed() >= idle
+                && entry.live.as_ref().is_some_and(|l| !l.page.playing_audio())
             {
                 entry.live = None;
                 entry.info.suspended = true;
@@ -399,7 +465,13 @@ impl Tabs {
         let id = tab.unwrap_or(self.active);
         let result = match action {
             Action::Evaluate(_) | Action::Screenshot => {
-                match self.index(id).and_then(|i| self.entries[i].page()) {
+                match self.index(id).and_then(|i| {
+                    let entry = &self.entries[i];
+                    // WebView2 can defer evaluation until navigation finishes;
+                    // Wry on GTK can additionally discard the pending callback.
+                    ensure!(!entry.info.loading, "page is still loading");
+                    entry.page()
+                }) {
                     Ok(page) => {
                         if let Action::Evaluate(expression) = action {
                             page.evaluate(&expression, reply);
@@ -440,6 +512,7 @@ impl Tabs {
 
     pub fn started(&mut self, view: ViewId, url: String) {
         if let Some(entry) = self.source(view) {
+            entry.icon = None;
             entry.info.url = url;
             entry.info.loading = true;
         }
@@ -447,9 +520,20 @@ impl Tabs {
 
     pub fn loaded(&mut self, view: ViewId, url: String) -> Option<&Tab> {
         let entry = self.source(view)?;
+        if !entry.info.loading {
+            return None;
+        }
         entry.info.url = url;
         entry.complete(Ok(()));
         Some(&entry.info)
+    }
+
+    pub fn location(&mut self, view: ViewId, url: String) {
+        if let Some(entry) = self.source(view) {
+            entry.info.url = url;
+            // URI notifications can precede a failed load. Only a native
+            // navigation completion may resolve a pending MCP navigation.
+        }
     }
 
     pub fn failed(&mut self, view: ViewId, message: String) {

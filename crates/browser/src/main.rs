@@ -5,7 +5,7 @@ use bun_automation::{channel, web_url};
 use bun_browser::{profile::Profile, service::LocalService, ui};
 use std::path::PathBuf;
 
-const HELP: &str = "bun-browser [--ephemeral | --profile-dir DIR] [--mcp stdio | --mcp http [--port PORT]] [--] [URL]";
+const HELP: &str = "bun-browser [--ephemeral | --profile-dir DIR] [--mcp stdio | --mcp http [--port PORT]] [--] [URL]\nbun-browser --register | --set-default";
 
 #[derive(Default)]
 struct Options {
@@ -34,7 +34,7 @@ fn options() -> Result<Options> {
             "--profile-dir" if !positional => {
                 options.profile = Some(args.next().context("missing profile directory")?.into());
             }
-            "--ephemeral" if !positional => options.ephemeral = true,
+            "--ephemeral" | "--private" if !positional => options.ephemeral = true,
             "--mcp" if !positional => {
                 ensure!(options.transport.is_none(), "choose one MCP transport");
                 let mode = args.next().context("missing transport")?;
@@ -70,7 +70,26 @@ fn options() -> Result<Options> {
 }
 
 fn run() -> Result<()> {
+    if std::env::args_os().len() == 2 {
+        match std::env::args().nth(1).as_deref() {
+            Some("--register") => return bun_browser::registration::register(false),
+            Some("--set-default") => return bun_browser::registration::register(true),
+            _ => {}
+        }
+    }
     let options = options()?;
+    #[cfg(windows)]
+    if let Err(error) = wry::webview_version() {
+        const MISSING:&str="Bun requires Microsoft Edge WebView2 Runtime. Install or repair the Evergreen Runtime, then restart Bun.";
+        if options.transport.is_none() {
+            rfd::MessageDialog::new()
+                .set_title("Bun Browser")
+                .set_description(MISSING)
+                .set_level(rfd::MessageLevel::Error)
+                .show();
+        }
+        bail!("{MISSING} ({error})");
+    }
     let temp = if options.ephemeral {
         Some(tempfile::Builder::new().prefix("bun-private-").tempdir()?)
     } else {
@@ -84,6 +103,12 @@ fn run() -> Result<()> {
             .join("Bun/profiles/default"),
     };
     std::fs::create_dir_all(&root)?;
+    #[cfg(target_os = "linux")]
+    if options.ephemeral {
+        // Do this before starting GTK, WebKit or any worker threads. Wry
+        // configures the WebKit data path, but leaves its cache path to XDG.
+        std::env::set_var("XDG_CACHE_HOME", root.join("cache"));
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

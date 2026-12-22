@@ -19,6 +19,66 @@ pub struct Profile {
     pub root: PathBuf,
 }
 
+/// Never put page storage or cookie values into the shell's SQLite documents.
+#[derive(Default)]
+pub struct SiteData {
+    pub cookies: Vec<bun_transfer::StoredCookie>,
+    pub local_storage: std::collections::BTreeMap<String, Vec<(String, String)>>,
+}
+
+impl SiteData {
+    fn validate(&self) -> Result<()> {
+        ensure!(self.cookies.len() <= 20000, "too many cookies");
+        for cookie in &self.cookies {
+            ensure!(
+                !cookie.name.is_empty()
+                    && !cookie.domain.is_empty()
+                    && !cookie.domain.contains(['/', ':', '\\', '@', '\0'])
+                    && cookie.path.starts_with('/')
+                    && !cookie.path.contains('\0')
+                    && !cookie.name.contains(['\0', '\r', '\n', ';', '='])
+                    && !cookie.value.contains(['\0', '\r', '\n']),
+                "invalid snapshot cookie"
+            );
+        }
+        ensure!(self.local_storage.len() <= 500, "too many storage origins");
+        for (origin, items) in &self.local_storage {
+            web_url(origin)?;
+            ensure!(
+                url::Url::parse(origin)?.origin().ascii_serialization() == *origin,
+                "expected an HTTP(S) origin for local storage"
+            );
+            ensure!(
+                items.len() <= 10000 && serde_json::to_vec(items)?.len() <= 6_000_000,
+                "too much local storage for one origin"
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TabImport {
+    Keep,
+    Append,
+    Replace,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ImportOptions {
+    pub settings: bool,
+    pub bookmarks: bool,
+    pub tabs: TabImport,
+}
+
+impl ImportOptions {
+    pub const ALL: Self = Self {
+        settings: true,
+        bookmarks: true,
+        tabs: TabImport::Replace,
+    };
+}
+
 impl Profile {
     pub fn open(root: &Path) -> Result<Self> {
         std::fs::create_dir_all(root)?;
@@ -32,7 +92,7 @@ impl Profile {
         )?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: u32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        ensure!(version <= 1, "profile requires a newer version of Bun");
+        ensure!(version <= 2, "profile requires a newer version of Bun");
         if version == 0 {
             tx.execute_batch(
                 "CREATE TABLE documents (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -65,6 +125,31 @@ impl Profile {
             {
                 if web_url(&entry.url).is_ok() {
                     insert_visit(&tx, entry)?;
+                }
+            }
+        }
+        if version < 2 {
+            use bun_core::library::{BookmarkIcons, BOOKMARK_ICONS_FILE};
+            tx.execute_batch(
+                "CREATE TABLE icons(url TEXT PRIMARY KEY, png TEXT NOT NULL);
+                              PRAGMA user_version=2;",
+            )?;
+            let icons = BookmarkIcons::load(&root.join(BOOKMARK_ICONS_FILE));
+            let raw: String = tx.query_row(
+                "SELECT value FROM documents WHERE key='bookmarks'",
+                [],
+                |r| r.get(0),
+            )?;
+            for item in serde_json::from_str::<Bookmarks>(&raw)?.items {
+                if let Some(icon) = icons
+                    .get(&item.url)
+                    .or(item.icon.as_deref())
+                    .filter(|s| s.starts_with("data:image/png;base64,") && s.len() < 131072)
+                {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO icons VALUES(?1,?2)",
+                        params![item.url, icon],
+                    )?;
                 }
             }
         }
@@ -107,6 +192,16 @@ impl Profile {
         self.put("settings", settings)
     }
 
+    pub(crate) fn extra_lists(&self, s: &Settings) -> Result<Vec<String>> {
+        let mut lists = Vec::new();
+        for list in s.custom_lists.iter().filter(|l| l.enabled).take(16) {
+            if let Some(text) = self.get(&format!("list:{}", list.url))? {
+                lists.push(text);
+            }
+        }
+        Ok(lists)
+    }
+
     pub fn session(&self) -> Result<Option<Session>> {
         self.get("session")
     }
@@ -116,11 +211,28 @@ impl Profile {
     }
 
     pub fn bookmarks(&self) -> Result<Bookmarks> {
-        Ok(self.get("bookmarks")?.unwrap_or_default())
+        let mut bookmarks = self.get::<Bookmarks>("bookmarks")?.unwrap_or_default();
+        let mut icon = self
+            .db
+            .prepare_cached("SELECT png FROM icons WHERE url=?1")?;
+        for mark in &mut bookmarks.items {
+            mark.icon = icon.query_row([&mark.url], |row| row.get(0)).optional()?;
+        }
+        Ok(bookmarks)
+    }
+
+    pub(crate) fn save_icon(&self, url: &str, icon: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO icons VALUES(?1,?2)",
+            params![url, icon],
+        )?;
+        Ok(())
     }
 
     pub fn save_bookmarks(&self, bookmarks: &Bookmarks) -> Result<()> {
-        self.put("bookmarks", bookmarks)
+        let tx = self.db.unchecked_transaction()?;
+        write_bookmarks(&tx, bookmarks)?;
+        Ok(tx.commit()?)
     }
 
     pub fn downloads(&self) -> Result<Downloads> {
@@ -191,6 +303,249 @@ impl Profile {
         self.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(())
     }
+
+    pub fn export_bundle(
+        &self,
+        session: &Session,
+        full: bool,
+        password: Option<&str>,
+    ) -> Result<Vec<u8>> {
+        self.export_with_sites(session, full, password, &SiteData::default())
+    }
+
+    pub(crate) fn export_with_sites(
+        &self,
+        session: &Session,
+        full: bool,
+        password: Option<&str>,
+        sites: &SiteData,
+    ) -> Result<Vec<u8>> {
+        use bun_transfer::{
+            export_key_with_bookmarks, export_snapshot, unix_now, StorageFile, LIBRARY_DIR,
+        };
+        let settings = self.settings()?;
+        let bookmarks = serde_json::to_vec(&self.bookmarks()?)?;
+        let version = env!("CARGO_PKG_VERSION");
+        if !full {
+            return export_key_with_bookmarks(
+                &settings,
+                session,
+                Some(&bookmarks),
+                version,
+                unix_now(),
+            )
+            .map_err(anyhow::Error::msg);
+        }
+        ensure!(
+            password.is_some_and(|p| !p.is_empty()),
+            "snapshot password required"
+        );
+        sites.validate()?;
+        let mut history = Vec::new();
+        for entry in self.history(HISTORY_KEEP_ENTRIES)?.iter().rev() {
+            serde_json::to_writer(&mut history, entry)?;
+            history.push(b'\n');
+        }
+        let mut storage = [
+            ("bookmarks.json", bookmarks),
+            ("history.jsonl", history),
+            ("downloads.json", serde_json::to_vec(&self.downloads()?)?),
+        ]
+        .map(|(name, bytes)| StorageFile {
+            path: format!("{LIBRARY_DIR}/{name}"),
+            bytes,
+        })
+        .into_iter()
+        .collect::<Vec<_>>();
+        if !sites.local_storage.is_empty() {
+            let bytes = serde_json::to_vec(&sites.local_storage)?;
+            ensure!(
+                bytes.len() <= 32 * 1024 * 1024,
+                "snapshot local storage exceeds 32 MiB"
+            );
+            storage.push(StorageFile {
+                path: bun_transfer::LOCAL_STORAGE.into(),
+                bytes,
+            });
+        }
+        export_snapshot(
+            &serde_json::to_vec(&settings)?,
+            &serde_json::to_vec(session)?,
+            &sites.cookies,
+            &storage,
+            password,
+            version,
+            unix_now(),
+        )
+        .map_err(anyhow::Error::msg)
+    }
+
+    pub fn import_bundle(
+        &self,
+        bytes: &[u8],
+        password: Option<&str>,
+    ) -> Result<(Session, SiteData)> {
+        self.import_selected(bytes, password, ImportOptions::ALL)
+    }
+
+    /// Return just the imported tabs so the window can append them without
+    /// destroying live WebViews. Persist the combined session atomically.
+    pub fn import_selected(
+        &self,
+        bytes: &[u8],
+        password: Option<&str>,
+        options: ImportOptions,
+    ) -> Result<(Session, SiteData)> {
+        use bun_transfer::{read_key, read_manifest, read_snapshot, TransferKind, LIBRARY_DIR};
+        use std::collections::HashSet;
+        ensure!(
+            bytes.len() <= 128 * 1024 * 1024,
+            "transfer file exceeds 128 MiB"
+        );
+        ensure!(
+            options.settings || options.bookmarks || options.tabs != TabImport::Keep,
+            "nothing to import"
+        );
+        let mut downloads = None;
+        let mut history = None;
+        let mut sites = SiteData::default();
+        let (settings, session, bookmarks) =
+            match read_manifest(bytes).map_err(anyhow::Error::msg)?.kind {
+                TransferKind::Key => {
+                    let key = read_key(bytes).map_err(anyhow::Error::msg)?;
+                    (key.settings, key.session, key.bookmarks)
+                }
+                TransferKind::Snapshot => {
+                    ensure!(
+                        options == ImportOptions::ALL,
+                        "snapshots must be restored in full"
+                    );
+                    let snap = read_snapshot(bytes, password).map_err(anyhow::Error::msg)?;
+                    let mut bookmarks = None;
+                    for file in snap.storage {
+                        if file.path == bun_transfer::LOCAL_STORAGE {
+                            ensure!(
+                                file.bytes.len() <= 32 * 1024 * 1024,
+                                "snapshot local storage exceeds 32 MiB"
+                            );
+                            sites.local_storage = serde_json::from_slice(&file.bytes)?;
+                            continue;
+                        }
+                        if let Some(name) = file.path.strip_prefix(&format!("{LIBRARY_DIR}/")) {
+                            match name {
+                                "bookmarks.json" => bookmarks = Some(file.bytes),
+                                "downloads.json" => {
+                                    downloads =
+                                        Some(serde_json::from_slice::<Downloads>(&file.bytes)?)
+                                }
+                                "history.jsonl" => history = Some(file.bytes),
+                                _ => {}
+                            }
+                        }
+                    }
+                    sites.cookies = snap.cookies;
+                    sites.validate()?;
+                    (snap.settings, snap.session, bookmarks)
+                }
+            };
+        ensure!(session.windows.len() <= 16, "too many windows");
+        for window in &session.windows {
+            ensure!(window.tabs.len() <= 500, "too many tabs");
+            for tab in &window.tabs {
+                if !crate::tabs::internal(&tab.url) {
+                    web_url(&tab.url)?;
+                }
+            }
+        }
+        let tx = self.db.unchecked_transaction()?;
+        if options.settings {
+            ensure!(
+                settings.custom_filters.len() <= 1024 * 1024 && settings.custom_lists.len() <= 16,
+                "too many custom filters"
+            );
+            write(&tx, "settings", &settings.sanitized())?;
+        }
+        match options.tabs {
+            TabImport::Keep => {}
+            TabImport::Replace => write(&tx, "session", &session)?,
+            TabImport::Append => {
+                let mut merged = self.session()?.unwrap_or_else(|| Session {
+                    version: Session::VERSION,
+                    windows: vec![],
+                });
+                let mut incoming = session.windows.iter().cloned();
+                if let Some(first) = incoming.next() {
+                    if let Some(current) = merged.windows.first_mut() {
+                        ensure!(
+                            current.tabs.len() + first.tabs.len() <= 500,
+                            "too many tabs"
+                        );
+                        if !first.tabs.is_empty() {
+                            current.active = current.tabs.len() + first.clamped_active();
+                            current.tabs.extend(first.tabs);
+                        }
+                    } else {
+                        merged.windows.push(first);
+                    }
+                }
+                merged.windows.extend(incoming);
+                ensure!(merged.windows.len() <= 16, "too many windows");
+                write(&tx, "session", &merged)?;
+            }
+        }
+        if let Some(raw) = bookmarks.filter(|_| options.bookmarks) {
+            let mut items: Bookmarks = serde_json::from_slice(&raw)?;
+            let mut ids = HashSet::new();
+            for item in &mut items.items {
+                web_url(&item.url)?;
+                ensure!(
+                    item.id < u64::MAX && ids.insert(item.id),
+                    "invalid bookmark ID"
+                );
+                if item
+                    .icon
+                    .as_ref()
+                    .is_some_and(|s| !s.starts_with("data:image/png;base64,") || s.len() > 131072)
+                {
+                    item.icon = None;
+                }
+            }
+            write_bookmarks(&tx, &items)?;
+        }
+        if let Some(mut items) = downloads {
+            for item in &mut items.items {
+                web_url(&item.url)?;
+                // Paths in an archive are untrusted and may refer to a
+                // completely different machine. Restore history only.
+                item.path.clear();
+                if item.state != "completed" {
+                    item.state = "interrupted".into();
+                }
+            }
+            write(&tx, "downloads", &items)?;
+        }
+        if let Some(history) = history {
+            tx.execute("DELETE FROM visits", [])?;
+            for line in history
+                .split(|b| *b == b'\n')
+                .filter(|line| !line.is_empty())
+                .take(HISTORY_KEEP_ENTRIES)
+            {
+                let entry: HistoryEntry = serde_json::from_slice(line)?;
+                web_url(&entry.url)?;
+                insert_visit(&tx, &entry)?;
+            }
+        }
+        tx.commit()?;
+        Ok((session, sites))
+    }
+}
+
+fn write_bookmarks(db: &Connection, bookmarks: &Bookmarks) -> Result<()> {
+    write(db, "bookmarks", bookmarks)?;
+    db.execute("DELETE FROM icons WHERE url NOT IN
+      (SELECT item.value->>'url' FROM documents,json_each(documents.value,'$.items') AS item WHERE documents.key='bookmarks')",[])?;
+    Ok(())
 }
 
 fn write(db: &Connection, key: &str, value: &impl Serialize) -> Result<()> {

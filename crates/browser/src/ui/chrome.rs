@@ -1,0 +1,557 @@
+use super::{
+    find::FindBar, icons::Icon, library, settings, styles, theme, Grip, Panel, Section, Shortcut,
+    State,
+};
+use crate::tabs::internal;
+use bun_automation::{Action, Navigation, TabId};
+use bun_core::{
+    settings::{PastelMode, SidebarSide, UiState},
+    url::{normalize_input_with, DONATE_URL, NEWTAB_URL},
+};
+use dioxus::prelude::*;
+
+#[component]
+fn StyleSheet() -> Element {
+    rsx! {style {"{theme::FONTS.as_str()}{styles::STYLE}"}}
+}
+
+#[component]
+pub(super) fn Shell() -> Element {
+    let mut state = use_context::<Signal<State>>();
+    let ui = state.read();
+    let l = ui.lang;
+    let prefs = &ui.settings.ui;
+    let side = match prefs.sidebar_side {
+        SidebarSide::Top => "top",
+        SidebarSide::Left => "side-left",
+        SidebarSide::Right => "side-right",
+    };
+    let dragging = ui.grip.is_some();
+    let modal = ui.panel.hides_page();
+    let ratio = ui.tabs.ratio;
+    let active = ui.tabs.active();
+    rsx! {
+        StyleSheet {}
+        div {
+            class:"bun",position:"fixed",top:"0",right:"0",bottom:"0",left:"0",style:theme::properties(prefs),
+            lang:l.code(),dir:l.dir(),tabindex:"-1",
+            "data-surface":theme::surface(prefs.surface_style),
+            "data-pastel":if prefs.pastel_mode==PastelMode::Light {"light"} else {"dark"},
+            onkeydown:move |e|{
+                let mods=e.modifiers();
+                if let Some(cmd)=Shortcut::from_key(&e.code().to_string(),mods.ctrl()||mods.meta(),mods.shift(),mods.alt()){
+                    e.prevent_default();
+                    state.write().shortcut(cmd);
+                }
+            },
+            onpointermove:move |e|if dragging {state.write().drag(e.client_coordinates().x);},
+            onpointerup:move |_|if dragging {state.write().end_resize();},
+            onpointercancel:move |_|if dragging {state.write().end_resize();},
+            div {class:"shell {side}",class:if prefs.always_show_tab_close {"always-close"},
+                class:if ui.fullscreen {"fullscreen"},class:if dragging {"resizing"},
+                // Inert is a presence attribute. Dioxus 0.7 otherwise leaves
+                // inert="false" on the shell and the browser ignores all input.
+                inert:modal.then_some(true),
+                Sidebar {}
+                if prefs.sidebar_side!=SidebarSide::Top {
+                    div {class:"sidebar-resizer", role:"separator",tabindex:"0", aria_orientation:"vertical",
+                        aria_label:l.t("Resize sidebar"),aria_valuenow:"{prefs.sidebar_width}",
+                        onpointerdown:move |_|state.write().begin_resize(Grip::Sidebar),
+                        ondoubleclick:move |_|state.write().save_preferences(|p|p.ui.sidebar_width=UiState::default().sidebar_width),
+                        onkeydown:move |e|{
+                            let step=match e.key(){Key::ArrowLeft=>-8,Key::ArrowRight=>8,_=>return};
+                            let sign=if state.read().sidebar()==SidebarSide::Right {-1} else {1};
+                            state.write().save_preferences(|p|p.ui.sidebar_width=p.ui.sidebar_width.saturating_add_signed(sign*step));
+                        }
+                    }
+                }
+                section {class:"main",
+                    Toolbar {}
+                    main {class:"viewport",
+                        if let Some(frame)=&ui.preview {
+                            img {class:"page-preview",src:"{frame}",alt:""}
+                        } else if active.url==DONATE_URL {
+                            Support {}
+                        } else if active.url==NEWTAB_URL {
+                            div {class:"backdrop",
+                                div {class:"backdrop-inner",
+                                    div {class:"backdrop-halo"}
+                                    img {class:"backdrop-icon",draggable:"false",src:theme::ICON.as_str(),alt:""}
+                                    h1 {class:"backdrop-title","Bun"}
+                                    p {class:"backdrop-tagline","{l.t(\"a quiet browser\")}"}
+                                }
+                                div {class:"backdrop-foot","Dioxus · WebView · Rust"}
+                            }
+                        } else if active.suspended {
+                            div {class:"backdrop",
+                                button {class:"btn primary",onclick:move |_|state.write().shortcut(Shortcut::Reload),
+                                    "{l.t(\"Reload page\")}"}
+                            }
+                        }
+                        if ui.tabs.split.is_some(){
+                            div {class:"split-handle",class:if !(10..=90).contains(&ratio) {"closing"},
+                                left:"{ratio}%",role:"separator",aria_orientation:"vertical",aria_valuenow:"{ratio}",
+                                aria_label:l.t("Resize split panes"),
+                                onpointerdown:move |_|state.write().begin_resize(Grip::Split),
+                                ondoubleclick:move |_|{let mut ui=state.write();ui.tabs.ratio=50;ui.resize();},
+                                span {class:"split-grip"}
+                            }
+                        }
+                        if ui.panel==Panel::Find {FindBar {}}
+                    }
+                }
+                div {class:"window-controls",onmousedown:move |_|state.read().window.drag(),
+                    ondoubleclick:move |_|state.read().window.toggle_maximized(),
+                    for (name,title) in [("minimize","Minimize"),("maximize","Maximize"),("close","Close")] {
+                        button {class:"win-btn",class:if name=="close" {"close"},title:l.t(title),aria_label:l.t(title),
+                            onmousedown:move |e|e.stop_propagation(),ondoubleclick:move |e|e.stop_propagation(),
+                            onclick:move |_|{
+                                let window=state.read().window.clone();
+                                match name {"minimize"=>window.set_minimized(true),"maximize"=>window.toggle_maximized(),_=>window.close()}
+                            },
+                            Icon {name,size:14}
+                        }
+                    }
+                }
+            }
+            match ui.panel {
+                Panel::None|Panel::Find=>rsx!{},
+                Panel::Welcome=>rsx!{Welcome {}},
+                Panel::Settings(section)=>rsx!{settings::SettingsPanel {section}},
+                Panel::History|Panel::Downloads|Panel::Extensions=>rsx!{ library::Library {} },
+                _=>rsx!{Popup {}},
+            }
+            if !ui.error.is_empty() {
+                button {class:"alert",role:"alert",title:"{ui.error}",onclick:move |_|state.write().error.clear(),"{ui.error} ×"}
+            }
+        }
+    }
+}
+
+#[component]
+fn NewTab(bottom: bool) -> Element {
+    let mut state = use_context::<Signal<State>>();
+    let l = state.read().lang;
+    rsx! {button {class:"new-tab",class:if bottom {"new-tab-bottom"},title:l.t("New tab (Ctrl+T)"),aria_label:l.t("New tab"),
+        onclick:move |_|state.write().shortcut(Shortcut::NewTab),
+        oncontextmenu:move |e|{
+            e.prevent_default();
+            let pos=e.client_coordinates();
+            state.write().show(Panel::NewTabMenu(pos.x as i32,pos.y as i32));
+        },
+        Icon {name:"plus"} span {"{l.t(\"New tab\")}"} kbd {"Ctrl T"}
+    }}
+}
+
+#[component]
+fn Sidebar() -> Element {
+    let mut state = use_context::<Signal<State>>();
+    let mut source = use_signal(|| None::<TabId>);
+    let mut target = use_signal(|| None::<(TabId, i8)>);
+    let ui = state.read();
+    let prefs = &ui.settings.ui;
+    let l = ui.lang;
+    let top = prefs.sidebar_side == SidebarSide::Top;
+    let tab_width = if top {
+        ((ui.window.inner_size().width as f64 / ui.window.scale_factor() - 235.)
+            / ui.tabs.all().count().max(1) as f64)
+            .clamp(72., 220.)
+    } else {
+        f64::from(prefs.sidebar_width) - 24.
+    };
+    rsx! {
+        aside {class:"sidebar",
+            div {class:"brand-row", onmousedown:move |_|state.read().window.drag(),ondoubleclick:move |_|state.read().window.toggle_maximized(),
+                div {class:"brand",
+                    img {class:"brand-icon",src:theme::ICON.as_str(),alt:"",draggable:"false"}
+                    span {class:"brand-name","Bun"}
+                    if ui.desktop.ephemeral {span {class:"ephemeral-pill","{l.t(\"Ephemeral\")}"}}
+                }
+            }
+            if prefs.show_new_tab_button && !prefs.new_tab_button_bottom {NewTab {bottom:false}}
+            div {class:"section-label","{l.t(\"Tabs\")}"}
+            div {class:"tabs",role:"tablist",aria_label:l.t("Open tabs"),
+                onmousedown:move |_|state.read().window.drag(),
+                ondoubleclick:move |_|state.write().shortcut(Shortcut::NewTab),
+                ondragover:move |e|e.prevent_default(),
+                ondrop:move |e|{
+                    e.prevent_default();
+                    if let Some(id)=source.take(){state.write().drop_tab(id,None,usize::MAX,0);}
+                    target.set(None);
+                },
+                for (idx,tab) in ui.tabs.all().enumerate() {
+                    {
+                        let id=tab.id;
+                        let label=match tab.url.as_str() {
+                            NEWTAB_URL=>l.t("New tab"), DONATE_URL=>l.t("Support Bun"),
+                            url if tab.title.is_empty()||tab.title==url=>url.split_once("://").map_or(url,|p|p.1).trim_end_matches('/'),
+                            _=>tab.title.as_str(),
+                        };
+                        let glyph=match tab.url.as_str() {NEWTAB_URL=>"✦".to_owned(),DONATE_URL=>"♥".to_owned(),
+                            _=>label.trim_start_matches("www.").chars().next().unwrap_or('·').to_uppercase().collect()};
+                        rsx!{
+                            div {key:"{id}",class:"tab",class:if tab.active {"active"},
+                                class:if tab.suspended {"suspended"},
+                                class:if ui.tabs.split==Some(id) {"split-second"},
+                                class:if ui.tabs.split.is_some() && tab.active {"split-primary"},
+                                class:if source()==Some(id) {"dragging"},
+                                class:if target()==Some((id,-1)) {"drop-left"},
+                                class:if target()==Some((id,1)) {"drop-right"},
+                                role:"tab",tabindex:"0",title:"{label}",aria_selected:tab.active,draggable:"true",
+                                onmousedown:move |e|e.stop_propagation(),
+                                ondoubleclick:move |e|e.stop_propagation(),
+                                onclick:move |_|state.write().act(Action::Activate(id)),
+                                onauxclick:move |e|if e.trigger_button()==Some(dioxus::html::input_data::MouseButton::Auxiliary){state.write().act(Action::Close(id));},
+                                onkeydown:move |e|if e.key()==Key::Enter {state.write().act(Action::Activate(id));},
+                                oncontextmenu:move |e|{
+                                    e.prevent_default();let p=e.client_coordinates();
+                                    state.write().show(Panel::TabMenu(id,p.x as i32,p.y as i32));
+                                },
+                                ondragstart:move |_|source.set(Some(id)),
+                                ondragover:move |e|{
+                                    e.prevent_default();e.stop_propagation();
+                                    let rel=e.element_coordinates().x/tab_width;
+                                    let zone=if rel<0.3 {-1} else if rel>0.7 {1} else {0};
+                                    if target()!=Some((id,zone)){target.set(Some((id,zone)));}
+                                },
+                                ondrop:move |e|{
+                                    e.prevent_default();e.stop_propagation();
+                                    let zone=target.take().map_or(0,|t|t.1);
+                                    if let Some(dragged)=source.take(){state.write().drop_tab(dragged,Some(id),idx,zone);}
+                                },
+                                ondragend:move |_|{source.set(None);target.set(None);},
+                                span {class:"tab-glyph",class:if tab.loading {"spinning"},"{glyph}"}
+                                span {class:"tab-title","{label}"}
+                                button {class:"tab-close",aria_label:l.t("Close {title}").replace("{title}",label),
+                                    onclick:move |e|{e.stop_propagation();state.write().act(Action::Close(id));},
+                                    Icon {name:"close",size:12}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            div {class:"sidebar-spacer",onmousedown:move |_|state.read().window.drag()}
+            if prefs.show_new_tab_button && prefs.new_tab_button_bottom {NewTab {bottom:true}}
+            if !top {
+                div {class:"sidebar-footer",
+                    if prefs.sidebar_shield_widget {
+                        button {class:"shield-card",class:if !ui.shield_on() {"off"},onclick:move |_|state.write().toggle_shield(),
+                            span {class:"shield-icon",Icon {name:"shield"}}
+                            span {class:"shield-text",span {class:"shield-title","{l.t(\"Shield\")}"}
+                                span {class:"shield-sub",{ui.shield_status()}}
+                            }
+                            span {class:"switch",span {class:"switch-knob"}}
+                        }
+                    }
+                    div {class:"sidebar-actions",Corners {top:false}}
+                }
+            }
+        }
+    }
+}
+
+impl State {
+    fn drop_tab(&mut self, source: TabId, target: Option<TabId>, index: usize, zone: i8) {
+        if target == Some(source) {
+            return;
+        }
+        if let Some(other) = target.filter(|_| zone != 0) {
+            self.split(
+                if zone < 0 { source } else { other },
+                if zone < 0 { other } else { source },
+            );
+        } else {
+            let result = self.tabs.move_tab(source, index);
+            self.record(result);
+        }
+        let result = self.save_window();
+        self.record(result);
+    }
+
+    pub fn shield_status(&self) -> String {
+        if !self.settings.adblock_enabled {
+            self.lang.t("Shield paused").into()
+        } else if !self.shield_on() {
+            self.lang.t("Paused on this site").into()
+        } else if cfg!(target_os = "macos") {
+            self.lang.t("Cosmetic filters only").into()
+        } else {
+            self.lang.n("Blocked requests: {n}", self.blocked())
+        }
+    }
+}
+
+#[component]
+fn Corners(top: bool) -> Element {
+    let mut state = use_context::<Signal<State>>();
+    let ui = state.read();
+    let l = ui.lang;
+    rsx! {
+        button {class:if top {"nav-btn bookmarks-top-btn"}else{"bookmarks-corner-btn"},
+            aria_label:l.t("Bookmarks"),title:l.t("Bookmarks (Ctrl+B)"),
+            onclick:move |_|state.write().toggle(Panel::Bookmarks), Icon {name:"bookmarks"}
+        }
+        if ui.settings.ui.show_support_button {
+            button {class:if top {"nav-btn support-top-btn"}else{"support-corner-btn"},
+                aria_label:l.t("Support Bun"),title:l.t("Support Bun"),
+                onclick:move |_|state.write().support(),Icon {name:"heart",size:18}
+            }
+        }
+    }
+}
+
+#[component]
+fn Toolbar() -> Element {
+    let mut state = use_context::<Signal<State>>();
+    let mut draft = use_signal(|| None::<(TabId, String)>);
+    let ui = state.read();
+    let l = ui.lang;
+    let tab = ui.tabs.active();
+    let id = tab.id;
+    let blank = internal(&tab.url);
+    let value = draft.read().as_ref().filter(|(k, _)| *k == id).map_or_else(
+        || {
+            if blank {
+                String::new()
+            } else {
+                tab.url.clone()
+            }
+        },
+        |(_, s)| s.clone(),
+    );
+    let saved = ui.bookmarks.contains(&tab.url);
+    let blocked = ui.blocked();
+    rsx! {
+        div {class:"toolbar",onmousedown:move |_|state.read().window.drag(),ondoubleclick:move |_|state.read().window.toggle_maximized(),
+            div {class:"nav-group",onmousedown:move |e|e.stop_propagation(),
+                if ui.settings.ui.sidebar_side==SidebarSide::Top {Corners {top:true}}
+                for (key,icon,title) in [(Shortcut::Back,"back","Back"),(Shortcut::Forward,"forward","Forward")] {
+                    button {class:"nav-btn",aria_label:l.t(title),title:l.t(title),disabled:blank||tab.suspended,
+                        onclick:move |_|state.write().shortcut(key),Icon {name:icon}}
+                }
+                if tab.loading {
+                    button {class:"nav-btn",aria_label:l.t("Stop"),onclick:move |_|state.write().act(Action::Navigate(Navigation::Stop)),Icon{name:"stop"}}
+                }else{
+                    button {class:"nav-btn",aria_label:l.t("Reload"),disabled:blank,onclick:move |_|state.write().shortcut(Shortcut::Reload),Icon{name:"reload"}}
+                }
+            }
+            div {class:"omnibox",role:"search",onmousedown:move |e|e.stop_propagation(),ondoubleclick:move |e|e.stop_propagation(),
+                span {class:"omni-dot"}
+                input {class:"omni-input",aria_label:l.t("Address and search"),placeholder:l.t("Search or enter address"),
+                    spellcheck:"false",autocomplete:"off",value:"{value}",
+                    onmounted:move |e|state.write().omnibox=Some(e.data()),
+                    onfocus:move |_|{let _=state.read().window.webview.evaluate_script("document.querySelector('.omni-input')?.select()");},
+                    oninput:move |e|draft.set(Some((id,e.value()))),
+                    onblur:move |_|draft.set(None),
+                    onkeydown:move |e|{
+                        if e.key()==Key::Escape {draft.set(None);}
+                        if e.key()==Key::Enter {
+                            e.prevent_default();
+                            let engine=state.read().settings.search_engine;
+                            if let Some(url)=normalize_input_with(&value,engine){
+                                state.read().act(Action::Open(url));
+                                draft.set(None);
+                            }
+                        }
+                    }
+                }
+                span {class:"omni-key",dir:"ltr","Ctrl L"}
+            }
+            div {class:"tool-group",onmousedown:move |e|e.stop_propagation(),
+                super::extensions::StoreInstall {}
+                button {class:"tool-btn",class:if saved {"on"},disabled:blank,aria_label:l.t("Bookmark this page"),
+                    title:l.t("Bookmark this page"),aria_pressed:saved,onclick:move |_|state.write().bookmark(),
+                    Icon {name:"star",filled:saved}
+                }
+                button {class:"tool-btn",class:if !ui.shield_on() {"off"},aria_label:l.t("Shield"),
+                    title:l.t("Pause / enable the shield on this site"),aria_pressed:ui.shield_on(),
+                    onclick:move |_|state.write().toggle_shield(),Icon {name:"shield"}
+                }
+                for (index,ext) in ui.extensions.iter().enumerate().filter(|(_,e)|e.enabled) {
+                    button {class:"tool-btn ext-tool-btn",aria_label:"{ext.name}",title:"{ext.name}",
+                        onclick:move |_|{let _=state.read().events.send(crate::engine::Event::OpenPopup(index));},
+                        if let Some(icon)=&ext.icon{
+                            img {class:"ext-tool-icon",src:"{icon}",alt:"",draggable:"false"}
+                        } else {
+                            span {class:"ext-tool-letter",aria_hidden:true,"{ext.name.chars().next().unwrap_or('?')}"}
+                        }
+                    }
+                }
+                button {class:"tool-btn",title:l.t("Menu"),aria_label:l.t("Menu"),
+                    onclick:move |_|state.write().toggle(Panel::Menu),Icon {name:"menu"}
+                    if blocked>0 {span {class:"tool-badge",if blocked>99 {"99+"} else {"{blocked}"}}}
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Popup() -> Element {
+    let mut state = use_context::<Signal<State>>();
+    let ui = state.read();
+    let panel = ui.panel;
+    let l = ui.lang;
+    let prefs = &ui.settings.ui;
+    let top = prefs.sidebar_side == SidebarSide::Top;
+    let active = ui.tabs.active().id;
+    let split = ui.tabs.split;
+    let offset = prefs.toolbar_height + if top { prefs.tab_height } else { 0 };
+    let position = match panel {
+        Panel::Bookmarks if !top => format!(
+            "bottom:50px;inset-inline-{}:8px;",
+            if prefs.sidebar_side == SidebarSide::Left {
+                "start"
+            } else {
+                "end"
+            }
+        ),
+        Panel::Bookmarks => format!("top:{offset}px;inset-inline-start:8px;"),
+        _ => format!(
+            "top:{offset}px;inset-inline-end:{}px;",
+            if top { 8 } else { 142 }
+        ),
+    };
+    rsx! {
+        div {class:"popup-layer",onclick:move |_|state.write().show(Panel::None),
+            match panel {
+                Panel::Popup(index)=> {
+                    let r=ui.popup_area();
+                    let scale=ui.window.scale_factor();
+                    let x=f64::from(r.x)/scale;
+                    let width=f64::from(r.w)/scale;
+                    let height=f64::from(r.h)/scale+34.;
+                    let name=ui.extensions.get(index).map_or("",|e|e.name.as_str());
+                    rsx!{
+                        div {class:"popup-wrap extension-panel",role:"dialog",aria_label:"{name}",
+                            left:"{x}px",top:"{offset}px",width:"{width}px",height:"{height}px",
+                            onclick:move |e|e.stop_propagation(),
+                            strong {"{name}"}
+                            button {class:"tool-btn",aria_label:l.t("Close"),onclick:move |_|state.write().show(Panel::None), Icon {name:"close",size:14}}
+                        }
+                    }
+                },
+                Panel::TabMenu(_,x,y)|Panel::NewTabMenu(x,y)=>rsx!{
+                    div {class:"tab-menu",role:"menu",left:"min({x}px,100vw - 245px)",top:"min({y}px,100vh - 94px)",
+                        onclick:move |e|e.stop_propagation(),
+                        if let Panel::TabMenu(id,_,_)=panel {
+                            if split.is_some() && (split==Some(id)||id==active) {
+                                button {class:"tab-menu-item",role:"menuitem",onclick:move |_|state.write().unsplit(),"{l.t(\"Remove from split\")}"}
+                            }else if active!=id {
+                                button {class:"tab-menu-item",role:"menuitem",onclick:move |_|state.write().split(active,id),"{l.t(\"Split with this tab\")}"}
+                            }
+                            button {class:"tab-menu-item",role:"menuitem",onclick:move |_|state.write().act(Action::Close(id)),"{l.t(\"Close tab\")}"}
+                        }else {
+                            for (label,enabled,bottom) in [("New tab button at the bottom",prefs.new_tab_button_bottom,true),("Show new tab button",prefs.show_new_tab_button,false)] {
+                                button {class:"tab-menu-item",role:"menuitemcheckbox",aria_checked:enabled,
+                                    onclick:move |_|{
+                                        let mut ui=state.write();
+                                        ui.save_preferences(|s|if bottom{s.ui.new_tab_button_bottom = !enabled}else{s.ui.show_new_tab_button = !enabled});
+                                        ui.show(Panel::None);
+                                    },
+                                    span {class:"tab-menu-check",if enabled {"✓"}} "{l.t(label)}"
+                                }
+                            }
+                        }
+                    }
+                },
+                Panel::Menu=>rsx! {
+                    div {class:"popup-wrap",style:"{position}width:300px",onclick:move |e|e.stop_propagation(),
+                        div {class:"menu",role:"menu",aria_label:l.t("Browser menu"),
+                            div {class:"menu-head",img {class:"menu-avatar",src:theme::ICON.as_str(),alt:""}
+                                span {class:"menu-name","Bun"}span {class:"menu-version","{l.t(\"a quiet browser\")}"}
+                            }
+                            for (label,keys,dest,sep) in [
+                                ("New Tab","Ctrl+T",Panel::None,true),("New Window","Ctrl+N",Panel::None,false),
+                                ("History","Ctrl+H",Panel::History,true),("Downloads","Ctrl+J",Panel::Downloads,false),
+                                ("Extensions","",Panel::Extensions,false),("Widgets","",Panel::Settings(Section::Widgets),false),
+                                ("Settings","Ctrl+,",Panel::Settings(Section::General),true),
+                                ("Help & Guide","",Panel::Settings(Section::Help),false),
+                                ("About Bun","",Panel::Settings(Section::About),false),("Exit","Alt+F4",Panel::None,true)
+                            ]{
+                                if sep {div {class:"menu-sep",role:"separator"}}
+                                button {class:"menu-item",role:"menuitem",autofocus:label=="New Tab",
+                                    onclick:move |_|{
+                                        let mut ui=state.write();
+                                        match label {
+                                            "New Tab"=>ui.shortcut(Shortcut::NewTab),"New Window"=>ui.shortcut(Shortcut::NewWindow),
+                                            "Exit"=>ui.desktop.quit(&ui.window),_=>ui.show(dest)
+                                        }
+                                    },
+                                    span {class:"menu-icon",Icon {name:label}}
+                                    span {class:"menu-label","{l.t(label)}"}
+                                    span {class:"menu-shortcut",dir:"ltr","{keys}"}
+                                }
+                            }
+                        }
+                    }
+                },
+                _=>rsx!{div {class:"popup-wrap",style:"{position}width:340px",onclick:move |e|e.stop_propagation(),library::Bookmarks {}}},
+            }
+        }
+    }
+}
+
+#[component]
+fn Support() -> Element {
+    let mut state = use_context::<Signal<State>>();
+    let mut copied = use_signal(|| "");
+    let l = state.read().lang;
+    rsx! {
+        div {class:"donate-page",div {class:"donate-inner",
+            div {class:"support-head",
+                span {class:"support-head-icon",Icon {name:"heart",size:24}}
+                h2 {class:"support-title","{l.t(\"Support Bun\")}"}
+                p {class:"support-lead","{l.t(\"Bun is free and built with care. If you would like to support its development, you can send Bitcoin or Ethereum to one of the addresses below.\")}"}
+            }
+            div {class:"support-grid",
+                for (name,ticker,icon,qr,address) in [
+                    ("Bitcoin","BTC","₿",theme::BTC.as_str(),"bc1qa3m59rqdjmp9h9tqs0x9xvllm496qlmmkdqf6q"),
+                    ("Ethereum","ETH","◆",theme::ETH.as_str(),"0x1c3845135961be92b7586c32751B729B5d558fa3")
+                ] {
+                    div {class:"support-card",
+                        div {class:"support-card-head",
+                            span {class:"support-coin {ticker.to_lowercase()}","{icon}"}
+                            span {class:"support-coin-name","{name}"} span {class:"support-ticker","{ticker}"}
+                        }
+                        img {class:"support-qr",src:qr,alt:"{name} QR"}
+                        code {class:"support-address",dir:"ltr","{address}"}
+                        button {class:"btn support-copy",onclick:move |_|{
+                            match arboard::Clipboard::new().and_then(|mut c|c.set_text(address)){
+                                Ok(())=>copied.set(ticker),Err(e)=>state.write().error=e.to_string()
+                            }
+                        },if copied()==ticker {"{l.t(\"Copied\")}"}else{"{l.t(\"Copy address\")}"}}
+                    }
+                }
+            }
+        }}
+    }
+}
+
+#[component]
+fn Welcome() -> Element {
+    let mut state = use_context::<Signal<State>>();
+    let l = state.read().lang;
+    rsx! {
+        div {class:"welcome-overlay",div {class:"welcome-card",role:"dialog",aria_modal:"true",aria_labelledby:"welcome-title",
+            div {class:"welcome-hero",div {class:"welcome-glow"}img {class:"welcome-logo",src:theme::LOGO.as_str(),alt:"Bun"}}
+            h1 {class:"welcome-title",id:"welcome-title","{l.t(\"Welcome to Bun\")}"}
+            p {class:"welcome-lead",{l.t("Bun is a quiet, fast browser with privacy on by default: no account, no telemetry and no cloud sync.")}}
+            div {class:"welcome-features",
+                for (icon,title,body) in [
+                    ("shield","Built-in Shield",if cfg!(target_os="macos") {"Cosmetic filters only"} else {"Blocks ads and trackers with bundled filter lists and your own rules."}),
+                    ("Privacy & Security","Private by default",if cfg!(target_os="macos") {"WKWebView"} else {"Site permissions are denied by default."}),
+                    ("Appearance","Quiet design","Zen-style sidebar, split view, soft themes and 30 languages.")]{
+                    div {class:"welcome-feature",span {class:"welcome-feature-icon",Icon {name:icon}}
+                        div {strong {"{l.t(title)}"} span {"{l.t(body)}"}}
+                    }
+                }
+            }
+            div {class:"welcome-actions",
+                button {class:"btn",onclick:move |_|state.write().show(Panel::Settings(Section::Help)),"{l.t(\"Open Help & Guide\")}"}
+                button {class:"btn primary",autofocus:true,onclick:move |_|state.write().show(Panel::None),"{l.t(\"Get started\")}"}
+            }
+        }}
+    }
+}

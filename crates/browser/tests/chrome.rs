@@ -1,0 +1,56 @@
+#![cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+use bun_browser::{
+    shortcuts::Shortcut,
+    ui::{Language, Section},
+};
+use bun_core::settings::SUPPORTED_LANGUAGES;
+
+#[test]
+fn language_selection_resolves_local_catalogues_and_searches_translated_settings() {
+    for code in SUPPORTED_LANGUAGES {
+        let l = Language::new(code);
+        assert_eq!(l.code(), code);
+        assert_eq!(l.rtl(), matches!(code, "ar" | "ur" | "fa"));
+        assert!(!l.t("docs.tabs.title").is_empty());
+        assert!(!l.t("docs.tabs.title").starts_with("docs."));
+        assert!(l.t("Blocked requests: {n}").contains("{n}"));
+        assert_eq!(l.t("A missing caption"), "A missing caption");
+    }
+    let ru = Language::new("ru");
+    assert_eq!(ru.t("Settings"), "Настройки");
+    assert!(Section::Appearance.matches(ru, "внеш"));
+    assert!(Section::Privacy.matches(ru, "easylist"));
+    assert!(!Section::General.matches(ru, "easylist"));
+    assert_eq!(Language::new("pt_PT").code(), "pt-BR");
+}
+
+#[test]
+fn shell_and_native_key_events_choose_the_same_browser_commands() {
+    assert_eq!(
+        Shortcut::from_key("KeyT", true, false, false),
+        Some(Shortcut::NewTab)
+    );
+    assert_eq!(Shortcut::from_key("T", false, false, false), None);
+    assert_eq!(
+        Shortcut::from_key("Tab", true, true, false),
+        Some(Shortcut::Cycle(-1))
+    );
+    assert_eq!(
+        Shortcut::from_key("Digit9", true, false, false),
+        Some(Shortcut::Index(8))
+    );
+    assert_eq!(
+        Shortcut::from_key("F3", false, true, false),
+        Some(Shortcut::FindNext(false))
+    );
+    assert_eq!(
+        Shortcut::from_key("KeyE", true, true, false),
+        Some(Shortcut::Picker)
+    );
+    assert_eq!(
+        Shortcut::from_key("ArrowLeft", false, false, true),
+        Some(Shortcut::Back)
+    );
+    assert_eq!(Shortcut::from_key("KeyT", true, false, true), None);
+    assert_eq!(Shortcut::from_key("KeyC", true, false, false), None);
+}

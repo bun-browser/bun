@@ -161,6 +161,10 @@ pub struct NativeClient(Client);
 
 impl NativeClient {
     pub fn direct() -> Result<Self> {
+        Self::routed(None)
+    }
+
+    pub fn routed(proxy: Option<u16>) -> Result<Self> {
         let client = Client::builder()
             .no_proxy()
             .connect_timeout(Duration::from_secs(10))
@@ -179,9 +183,12 @@ impl NativeClient {
                 } else {
                     attempt.follow()
                 }
-            }))
-            .build()?;
-        Ok(Self(client))
+            }));
+        let client = match proxy {
+            Some(port) => client.proxy(reqwest::Proxy::all(format!("socks5h://127.0.0.1:{port}"))?),
+            None => client,
+        };
+        Ok(Self(client.build()?))
     }
 
     pub(crate) async fn request(&self, location: &str) -> Result<reqwest::Response> {

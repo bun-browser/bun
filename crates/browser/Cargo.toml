@@ -13,27 +13,40 @@ bun-automation = { path = "../automation" }
 bun-core = { path = "../core" }
 bun-shell = { path = "../shell" }
 bun-transfer = { path = "../transfer" }
-adblock = { version = "=0.13.9", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling", "css-validation"] }
+adblock.workspace = true
+miniz_oxide.workspace = true
 anyhow.workspace = true
+arboard = { version = "3.6", default-features = false }
 axum.workspace = true
 base64.workspace = true
 dioxus = { version = "0.7.10", default-features = false, features = ["macro", "html", "hooks", "signals", "document", "mounted"] }
 dioxus-desktop = { version = "0.7.10", default-features = false, features = ["tokio_runtime"] }
+# Dioxus 0.7.10 references the two Wry devtools methods in its desktop
+# menu code even in release. Keep Dioxus' dev-server client disabled.
+wry = { version = "=0.53.5", default-features = false, features = ["devtools"] }
+dns-parser = "0.8"
 dirs = "6"
 open = "5"
-reqwest = { version = "0.13", default-features = false, features = ["native-tls", "stream", "json"] }
-rfd = { version = "0.17", default-features = false, features = ["gtk3"] }
+prost = { version = "0.14", default-features = false, features = ["derive"] }
+ring = "0.17"
+rustls-pki-types = "1"
+rustls-webpki = { version = "0.103.17", features = ["ring"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "stream", "json", "socks"] }
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
+semver = "1"
 serde.workspace = true
 serde_json.workspace = true
 sys-locale = "0.3"
 tempfile.workspace = true
+time = { version = "0.3", features = ["local-offset"] }
 tokio.workspace = true
 url.workspace = true
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.38"
-windows = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Foundation"] }
+windows = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_Foundation"] }
 winreg = "0.56"
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -48,6 +61,11 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSImag
 objc2-foundation = { version = "0.3", features = ["NSData", "NSError", "NSString"] }
 objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKSnapshotConfiguration", "block2"] }
 
+[build-dependencies]
+adblock.workspace = true
+miniz_oxide.workspace = true
+
 [dev-dependencies]
+toml = "1"
 png = "0.18"
 tokio = { workspace = true, features = ["process"] }

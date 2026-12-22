@@ -7,7 +7,7 @@ use crate::{
     tabs::Tabs,
 };
 use anyhow::Result;
-use bun_automation::{Action, Inbox, Navigation};
+use bun_automation::{Action, Inbox};
 use bun_core::settings::{Settings, SidebarSide, UiState};
 use bun_core::{
     library::{Bookmarks, Downloads, HistoryEntry},
@@ -23,7 +23,23 @@ use dioxus_desktop::{
 use std::{cell::RefCell, path::Path, rc::Rc, time::Duration};
 use tokio::sync::mpsc;
 
+mod actions;
+mod chrome;
+#[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
+mod controls_test;
+mod extensions;
+mod find;
+mod icons;
+mod language;
+mod library;
+mod settings;
+mod styles;
+mod theme;
+mod updates;
 mod windows;
+use crate::shortcuts::Shortcut;
+use actions::{Grip, Panel};
+pub use language::{Language, Section};
 use windows::{Change, Desktop};
 
 struct Launch {
@@ -80,8 +96,10 @@ pub fn launch(
         .into_iter();
     let primary = saved.next().unwrap_or_default();
     let cfg = config(&profile.root, primary.window);
+    #[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
+    let cfg = controls_test::test_loop(cfg);
     let ctx = Rc::new(Launch {
-        desktop: Desktop::new(profile, service, temp.is_some(), inbox.is_some()),
+        desktop: Desktop::new(profile, service, temp.is_some(), inbox.is_some())?,
         first: true,
         saved: primary,
         additional: saved.take(15).collect(),
@@ -117,10 +135,18 @@ fn remove_private_profile(dir: tempfile::TempDir) {
     }
 }
 
-fn area(window: &DesktopContext, ui: &UiState) -> Rect {
+fn physical_side(side: SidebarSide, lang: Language) -> SidebarSide {
+    match (lang.rtl(), side) {
+        (true, SidebarSide::Left) => SidebarSide::Right,
+        (true, SidebarSide::Right) => SidebarSide::Left,
+        _ => side,
+    }
+}
+
+fn area(window: &DesktopContext, ui: &UiState, lang: Language) -> Rect {
     let size = window.inner_size();
     let scale = window.scale_factor() as f32;
-    let side = match ui.sidebar_side {
+    let side = match physical_side(ui.sidebar_side, lang) {
         SidebarSide::Top => SidebarPlacement::Top,
         SidebarSide::Left => SidebarPlacement::Left,
         SidebarSide::Right => SidebarPlacement::Right,
@@ -149,8 +175,21 @@ struct State {
     tabs: Tabs,
     settings: Settings,
     bookmarks: Bookmarks,
+    extensions: Vec<extensions::Extension>,
+    popup: crate::engine::PopupHost,
     history: Vec<HistoryEntry>,
     downloads: Downloads,
+    lang: Language,
+    panel: Panel,
+    grip: Option<Grip>,
+    fullscreen: bool,
+    frame_id: u64,
+    preview: Option<String>,
+    omnibox: Option<Rc<MountedData>>,
+    closed: Vec<String>,
+    zoom: std::collections::HashMap<u64, i8>,
+    find: find::Find,
+    events: mpsc::UnboundedSender<Event>,
     error: String,
 }
 
@@ -162,13 +201,10 @@ impl State {
     ) -> Result<Self> {
         let desktop = &ctx.desktop;
         let settings = desktop.db.settings()?;
-        let renderer = SystemRenderer::new(
-            &window,
-            desktop.db.root.join("web"),
-            desktop.ephemeral,
-            events,
-        )?;
-        let mut tabs = Tabs::new(Box::new(renderer), area(&window, &settings.ui));
+        let lang = Language::new(&settings.language);
+        let renderer = SystemRenderer::new(&window, desktop.pages.clone(), events.clone())?;
+        let popup = renderer.popup_host();
+        let mut tabs = Tabs::new(Box::new(renderer), area(&window, &settings.ui, lang));
         tabs.restore(&ctx.saved, true, false)?;
         if let Some(url) = &ctx.url {
             if ctx.saved.tabs.is_empty() {
@@ -177,50 +213,174 @@ impl State {
                 tabs.apply(Action::NewTab(Some(url.clone())))?;
             }
         }
-        let state = Self {
+        let welcome = ctx.first
+            && !desktop.automated
+            && !desktop.ephemeral
+            && ctx.url.is_none()
+            && !desktop.db.get::<bool>("welcome")?.unwrap_or_default();
+        let mut state = Self {
             desktop: desktop.clone(),
             window,
             tabs,
             settings,
             bookmarks: desktop.db.bookmarks()?,
-            downloads: desktop.db.downloads()?,
+            extensions: desktop.db.get("extensions")?.unwrap_or_default(),
+            popup,
+            downloads: desktop.downloads.subscribe().borrow().clone(),
             history: Vec::new(),
+            lang,
+            panel: if welcome { Panel::Welcome } else { Panel::None },
+            grip: None,
+            fullscreen: false,
+            frame_id: 0,
+            preview: None,
+            omnibox: None,
+            closed: Vec::new(),
+            zoom: Default::default(),
+            find: Default::default(),
+            events,
             error: String::new(),
         };
+        state.resize();
         state.save_window()?;
         Ok(state)
     }
 
     fn resize(&mut self) {
+        if self.popup.web.is_some() {
+            let result = self.popup.place(self.popup_area());
+            self.record(result);
+        }
+        let mut area = area(&self.window, &self.settings.ui, self.lang);
+        if self.fullscreen {
+            let size = self.window.inner_size();
+            area = Rect::new(0, 0, size.width as i32, size.height as i32);
+        }
+        if self.panel == Panel::Find {
+            let reserved = (self.window.scale_factor() * 50.).round() as i32;
+            area.y += reserved;
+            area.h = (area.h - reserved).max(0);
+        }
         if let Err(e) = self
             .tabs
-            .set_viewport(area(&self.window, &self.settings.ui), false)
+            .set_viewport(area, self.panel.hides_page() || self.grip.is_some())
         {
             self.error = e.to_string();
         }
     }
 
-    fn act(&mut self, action: Action) {
+    fn blocked(&self) -> usize {
+        self.tabs.active_page().map_or(0, |p| p.blocked())
+    }
+
+    // A Dioxus DOM event can run inside WebView2's synchronous resource
+    // callback. Creating a second controller there deadlocks its message pump.
+    // Let the GUI loop finish replying to the document before changing pages.
+    fn act(&self, action: Action) {
+        let _ = self.events.send(Event::Command(action));
+    }
+
+    fn perform(&mut self, action: Action) {
         self.error.clear();
+        if self.panel != Panel::None {
+            self.show(Panel::None);
+        }
+        if let Action::Close(id) = action {
+            self.zoom.remove(&id);
+            if let Some(tab) = self
+                .tabs
+                .all()
+                .find(|t| t.id == id && !crate::tabs::internal(&t.url))
+            {
+                if self.closed.len() >= 25 {
+                    self.closed.remove(0);
+                }
+                self.closed.push(tab.url.clone());
+            }
+        }
+        let focus = matches!(
+            action,
+            Action::Open(_) | Action::NewTab(Some(_)) | Action::Activate(_)
+        );
         if let Err(e) = self.tabs.apply(action).and_then(|_| self.save_window()) {
             self.error = e.to_string();
+        } else if focus {
+            if let Ok(page) = self.tabs.active_page() {
+                let _ = page.focus();
+            }
+        } else if self.tabs.active().url == bun_core::url::NEWTAB_URL {
+            self.address();
         }
     }
 
     fn event(&mut self, event: Event) -> Result<()> {
         match event {
+            Event::Location(id, url) => {
+                self.tabs.location(id, url);
+                self.save_window()?;
+            }
+            Event::Shortcut(id, key) => {
+                if self.tabs.visible(id) {
+                    self.shortcut(key);
+                }
+            }
+            Event::Preview(id, bytes) => {
+                if self.frame_id == id {
+                    use base64::{engine::general_purpose::STANDARD, Engine};
+                    self.preview =
+                        Some(format!("data:image/png;base64,{}", STANDARD.encode(bytes)));
+                }
+            }
+            Event::Found(id, count, index) => {
+                if self.find.request == id {
+                    self.find.count = count;
+                    self.find.index = index;
+                }
+            }
+            Event::CheckPicker(id, deadline) => {
+                if self.tabs.visible(id) {
+                    self.check_picker(id, deadline);
+                }
+            }
             Event::Started(id, url) => self.tabs.started(id, url),
+            Event::Favicon(id, url, png) => {
+                if let Some(icon) = self.tabs.favicon(id, &url, &png) {
+                    if let Some(mark) = self.bookmarks.items.iter_mut().find(|m| m.url == url) {
+                        if mark.icon.as_ref() != Some(&icon) {
+                            self.desktop.db.save_icon(&url, &icon)?;
+                            mark.icon = Some(icon);
+                            self.notify(Change::Bookmarks);
+                        }
+                    }
+                }
+            }
             Event::Loaded(id, url) => {
-                if let Some(tab) = self.tabs.loaded(id, url) {
+                if let Some(tab) = self.tabs.loaded(id, url.clone()) {
                     self.desktop.db.visit(&HistoryEntry {
                         url: tab.url.clone(),
                         title: tab.title.clone(),
                         visited_at: bun_transfer::unix_now(),
                     })?;
+                    if let Some(write) = self
+                        .tabs
+                        .page_for(id)
+                        .and_then(|page| self.desktop.pages.apply_storage(&url, page))
+                    {
+                        let events = self.events.clone();
+                        spawn(async move {
+                            if write.await.is_err() {
+                                let _ = events.send(Event::RestoreFailed(
+                                    "Could not restore local storage. Reload the site to retry.",
+                                ));
+                            }
+                        });
+                    }
+                    self.apply_page_rules(id, &url);
                     self.notify(Change::History);
                     self.save_window()?;
                 }
             }
+            Event::RestoreFailed(message) => self.error = message.into(),
             Event::Failed(id, error) => {
                 self.error.clone_from(&error);
                 self.tabs.failed(id, error);
@@ -237,8 +397,28 @@ impl State {
                     self.save_window()?;
                 }
             }
-            Event::Open(url) => self.act(Action::NewTab(Some(url))),
-            Event::Download(url, _) => self.error = format!("Download requested: {url}"),
+            Event::Command(action) => self.perform(action),
+            Event::Split(left, right) => {
+                self.show(Panel::None);
+                self.tabs.split_with(left, right)?;
+                self.save_window()?;
+            }
+            Event::Open(url) => self.perform(Action::NewTab(Some(url))),
+            Event::OpenPopup(index) => self.open_popup(index)?,
+            Event::ClosePopup(id) if self.popup.id == id && self.popup.web.is_some() => {
+                self.show(Panel::None)
+            }
+            Event::ResizePopup(id, w, h) if self.popup.id == id && self.popup.web.is_some() => {
+                self.popup.size = (w.clamp(160, 720), h.clamp(80, 640));
+                self.resize();
+            }
+            Event::ClosePopup(_) | Event::ResizePopup(..) => {}
+            Event::Download(url, path) => self.request_download(url, path),
+            Event::Picked(id, rule) => {
+                if self.tabs.visible(id) {
+                    self.apply_picked(rule);
+                }
+            }
         }
         Ok(())
     }
@@ -252,10 +432,20 @@ fn app() -> Element {
         let (sender, mut events) = mpsc::unbounded_channel();
         let mut state =
             Signal::new(State::new(&ctx, window.clone(), sender).map_err(|e| e.to_string())?);
+        #[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
+        if ctx.first {
+            spawn(controls_test::exercise(state));
+        }
         for saved in &ctx.additional {
             ctx.desktop.new_window(&window, saved.clone());
         }
         let mut changes = ctx.desktop.changes.subscribe();
+        let mut jobs = ctx.desktop.downloads.subscribe();
+        spawn(async move {
+            while jobs.changed().await.is_ok() {
+                state.write().downloads = jobs.borrow_and_update().clone();
+            }
+        });
         spawn(async move {
             use tokio::sync::broadcast::error::RecvError;
             loop {
@@ -265,8 +455,8 @@ fn app() -> Element {
                     Err(RecvError::Lagged(_)) => vec![
                         Change::Preferences,
                         Change::Bookmarks,
+                        Change::Extensions,
                         Change::History,
-                        Change::Downloads,
                     ],
                     Err(RecvError::Closed) => break,
                 };
@@ -310,7 +500,7 @@ fn app() -> Element {
                 state
                     .write()
                     .tabs
-                    .suspend_inactive(Duration::from_secs(900));
+                    .suspend_inactive(Duration::from_secs(120));
             }
         });
         Ok(state)
@@ -321,6 +511,19 @@ fn app() -> Element {
     };
     use_context_provider(|| state);
     dioxus_desktop::use_wry_event_handler(move |event, _| {
+        #[cfg(target_os = "macos")]
+        if let WindowEvent::Opened { urls } = event {
+            if let Ok(mut ui) = state.try_write() {
+                if ui.window.is_focused() {
+                    for url in urls
+                        .iter()
+                        .filter_map(|u| bun_automation::web_url(u.as_str()).ok())
+                    {
+                        ui.act(Action::NewTab(Some(url)));
+                    }
+                }
+            }
+        }
         if let WindowEvent::WindowEvent {
             window_id: id,
             event: WindowAction::Resized(_) | WindowAction::ScaleFactorChanged { .. },
@@ -334,50 +537,5 @@ fn app() -> Element {
             }
         }
     });
-    rsx! { Shell {} }
-}
-
-#[component]
-fn Shell() -> Element {
-    let mut state = use_context::<Signal<State>>();
-    let mut draft = use_signal(|| None::<String>);
-    let ui = state.read();
-    let url = &ui.tabs.active().url;
-    let value = draft.read().clone().unwrap_or_else(|| {
-        if crate::tabs::internal(url) {
-            String::new()
-        } else {
-            url.clone()
-        }
-    });
-    rsx! {
-        main { position:"fixed",top:"0",left:"0",bottom:"0",right:"0",background:"#12131a",color:"#e8eaf2",
-            div { display:"flex",height:"36px",
-                for tab in ui.tabs.all() {
-                    {let id=tab.id;rsx! {
-                        button { key:"{id}",onclick:move |_|state.write().act(Action::Activate(id)), "{tab.title}" }
-                        button { onclick:move |_|state.write().act(Action::Close(id)), "×" }
-                    }}
-                }
-                button {onclick:move |_|state.write().act(Action::NewTab(None)), "+"}
-                div { flex:"1", onmousedown:move |_|state.read().window.drag() }
-                button {onclick:move |_|state.read().window.close(), "×"}
-            }
-            div { display:"flex",height:"44px",
-                button {onclick:move |_|state.write().act(Action::Navigate(Navigation::Back)), "‹"}
-                button {onclick:move |_|state.write().act(Action::Navigate(Navigation::Forward)), "›"}
-                button {onclick:move |_|state.write().act(Action::Navigate(Navigation::Reload)), "↻"}
-                input { value, flex:"1", placeholder:"Search or enter address",
-                    oninput:move |e|draft.set(Some(e.value())),
-                    onkeydown:move |e| if e.key()==Key::Enter {
-                        if let Some(input)=draft.take() {
-                            let engine=state.read().settings.search_engine;
-                            if let Some(url)=bun_core::url::normalize_input_with(&input,engine) {state.write().act(Action::Open(url));}
-                        }
-                    }
-                }
-            }
-            if !ui.error.is_empty() { p {role:"alert","{ui.error}"} }
-        }
-    }
+    rsx! { chrome::Shell {} }
 }

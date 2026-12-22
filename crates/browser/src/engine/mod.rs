@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use tokio::sync::mpsc::UnboundedSender;
 
 mod system;
+pub(crate) use system::{PageProfile, PopupHost};
 pub use system::{SystemRenderer, WEBVIEW_ARGS};
 
 /// Ephemeral views can be discarded and recreated for the same tab. Use a
@@ -21,15 +22,50 @@ pub enum Event {
     Started(ViewId, String),
     Loaded(ViewId, String),
     Failed(ViewId, String),
+    RestoreFailed(&'static str),
     Title(ViewId, String),
+    Favicon(ViewId, String, Vec<u8>),
+    Location(ViewId, String),
+    Shortcut(ViewId, crate::shortcuts::Shortcut),
+    Picked(ViewId, String),
+    CheckPicker(ViewId, std::time::Instant),
+    Found(u64, usize, usize),
+    Preview(u64, Vec<u8>),
+    Command(bun_automation::Action),
+    Split(TabId, TabId),
+    OpenPopup(usize),
+    ClosePopup(u64),
+    ResizePopup(u64, i32, i32),
     Open(String),
     Download(String, PathBuf),
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub(crate) struct PopupBundle {
+    pub entry: String,
+    pub files: std::collections::BTreeMap<String, String>,
+}
+
+impl PopupBundle {
+    pub fn mime(path: &str) -> Option<&'static str> {
+        Some(match path.rsplit_once('.')?.1 {
+            "html" | "htm" => "text/html",
+            "js" | "mjs" => "text/javascript",
+            "css" => "text/css",
+            "png" => "image/png",
+            "webp" => "image/webp",
+            "jpeg" | "jpg" => "image/jpeg",
+            "svg" => "image/svg+xml",
+            "woff2" => "font/woff2",
+            _ => return None,
+        })
+    }
 }
 
 pub type Events = UnboundedSender<Event>;
 
 pub trait Renderer {
-    fn create(&mut self, view: ViewId, url: &str, bounds: Rect) -> Result<Box<dyn Page>>;
+    fn create(&mut self, view: ViewId, url: &str, bounds: Rect) -> Result<std::rc::Rc<dyn Page>>;
 }
 
 pub trait Page {
@@ -37,6 +73,13 @@ pub trait Page {
     fn navigate(&self, direction: Navigation) -> Result<()>;
     fn place(&self, viewport: Option<Rect>) -> Result<()>;
     fn focus(&self) -> Result<()>;
+    fn zoom(&self, scale: f64) -> Result<()>;
+    fn print(&self) -> Result<()>;
+    fn playing_audio(&self) -> bool;
+    fn blocked(&self) -> usize;
+    fn cookies(&self) -> Result<Vec<bun_transfer::StoredCookie>>;
+    #[cfg(target_os = "linux")]
+    fn restrict_cookies(&self, enabled: bool);
     fn evaluate(&self, expression: &str, reply: Reply);
     fn screenshot(&self, reply: Reply);
 }

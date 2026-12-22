@@ -1,0 +1,13 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "bun-browser": {
+        "type": "remote",
+        "url": "http://127.0.0.1:39847/mcp",
+        "oauth": false,
+        "timeout": { "startup": 90000, "execution": 90000 }
+      }
+    }
+  }
+}

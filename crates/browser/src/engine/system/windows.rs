@@ -1,33 +1,49 @@
 use super::*;
+use crate::shortcuts::Shortcut;
 use dioxus_desktop::{
     tao::window::Window,
     wry::{WebViewBuilderExtWindows, WebViewExtWindows},
 };
 use webview2_com::{
-    CapturePreviewCompletedHandler, Microsoft::Web::WebView2::Win32::*,
-    PermissionRequestedEventHandler,
+    take_pwstr, AcceleratorKeyPressedEventHandler, CapturePreviewCompletedHandler,
+    FaviconChangedEventHandler, GetFaviconCompletedHandler, Microsoft::Web::WebView2::Win32::*,
+    NavigationCompletedEventHandler, PermissionRequestedEventHandler, SourceChangedEventHandler,
+    WebResourceRequestedEventHandler,
 };
 use windows::{
-    core::{Interface, BOOL},
+    core::{Interface, BOOL, PWSTR},
+    Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT},
     Win32::UI::Shell::{IStream_Read, IStream_Reset, IStream_Size, SHCreateMemStream},
 };
 
-pub(super) type Parent = Arc<Window>;
+pub(super) struct Parent {
+    window: Arc<Window>,
+    environment: std::cell::OnceCell<ICoreWebView2Environment>,
+}
 
 pub(super) fn parent(window: &DesktopContext) -> Result<Parent> {
-    Ok(window.window.clone())
+    Ok(Parent {
+        window: window.window.clone(),
+        environment: std::cell::OnceCell::new(),
+    })
 }
 
 pub(super) fn build<'a>(
     parent: &'a Parent,
     builder: WebViewBuilder<'a>,
-    _view: ViewId,
-    _events: Events,
+    view: ViewId,
+    events: Events,
+    policy: Policy,
+    blocked: Arc<AtomicUsize>,
 ) -> Result<WebView> {
+    let builder = match parent.environment.get() {
+        Some(env) => builder.with_environment(env.clone()),
+        None => builder,
+    };
     let web = builder
-        .with_additional_browser_args(WEBVIEW_ARGS)
         .with_browser_accelerator_keys(false)
-        .build_as_child(parent.as_ref())?;
+        .build_as_child(parent.window.as_ref())?;
+    parent.environment.get_or_init(|| web.environment());
     let core = web.webview();
     // SAFETY: all interfaces are owned by this WebView on the creating STA.
     unsafe {
@@ -39,7 +55,175 @@ pub(super) fn build<'a>(
             s.SetIsGeneralAutofillEnabled(false)?;
         }
         let mut token = 0;
-        core.add_PermissionRequested(
+        // Request the already decoded site icon from WebView2. Bun does not
+        // contact an icon provider or revisit bookmarked URLs on startup.
+        if let Ok(icons) = core.cast::<ICoreWebView2_15>() {
+            let sender = events.clone();
+            icons.add_FaviconChanged(
+                &FaviconChangedEventHandler::create(Box::new(move |source, _| {
+                    let Some(source) = source else { return Ok(()) };
+                    let mut raw = PWSTR::null();
+                    source.Source(&mut raw)?;
+                    let Ok(url) = web_url(&take_pwstr(raw)) else {
+                        return Ok(());
+                    };
+                    let sender = sender.clone();
+                    source.cast::<ICoreWebView2_15>()?.GetFavicon(
+                        COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+                        &GetFaviconCompletedHandler::create(Box::new(move |status, stream| {
+                            if let (Ok(()), Some(stream)) = (status, stream) {
+                                let len = IStream_Size(&stream)?;
+                                if (33..=96_000).contains(&len) {
+                                    let mut png = vec![0; len as usize];
+                                    IStream_Reset(&stream)?;
+                                    IStream_Read(&stream, png.as_mut_ptr().cast(), len as u32)?;
+                                    let _ = sender.send(Event::Favicon(view, url, png));
+                                }
+                            }
+                            Ok(())
+                        })),
+                    )
+                })),
+                &mut token,
+            )?;
+        }
+        use windows::core::w;
+        let environment = web.environment();
+        core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
+        core.add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |source, args| {
+                let (Some(source), Some(args)) = (source, args) else {
+                    return Ok(());
+                };
+                let request = args.Request()?;
+                let mut raw = PWSTR::null();
+                request.Uri(&mut raw)?;
+                let url = take_pwstr(raw);
+                if !(url.starts_with("https://") || url.starts_with("http://")) {
+                    return Ok(());
+                }
+                let mut raw = PWSTR::null();
+                source.Source(&mut raw)?;
+                let page = take_pwstr(raw);
+                let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+                args.ResourceContext(&mut context)?;
+                let kind = match context {
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT => "document",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT => "script",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE => "image",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET => "stylesheet",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT => "font",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA => "media",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST
+                    | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH => "xmlhttprequest",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET => "websocket",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING => "ping",
+                    _ => "other",
+                };
+                let rules = policy.read();
+                if kind != "document" && rules.blocks(&url, &page, kind) {
+                    let denied = environment.CreateWebResourceResponse(
+                        None,
+                        403,
+                        w!("Blocked by Bun"),
+                        w!("Cache-Control: no-store"),
+                    )?;
+                    args.SetResponse(&denied)?;
+                    blocked.fetch_add(1, Ordering::Relaxed);
+                    return Ok(());
+                }
+                let headers = request.Headers()?;
+                if rules.dnt() {
+                    headers.SetHeader(w!("DNT"), w!("1"))?;
+                    headers.SetHeader(w!("Sec-GPC"), w!("1"))?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        let keys = events.clone();
+        web.controller().add_AcceleratorKeyPressed(
+            &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+                args.KeyEventKind(&mut kind)?;
+                if matches!(
+                    kind,
+                    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                        | COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+                ) {
+                    let mut code = 0;
+                    args.VirtualKey(&mut code)?;
+                    if let Some(shortcut) = shortcut(code) {
+                        args.SetHandled(true)?;
+                        let _ = keys.send(Event::Shortcut(view, shortcut));
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        let location = events.clone();
+        core.add_SourceChanged(
+            &SourceChangedEventHandler::create(Box::new(move |source, args| {
+                if let (Some(source), Some(args)) = (source, args) {
+                    let mut new_doc = BOOL::default();
+                    args.IsNewDocument(&mut new_doc)?;
+                    if !new_doc.as_bool() {
+                        let mut raw = PWSTR::null();
+                        source.Source(&mut raw)?;
+                        if let Ok(url) = web_url(&take_pwstr(raw)) {
+                            let _ = location.send(Event::Location(view, url));
+                        }
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        core.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(move |source, args| {
+                let (Some(source), Some(args)) = (source, args) else {
+                    return Ok(());
+                };
+                let mut ok = BOOL::default();
+                args.IsSuccess(&mut ok)?;
+                if ok.as_bool() {
+                    let mut raw = PWSTR::null();
+                    source.Source(&mut raw)?;
+                    if let Ok(url) = web_url(&take_pwstr(raw)) {
+                        let _ = events.send(Event::Loaded(view, url));
+                    }
+                } else {
+                    let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+                    args.WebErrorStatus(&mut status)?;
+                    if status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+                        let _ = events.send(Event::Failed(
+                            view,
+                            format!("WebView2 navigation failed (status {})", status.0),
+                        ));
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+    }
+    deny_permissions(&web)?;
+    Ok(web)
+}
+
+pub(super) fn popup<'a>(parent: &'a Parent, builder: WebViewBuilder<'a>) -> Result<WebView> {
+    let web = builder.build_as_child(parent.window.as_ref())?;
+    deny_permissions(&web)?;
+    Ok(web)
+}
+
+fn deny_permissions(web: &WebView) -> Result<()> {
+    let mut token = 0;
+    // SAFETY: the WebView and event handler are owned by the UI thread.
+    unsafe {
+        web.webview().add_PermissionRequested(
             &PermissionRequestedEventHandler::create(Box::new(|_, args| {
                 if let Some(args) = args {
                     args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
@@ -49,7 +233,46 @@ pub(super) fn build<'a>(
             &mut token,
         )?;
     }
-    Ok(web)
+    Ok(())
+}
+
+fn shortcut(key: u32) -> Option<Shortcut> {
+    let name = match key {
+        0x09 => "Tab",
+        0x1b => "Escape",
+        0x25 => "ArrowLeft",
+        0x27 => "ArrowRight",
+        0x72 => "F3",
+        0x74 => "F5",
+        0x79 => "F10",
+        0x7a => "F11",
+        0xbc => "Comma",
+        0xbb | 0x6b => "Equal",
+        0xbd | 0x6d => "Minus",
+        0x30..=0x39 | 0x41..=0x5a => &char::from_u32(key)?.to_string(),
+        _ => return None,
+    };
+    // SAFETY: reads the keyboard state of the STA currently dispatching the event.
+    unsafe {
+        Shortcut::from_key(
+            name,
+            GetKeyState(VK_CONTROL.0.into()) < 0,
+            GetKeyState(VK_SHIFT.0.into()) < 0,
+            GetKeyState(VK_MENU.0.into()) < 0,
+        )
+    }
+}
+
+pub(super) fn playing_audio(web: &WebView) -> bool {
+    let mut playing = BOOL::default();
+    // SAFETY: the BOOL lives until this synchronous WebView2 call returns.
+    unsafe {
+        web.webview()
+            .cast::<ICoreWebView2_8>()
+            .and_then(|v| v.IsDocumentPlayingAudio(&mut playing))
+            .is_err()
+            || playing.as_bool()
+    }
 }
 
 pub(super) fn place(web: &WebView, r: Rect) -> Result<()> {

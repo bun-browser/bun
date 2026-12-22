@@ -1,21 +1,28 @@
 use super::{Event, Events, Navigation, Page, Rect, Renderer, Reply, ViewId};
+use crate::{profile::SiteData, shield::Policy};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use bun_automation::{web_url, Output};
+use bun_transfer::StoredCookie;
 use dioxus_desktop::{
     tao::dpi::{PhysicalPosition, PhysicalSize},
-    wry::{self, NewWindowResponse, PageLoadEvent, WebContext, WebView, WebViewBuilder},
     DesktopContext,
 };
 use serde_json::Value;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{
+    cell::RefCell,
     path::PathBuf,
+    rc::Rc,
     sync::{Arc, Mutex},
 };
+use wry::{NewWindowResponse, PageLoadEvent, WebContext, WebView, WebViewBuilder};
 
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
 mod platform;
+mod popup;
+pub(crate) use popup::PopupHost;
 
 /// Disable background browser services on both the isolated chrome profile
 /// and the page profile. The system runtime still owns its update policy.
@@ -25,25 +32,181 @@ pub const WEBVIEW_ARGS: &str = "--disable-background-networking --disable-compon
     --force-webrtc-ip-handling-policy=disable_non_proxied_udp \
     --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,AutofillServerCommunication,MediaRouter,OptimizationHints,Translate,InterestFeedContentSuggestions";
 
-pub struct SystemRenderer {
-    parent: platform::Parent,
-    context: WebContext,
-    events: Events,
+/// Shared by the content views of all windows, never the trusted shell.
+/// WebKitGTK requires one WebContext for a coherent cookie and storage jar.
+pub(crate) struct PageProfile {
+    data: PathBuf,
+    context: RefCell<Option<WebContext>>,
+    pending: RefCell<SiteData>,
+    writes: RefCell<std::collections::HashMap<String, std::rc::Weak<()>>>,
+    live: RefCell<Vec<std::rc::Weak<SystemPage>>>,
+    #[cfg(target_os = "linux")]
+    linux: platform::Shared,
     ephemeral: bool,
+    pub policy: Policy,
+    #[cfg(windows)]
+    pub restrict_cookies: bool,
+    proxy: Option<u16>,
+}
+
+impl PageProfile {
+    pub fn new(data: PathBuf, ephemeral: bool, policy: Policy, proxy: Option<u16>) -> Rc<Self> {
+        #[cfg(windows)]
+        let restrict_cookies = policy.read().restrict_cookies();
+        Rc::new(Self {
+            #[cfg(windows)]
+            restrict_cookies,
+            data,
+            context: RefCell::default(),
+            pending: RefCell::default(),
+            writes: RefCell::default(),
+            live: RefCell::default(),
+            #[cfg(target_os = "linux")]
+            linux: platform::Shared::default(),
+            ephemeral,
+            policy,
+            proxy,
+        })
+    }
+
+    /// Ask one live document per origin, across all windows. Do not visit
+    /// sleeping tabs. A page may lie about storage, never about its origin.
+    pub async fn capture_sites(&self) -> Result<SiteData> {
+        let pages: Vec<_> = self
+            .live
+            .borrow()
+            .iter()
+            .filter_map(std::rc::Weak::upgrade)
+            .collect();
+        let mut sites = SiteData::default();
+        if let Some(page) = pages.first() {
+            sites.cookies = page.cookies()?;
+        }
+        let mut total = 0;
+        for page in pages {
+            let Ok(url) = web_url(&page.web.url()?) else {
+                continue;
+            };
+            let origin = url::Url::parse(&url)?.origin().ascii_serialization();
+            if sites.local_storage.contains_key(&origin) {
+                continue;
+            }
+            let (send, recv) = tokio::sync::oneshot::channel();
+            let script = format!(
+                r#"(()=>{{
+                if(location.origin!=={}) throw Error('origin changed');
+                const store=window.localStorage, rows=[];
+                if(store.length>10000) throw Error('too many storage keys');
+                for(let i=0;i<store.length;i++){{ const k=store.key(i); rows.push([k,store.getItem(k)]) }}
+                return rows
+            }})()"#,
+                serde_json::json!(origin)
+            );
+            page.evaluate(&script, send);
+            let Output::Json(values) =
+                tokio::time::timeout(std::time::Duration::from_secs(8), recv).await???
+            else {
+                bail!("invalid storage response")
+            };
+            ensure!(page.web.url()? == url, "page moved during snapshot");
+            total += serde_json::to_vec(&values)?.len();
+            ensure!(
+                total <= 32 * 1024 * 1024,
+                "snapshot local storage exceeds 32 MiB"
+            );
+            let rows: Vec<(String, String)> = serde_json::from_value(values)?;
+            if !rows.is_empty() {
+                sites.local_storage.insert(origin, rows);
+            }
+        }
+        Ok(sites)
+    }
+
+    pub fn restore_sites(&self, sites: SiteData) {
+        self.writes.borrow_mut().clear();
+        self.pending.replace(sites);
+    }
+
+    /// Recheck the origin inside the document in case a redirect raced us.
+    pub fn storage_script(&self, url: &str) -> Option<(String, String)> {
+        let sites = self.pending.borrow();
+        if sites.local_storage.is_empty() {
+            return None;
+        }
+        let origin = url::Url::parse(url).ok()?.origin().ascii_serialization();
+        let rows = sites.local_storage.get(&origin)?;
+        let script = format!(
+            r#"(()=>{{
+                if(location.origin!=={})return false;
+                const store=window.localStorage;
+                for(const [k,v] of {}){{
+                    store.setItem(k,v);
+                    if(store.getItem(k)!==v)return false;
+                }}
+                return true
+            }})()"#,
+            serde_json::json!(origin),
+            serde_json::json!(rows)
+        );
+        Some((origin, script))
+    }
+
+    /// A failed, cancelled or superseded write must not consume the import.
+    /// The weak entry expires even if the initiating window goes away.
+    pub fn apply_storage(
+        self: &Rc<Self>,
+        url: &str,
+        page: &dyn Page,
+    ) -> Option<impl std::future::Future<Output = Result<()>> + 'static> {
+        let (origin, script) = self.storage_script(url)?;
+        let ticket = Rc::new(());
+        {
+            let mut writes = self.writes.borrow_mut();
+            if writes.get(&origin).is_some_and(|w| w.strong_count() > 0) {
+                return None;
+            }
+            writes.insert(origin.clone(), Rc::downgrade(&ticket));
+        }
+        let (reply, result) = tokio::sync::oneshot::channel();
+        page.evaluate(&script, reply);
+        let profile = self.clone();
+        Some(async move {
+            let response = tokio::time::timeout(std::time::Duration::from_secs(8), result).await;
+            let mut writes = profile.writes.borrow_mut();
+            if !writes
+                .get(&origin)
+                .is_some_and(|w| w.ptr_eq(&Rc::downgrade(&ticket)))
+            {
+                // A newer snapshot owns this origin now.
+                return Ok(());
+            }
+            writes.remove(&origin);
+            ensure!(
+                matches!(response???, Output::Json(Value::Bool(true))),
+                "site storage was not restored"
+            );
+            profile.pending.borrow_mut().local_storage.remove(&origin);
+            Ok(())
+        })
+    }
+}
+
+pub struct SystemRenderer {
+    parent: Rc<platform::Parent>,
+    profile: Rc<PageProfile>,
+    events: Events,
 }
 
 impl SystemRenderer {
-    pub fn new(
+    pub(crate) fn new(
         window: &DesktopContext,
-        data: PathBuf,
-        ephemeral: bool,
+        profile: Rc<PageProfile>,
         events: Events,
     ) -> Result<Self> {
         Ok(Self {
-            parent: platform::parent(window)?,
-            context: WebContext::new(Some(data)),
+            parent: Rc::new(platform::parent(window)?),
+            profile,
             events,
-            ephemeral,
         })
     }
 }
@@ -56,15 +219,28 @@ pub(super) fn bounds(r: Rect) -> wry::Rect {
 }
 
 impl Renderer for SystemRenderer {
-    fn create(&mut self, view: ViewId, url: &str, area: Rect) -> Result<Box<dyn Page>> {
+    fn create(&mut self, view: ViewId, url: &str, area: Rect) -> Result<Rc<dyn Page>> {
         let url = web_url(url)?;
         let titles = self.events.clone();
         let load = self.events.clone();
         let opened = self.events.clone();
-        let downloads = self.events.clone();
-        let builder = WebViewBuilder::new_with_web_context(&mut self.context)
+        let profile = &self.profile;
+        let mut context = profile
+            .context
+            .try_borrow_mut()
+            .context("another page is opening")?;
+        let context = context.get_or_insert_with(|| {
+            profile.policy.prepare();
+            WebContext::new(Some(profile.data.clone()))
+        });
+        let blocked = Arc::new(AtomicUsize::new(0));
+        let count = blocked.clone();
+        let builder = WebViewBuilder::new_with_web_context(context)
             .with_bounds(bounds(area))
-            .with_incognito(self.ephemeral)
+            // WebKitGTK otherwise creates one private context *per tab*.
+            // On Linux the entire data and cache roots live in our private
+            // directory, with a single context shared between all windows.
+            .with_incognito(profile.ephemeral && !cfg!(target_os = "linux"))
             .with_autoplay(false)
             .with_clipboard(false)
             .with_devtools(false)
@@ -78,7 +254,15 @@ impl Renderer for SystemRenderer {
                     return;
                 }
                 let _ = load.send(match event {
-                    PageLoadEvent::Started => Event::Started(view, url),
+                    PageLoadEvent::Started => {
+                        count.store(0, Ordering::Relaxed);
+                        Event::Started(view, url)
+                    }
+                    // WebView2 also reports this callback for network errors.
+                    // Its native NavigationCompleted exposes the actual result.
+                    #[cfg(any(windows, target_os = "linux"))]
+                    PageLoadEvent::Finished => return,
+                    #[cfg(target_os = "macos")]
                     PageLoadEvent::Finished => Event::Loaded(view, url),
                 });
             })
@@ -87,22 +271,91 @@ impl Renderer for SystemRenderer {
                     let _ = opened.send(Event::Open(url));
                 }
                 NewWindowResponse::Deny
-            })
-            .with_download_started_handler(move |url, path| {
-                if let Ok(url) = web_url(&url) {
-                    let _ = downloads.send(Event::Download(url, path.clone()));
-                }
-                false
             });
-        let web = platform::build(&self.parent, builder, view, self.events.clone())?;
+        #[cfg(not(target_os = "linux"))]
+        let downloads = self.events.clone();
+        #[cfg(not(target_os = "linux"))]
+        let builder = builder.with_download_started_handler(move |url, path| {
+            if let Ok(url) = web_url(&url) {
+                let _ = downloads.send(Event::Download(url, path.clone()));
+            }
+            false
+        });
+        #[cfg(windows)]
+        let builder = {
+            use wry::WebViewBuilderExtWindows;
+            let mut args=match profile.proxy{
+                Some(port)=>format!("{WEBVIEW_ARGS} --proxy-server=socks5://127.0.0.1:{port} --proxy-bypass-list=<-loopback> --disable-quic --dns-prefetch-disable --host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE 127.0.0.1\""),
+                None=>WEBVIEW_ARGS.into(),
+            };
+            // Removing the outgoing Cookie header does not stop third-party
+            // frames from reading document.cookie. Apply the engine policy to
+            // the entire content environment, including SameSite=None cookies.
+            if profile.restrict_cookies {
+                args.push_str(" --test-third-party-cookie-phaseout");
+            }
+            builder.with_additional_browser_args(&args)
+        };
+        #[cfg(not(windows))]
+        let builder = match profile.proxy {
+            Some(port) => builder.with_proxy_config(wry::ProxyConfig::Socks5(wry::ProxyEndpoint {
+                host: "127.0.0.1".into(),
+                port: port.to_string(),
+            })),
+            None => builder,
+        };
+        let web = platform::build(
+            &self.parent,
+            builder,
+            view,
+            self.events.clone(),
+            profile.policy.clone(),
+            #[cfg(target_os = "linux")]
+            &profile.linux,
+            blocked.clone(),
+        )?;
+        let cookies = std::mem::take(&mut profile.pending.borrow_mut().cookies);
+        let mut rejected = false;
+        for item in cookies {
+            use wry::cookie::{Cookie, SameSite};
+            let mut cookie = Cookie::build((item.name, item.value))
+                .domain(item.domain)
+                .path(item.path)
+                .secure(item.secure)
+                .http_only(item.httponly);
+            if let Some(expires) = item
+                .expires
+                .and_then(|s| time::OffsetDateTime::from_unix_timestamp(s).ok())
+            {
+                cookie = cookie.expires(expires);
+            }
+            if let Some(site) = item.same_site {
+                cookie = cookie.same_site(match site.to_lowercase().as_str() {
+                    "strict" => SameSite::Strict,
+                    "none" | "norestriction" => SameSite::None,
+                    _ => SameSite::Lax,
+                });
+            }
+            rejected |= web.set_cookie(&cookie.build()).is_err();
+        }
+        if rejected {
+            let _ = self.events.send(Event::RestoreFailed(
+                "The WebView rejected one or more imported cookies.",
+            ));
+        }
         // Install platform permission and resource handlers before navigation.
         web.load_url(&url)?;
-        Ok(Box::new(SystemPage { web }))
+        let page = Rc::new(SystemPage { web, blocked });
+        let mut pages = profile.live.borrow_mut();
+        pages.retain(|entry| entry.strong_count() > 0);
+        pages.push(Rc::downgrade(&page));
+        Ok(page)
     }
 }
 
 struct SystemPage {
     web: WebView,
+    blocked: Arc<AtomicUsize>,
 }
 
 /// WebView callbacks are asynchronous. A submission error and a completion
@@ -148,6 +401,16 @@ impl Page for SystemPage {
     }
 
     fn place(&self, viewport: Option<Rect>) -> Result<()> {
+        #[cfg(windows)]
+        {
+            use wry::{MemoryUsageLevel, WebViewExtWindows};
+            let level = if viewport.is_some() {
+                MemoryUsageLevel::Normal
+            } else {
+                MemoryUsageLevel::Low
+            };
+            let _ = self.web.set_memory_usage_level(level);
+        }
         if let Some(r) = viewport.filter(|r| !r.is_empty()) {
             platform::place(&self.web, r)?;
             self.web.set_visible(true)?;
@@ -159,6 +422,43 @@ impl Page for SystemPage {
 
     fn focus(&self) -> Result<()> {
         Ok(self.web.focus()?)
+    }
+
+    fn zoom(&self, scale: f64) -> Result<()> {
+        Ok(self.web.zoom(scale)?)
+    }
+    fn print(&self) -> Result<()> {
+        Ok(self.web.print()?)
+    }
+    fn playing_audio(&self) -> bool {
+        platform::playing_audio(&self.web)
+    }
+    fn blocked(&self) -> usize {
+        self.blocked.load(Ordering::Relaxed)
+    }
+    fn cookies(&self) -> Result<Vec<StoredCookie>> {
+        Ok(self
+            .web
+            .cookies()?
+            .iter()
+            .filter_map(|c| {
+                Some(StoredCookie {
+                    name: c.name().into(),
+                    value: c.value().into(),
+                    domain: c.domain()?.into(),
+                    path: c.path().unwrap_or("/").into(),
+                    secure: c.secure().unwrap_or(false),
+                    httponly: c.http_only().unwrap_or(false),
+                    expires: c.expires_datetime().map(|t| t.unix_timestamp()),
+                    same_site: c.same_site().map(|s| s.to_string()),
+                })
+            })
+            .collect())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn restrict_cookies(&self, enabled: bool) {
+        platform::cookie_policy(&self.web, enabled);
     }
 
     fn evaluate(&self, expression: &str, reply: Reply) {

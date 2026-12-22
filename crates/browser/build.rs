@@ -1,0 +1,61 @@
+use std::{env, path::PathBuf, process::Command};
+
+mod lists;
+
+fn compile_filters() {
+    // Keep expensive parsing off the end user's device. A separate packed
+    // engine per list makes changing the active lists immediate.
+    use adblock::{lists::ParseOptions, Engine, FilterSet};
+    println!("cargo:rerun-if-changed=lists.rs");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let mut index = String::from("&[");
+    for (name, _) in lists::LISTS {
+        let path = format!("../../lists/{name}");
+        println!("cargo:rerun-if-changed={path}");
+        let mut rules = FilterSet::new(false);
+        rules.add_filter_list(
+            std::fs::read_to_string(path).unwrap(),
+            ParseOptions::default(),
+        );
+        let data = Engine::new_with_filter_set(rules).serialize();
+        let packed = miniz_oxide::deflate::compress_to_vec(&data, 6);
+        std::fs::write(out.join(format!("{name}.deflate")), packed).unwrap();
+        index.push_str(&format!("include_bytes!(\"{name}.deflate\"),"));
+    }
+    index.push(']');
+    std::fs::write(out.join("filters.rs"), index).unwrap();
+}
+
+fn main() {
+    compile_filters();
+    // WebKitGTK loads send-request handlers in its web process. Build the
+    // dependency-free Rust module for the target, then embed it in Bun.
+    let source = "webkit/filter.rs";
+    println!("cargo:rerun-if-changed={source}");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
+        return;
+    }
+    let mut compiler = Command::new(env::var_os("RUSTC").unwrap());
+    if let Some(linker) = env::var_os("RUSTC_LINKER") {
+        compiler
+            .arg("-C")
+            .arg(format!("linker={}", linker.to_string_lossy()));
+    }
+    let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("bun_filter.so");
+    let result = compiler
+        .args([
+            "--crate-type=cdylib",
+            "--edition=2021",
+            "-Copt-level=s",
+            "-Cstrip=symbols",
+            "-Cpanic=abort",
+            "--target",
+        ])
+        .arg(env::var_os("TARGET").unwrap())
+        .arg(source)
+        .arg("-o")
+        .arg(output)
+        .status()
+        .expect("could not compile WebKitGTK request filter");
+    assert!(result.success(), "WebKitGTK request filter build failed");
+}

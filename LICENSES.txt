@@ -1,47 +1,27 @@
 Bun — Third-Party Notices
 =========================
 
-Bun is built on several open-source projects. Their license terms are
-reproduced or referenced below. The full Chromium/CEF credit list is shipped
-alongside the application as CREDITS.html.
+System components
+-----------------
+Bun uses the installed WebView2 Runtime on Windows, WebKitGTK on Linux and
+WKWebView on macOS. Their suppliers distribute and update the browser engines.
+WebKit: https://webkit.org/licensing-webkit/
+WebView2: https://developer.microsoft.com/microsoft-edge/webview2/
 
+Rust dependencies
+-----------------
+The exact set of packages is recorded in Cargo.lock. Use `cargo metadata
+--locked --format-version 1` for the license identifiers and source locations
+of individual crates. Key dependencies include:
 
-Chromium and CEF
-----------------
-Bun embeds the Chromium open-source browser (BSD-style license) through the
-Chromium Embedded Framework (CEF, BSD license).
-
-  Chromium — https://www.chromium.org — BSD 3-Clause License
-  CEF — https://bitbucket.org/chromiumembedded/cef — BSD License
-
-The complete list of Chromium third-party components and their licenses is in
-CREDITS.html (bundled with the application).
-
-
-Svelte
-------
-The user interface is built with Svelte.
-
-  https://svelte.dev — MIT License
-
-Copyright (c) 2016-2024 [Svelte contributors]
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+  Dioxus — https://github.com/DioxusLabs/dioxus — MIT OR Apache-2.0
+  Wry — https://github.com/tauri-apps/wry — MIT OR Apache-2.0
+  Tao — https://github.com/tauri-apps/tao — MIT OR Apache-2.0
+  rmcp — https://github.com/modelcontextprotocol/rust-sdk — Apache-2.0
+  Tokio / Axum — https://github.com/tokio-rs — MIT
+  reqwest — https://github.com/seanmonstar/reqwest — MIT OR Apache-2.0
+  rusqlite — https://github.com/rusqlite/rusqlite — MIT
+  Bundled SQLite — https://sqlite.org/copyright.html — public domain
 
 
 Rust
@@ -85,13 +65,4 @@ licenses:
   uBlock Origin filter lists — https://github.com/uBlockOrigin/uAssets
     GNU General Public License v3.0.
 
-Tor (Expert Bundle)
--------------------
-Bun's optional Tor mode launches the Tor Expert Bundle (tor.exe) as a separate
-helper process; Tor is distributed under the BSD 3-Clause License.
-
-  Tor - https://www.torproject.org - BSD 3-Clause License
-  Copyright (c) 2001-2024, The Tor Project, Inc.
-
-The full license texts for Tor, libevent, OpenSSL and zlib are bundled next to
-the helper in tor/licenses/.
+Optional Tor routing uses a separately installed local SOCKS5 service.

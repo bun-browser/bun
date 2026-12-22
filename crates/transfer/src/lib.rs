@@ -5,11 +5,10 @@
 //!
 //! * **Settings key** (`key`): `settings.json` + `session.json` (layout,
 //!   shield, paused sites, privacy switches, open tabs and window placement).
-//!   No secrets, never encrypted.
-//! * **Full snapshot** (`snapshot`): settings + session + `cookies.json`
-//!   (exported through CEF's cookie manager) + `storage/...` (Local Storage,
-//!   IndexedDB, Session Storage, WebStorage, History) from the CEF profile's
-//!   `Default` directory. Optionally encrypted with Argon2id +
+//!   Unencrypted; tabs and bookmarks can contain private URLs.
+//! * **Full snapshot** (`snapshot`): settings, session, `cookies.json` and
+//!   `storage/...` (library, and site data in older archives).
+//!   The desktop exporter encrypts the payload with Argon2id +
 //!   XChaCha20-Poly1305; the encrypted payload lives in `payload.bin` while
 //!   the manifest stays readable for previews and password prompts.
 //!
@@ -19,7 +18,9 @@
 
 use std::fs;
 use std::io::{Cursor, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -40,9 +41,6 @@ pub const FORMAT_VERSION: u32 = 1;
 pub const FILE_EXTENSION: &str = "bun";
 
 const AEAD_AAD: &[u8] = b"bun-transfer-v1";
-/// Seconds between the Windows/CEF basetime epoch (1601-01-01) and the Unix
-/// epoch (1970-01-01).
-pub const CEF_UNIX_EPOCH_OFFSET: i64 = 11_644_473_600;
 
 /// Argon2id parameters (OWASP-recommended interactive minimum).
 pub const KDF_M_COST_KIB: u32 = 19_456;
@@ -58,7 +56,7 @@ const MAX_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// Manifest contents for a light key.
 pub const CONTENTS_KEY: &[&str] = &["settings", "session"];
-/// Directories of the CEF `Default` profile copied into a full snapshot.
+/// Legacy site storage directories recognized in version 1 archives.
 /// Caches (`Cache`, `Code Cache`, GPU caches, ...) are deliberately excluded.
 pub const SNAPSHOT_DIRS: &[&str] = &[
     "Local Storage",
@@ -73,6 +71,8 @@ pub const HISTORY_FILE: &str = "History";
 pub const LIBRARY_DIR: &str = "Bun Library";
 /// Root-level profile files included in a full snapshot.
 pub const LIBRARY_FILES: &[&str] = &["bookmarks.json", "history.jsonl", "downloads.json"];
+/// Portable Web Storage is consumed in memory, never extracted into the profile.
+pub const LOCAL_STORAGE: &str = "Bun Library/local-storage.json";
 /// File name of the bundled bookmarks list inside a settings key.
 pub const KEY_BOOKMARKS_FILE: &str = "bookmarks.json";
 
@@ -202,7 +202,7 @@ pub struct Manifest {
     pub cipher: Option<CipherInfo>,
 }
 
-/// One cookie exported from / imported into CEF's cookie store.
+/// One cookie exported from or imported into a WebView cookie store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredCookie {
@@ -223,7 +223,7 @@ pub struct StoredCookie {
 }
 
 impl StoredCookie {
-    /// URL handed to CEF `CookieManager::set_cookie` for this cookie.
+    /// Origin URL for cookie stores that require one.
     pub fn host_url(&self) -> String {
         let host = self.domain.trim_start_matches('.').to_ascii_lowercase();
         let host = if host.is_empty() {
@@ -363,7 +363,9 @@ fn parse_json<T: for<'de> Deserialize<'de>>(bytes: &[u8], what: &str) -> Res<T> 
 
 fn allowed_session_url(url: &str) -> bool {
     let url = url.trim();
-    url == bun_core::url::NEWTAB_URL || url.starts_with("http://") || url.starts_with("https://")
+    matches!(url, bun_core::url::NEWTAB_URL | bun_core::url::DONATE_URL)
+        || url.starts_with("http://")
+        || url.starts_with("https://")
 }
 
 fn validate_session(session: &Session) -> Res<()> {
@@ -717,6 +719,9 @@ pub fn validate_storage_path(rel: &str) -> Res<String> {
     let safe = normalize_entry(rel)?;
     let mut parts = safe.split('/');
     let top = parts.next().unwrap_or("");
+    if safe == LOCAL_STORAGE {
+        return Ok(safe);
+    }
     if top == LIBRARY_DIR {
         // Only the whitelisted root-level library files are allowed, directly
         // inside the reserved folder.
@@ -733,13 +738,7 @@ pub fn validate_storage_path(rel: &str) -> Res<String> {
     Ok(safe)
 }
 
-/// CEF's `Default` profile directory inside a [`bun_core::ProfilePaths`].
-pub fn cef_default_dir(profile_data_dir: &Path) -> PathBuf {
-    profile_data_dir.join("Default")
-}
-
-/// Collects the whitelisted persistent site data from a CEF `Default`
-/// directory (call only after CEF shut down so the files are consistent).
+/// Collect legacy storage from a closed profile, never a live WebView.
 pub fn collect_profile_data(default_dir: &Path) -> Res<Vec<StorageFile>> {
     let mut out = Vec::new();
     let history = default_dir.join(HISTORY_FILE);
@@ -784,7 +783,7 @@ fn collect_dir(dir: &Path, rel_prefix: &str, out: &mut Vec<StorageFile>) -> Res<
     Ok(())
 }
 
-/// Replaces the whitelisted site data in a CEF `Default` directory with the
+/// Replaces the whitelisted site data in a legacy `Default` directory with the
 /// files from a snapshot. Old data of those kinds is removed first, so a
 /// snapshot with no storage entries clears them.
 pub fn apply_profile_data(default_dir: &Path, files: &[StorageFile]) -> Res<()> {
@@ -853,6 +852,9 @@ pub fn apply_library_files(profile_root: &Path, files: &[StorageFile]) -> Res<()
         let Some(name) = rel.strip_prefix(&format!("{LIBRARY_DIR}/")) else {
             continue;
         };
+        if !LIBRARY_FILES.contains(&name) {
+            continue;
+        }
         write_file_atomic(&profile_root.join(name), &file.bytes)?;
         written.push(name.to_string());
     }

@@ -1,13 +1,9 @@
-//! Core domain logic for Bun: profile locations, settings, and (from M1 on)
-//! the tab/session model and privacy policy types.
-//!
-//! This crate is deliberately free of CEF and Win32 dependencies so it can be
-//! unit-tested anywhere and reused by a future Linux backend.
+//! Shared settings, session, library and URL models. The legacy file formats
+//! remain available for migrating existing profiles and importing `.bun` files.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-pub mod assets;
 pub mod library;
 pub mod session;
 pub mod settings;
@@ -21,9 +17,7 @@ pub const APP_DIR: &str = "Bun";
 
 /// Directories belonging to a single profile.
 ///
-/// `cache` is what CEF should use as its `cache_path` (HTTP cache, code cache,
-/// GPU cache). `data` is the profile root for persistent storage. Keeping both
-/// under one directory makes "wipe this profile" a single `remove_dir_all`.
+/// Layout of older profiles, used when locating data to migrate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfilePaths {
     pub root: PathBuf,

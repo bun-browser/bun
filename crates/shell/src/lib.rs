@@ -58,7 +58,7 @@ pub const CONTENT_GAP: i32 = 8;
 /// Corner radius in logical pixels of the page content card in sidebar layouts.
 pub const CONTENT_RADIUS: i32 = 16;
 
-/// Rectangles for every CEF browser hosted by the main window.
+/// Rectangles for the shell and page views in the main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Layout {
     /// Whole client area; the UI browser (sidebar/tab strip, toolbar, backdrop).

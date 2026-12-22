@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "bun-browser": {
+      "command": "bun-browser",
+      "args": ["--mcp", "stdio"]
+    }
+  }
+}
