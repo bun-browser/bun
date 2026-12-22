@@ -414,6 +414,7 @@ async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: 
     until(window,"all('.tab').length===2 && !q('.tab-glyph.spinning') && q('.tab.active .tab-title')?.textContent==='Fixture'").await;
     let second = state.read().tabs.active().id;
     assert_ne!(first, second);
+    cancel_page_download(state, window).await;
     state.read().act(Action::Activate(first));
     until(window, "q('.tab:first-child.active')").await;
     until(window,"(q('.tab:last-child').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true})),true)").await;
@@ -517,11 +518,70 @@ async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: 
     until(window, "!q('.menu')").await;
 }
 
+async fn cancel_page_download(state: Signal<State>, win: &DesktopContext) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/slow", server.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let mut clients = tokio::task::JoinSet::new();
+        loop {
+            let (mut client, _) = server.accept().await.unwrap();
+            clients.spawn(async move {
+                let mut buf = [0; 4096];
+                if client.read(&mut buf).await.unwrap_or_default() == 0 {
+                    return;
+                }
+                // Leave the body unfinished until the browser cancels it.
+                let _ = client.write_all(b"HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename=slow.bin\r\nContent-Type: application/octet-stream\r\nContent-Length: 1048576\r\n\r\n").await;
+                let _ = client.write_all(&vec![1; 65536]).await;
+                while client.read(&mut buf).await.unwrap_or_default() != 0 {}
+            });
+        }
+    });
+    let desktop = state.read().desktop.clone();
+    let original = state.read().tabs.active().url.clone();
+    evaluate(state, &format!("(location.href='{url}',true)")).await;
+    until(win, "q('.download-row .lib-title')?.textContent==='slow.bin' && q('.download-state')?.textContent==='Downloading'").await;
+    let action = ".download-row .download-actions button:first-child";
+    if cfg!(windows) {
+        until(win, &format!("q('{action}')?.textContent==='Pause'")).await;
+        click(win, action).await;
+        until(win, &format!("q('{action}')?.textContent==='Resume'")).await;
+        click(win, action).await;
+        until(win, &format!("q('{action}')?.textContent==='Pause'")).await;
+    } else {
+        until(win, &format!("q('{action}')?.textContent==='Cancel'")).await;
+    }
+    click(win, ".download-row .download-actions .danger").await;
+    until(win, "q('.download-state')?.textContent==='Cancelled'").await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while desktop.db.downloads().unwrap().items[0]
+            .finished_at
+            .is_none()
+        {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("cancellation saved");
+    task.abort();
+    assert_eq!(desktop.db.downloads().unwrap().items[0].state, "cancelled");
+    assert!(!desktop.db.root.join("slow.bin").exists());
+    assert!(!desktop.db.root.read_dir().unwrap().flatten().any(|e| e
+        .file_name()
+        .to_string_lossy()
+        .starts_with(".bun-download-")));
+    assert_eq!(state.read().tabs.active().url, original);
+    click(win, ".library-window .panel-close").await;
+    until(win, "!q('.library-window')").await;
+}
+
 async fn page_download(state: Signal<State>, win: &DesktopContext, generated: bool) {
     let desktop = state.read().desktop.clone();
     let (name, action, expected) = if generated {
+        std::fs::write(desktop.db.root.join("local.txt"), "keep").unwrap();
         (
-            "local.txt",
+            "local (1).txt",
             r#"(()=>{
             const a=document.createElement('a');
             a.href=URL.createObjectURL(new Blob(['generated'],{type:'text/plain'}));
@@ -557,6 +617,12 @@ async fn page_download(state: Signal<State>, win: &DesktopContext, generated: bo
         std::fs::read_to_string(desktop.db.root.join(name)).unwrap(),
         expected
     );
+    if generated {
+        assert_eq!(
+            std::fs::read_to_string(desktop.db.root.join("local.txt")).unwrap(),
+            "keep"
+        );
+    }
     click(win, ".library-window .panel-close").await;
     until(win, "!q('.library-window') && !q('.tab-glyph.spinning')").await;
     assert_eq!(state.read().tabs.active().url, original);

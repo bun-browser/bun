@@ -77,10 +77,17 @@ impl NativeFile {
     ) -> Result<i64> {
         let mut last = None;
         loop {
-            ensure!(
-                *commands.borrow_and_update() != Control::Cancelled,
-                "cancelled"
-            );
+            if *commands.borrow_and_update() == Control::Cancelled {
+                // Give the native writer a chance to release its file handle
+                // before TempDir cleans up, including on Windows.
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    self.progress
+                        .wait_for(|p| !matches!(p, Progress::Writing(..))),
+                )
+                .await;
+                bail!("cancelled");
+            }
             match *self.progress.borrow_and_update() {
                 Progress::Failed => bail!("page download failed"),
                 Progress::Complete => break,
@@ -114,7 +121,11 @@ pub async fn save(
     mut progress: impl FnMut(i64, i64),
 ) -> Result<i64> {
     ensure!(!path.try_exists()?, "file already exists");
-    let mut response = client.request(url).await?;
+    let mut response = tokio::select! {
+        biased;
+        _ = rx.wait_for(|cmd| *cmd == Control::Cancelled) => bail!("cancelled"),
+        result = client.request(url) => result?,
+    };
     let total = response
         .content_length()
         .and_then(|n| i64::try_from(n).ok())
@@ -213,18 +224,26 @@ impl Manager {
             if active.commands.is_closed() {
                 return;
             }
-            if let Some(transfer) = &active.transfer {
-                if let Err(e) = transfer.control(command) {
-                    eprintln!("Bun download control: {e}");
-                    return;
+            let native = || {
+                if let Some(transfer) = &active.transfer {
+                    if let Err(e) = transfer.control(command) {
+                        eprintln!("Bun download control: {e}");
+                        return false;
+                    }
                 }
+                true
+            };
+            if command != Control::Cancelled && !native() {
+                return;
             }
-            if active.commands.send(command).is_ok() {
-                self.items.send_modify(|items| {
-                    if let Some(d) = items
-                        .get_mut(id)
-                        .filter(|d| matches!(d.state.as_str(), "progress" | "paused"))
-                    {
+            // Cancel can synchronously trigger a native failure event. Record
+            // the user's intent before that callback can finish the job.
+            self.items.send_modify(|items| {
+                if let Some(d) = items
+                    .get_mut(id)
+                    .filter(|d| matches!(d.state.as_str(), "progress" | "paused"))
+                {
+                    if active.commands.send(command).is_ok() {
                         d.state = match command {
                             Control::Running => "progress",
                             Control::Paused => "paused",
@@ -232,7 +251,10 @@ impl Manager {
                         }
                         .into();
                     }
-                });
+                }
+            });
+            if command == Control::Cancelled {
+                native();
             }
         }
     }

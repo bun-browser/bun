@@ -8,6 +8,23 @@ use std::{
     rc::Rc,
 };
 
+fn suggested_name(hint: &Path) -> String {
+    let name = hint
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let name = name.trim().trim_matches('.').trim();
+    if name.is_empty() {
+        return "download.bin".into();
+    }
+    name.replace(
+        |c: char| {
+            c.is_control() || matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        },
+        "_",
+    )
+}
+
 impl State {
     fn rename_bookmark(&mut self, id: u64, name: &str) {
         if self.bookmarks.rename(id, name.trim()) {
@@ -40,18 +57,48 @@ impl State {
             self.error = "Automatic file downloads are disabled in MCP sessions".into();
             return;
         }
-        let suggested = hint
-            .file_name()
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty() && !s.contains(['/', '\\', ':']) && !s.starts_with('.'))
-            .unwrap_or("download.bin");
+        let suggested = suggested_name(&hint);
         #[cfg(test)]
-        let target = Some(self.desktop.db.root.join(suggested));
+        let dir = Some(self.desktop.db.root.clone());
+        #[cfg(not(test))]
+        let dir = dirs::download_dir();
+        let candidate = dir.as_ref().and_then(|dir| {
+            let (stem, ext) = suggested
+                .rfind('.')
+                .map_or((suggested.as_str(), ""), |at| suggested.split_at(at));
+            let jobs = self.desktop.downloads.subscribe();
+            let jobs = jobs.borrow();
+            (0..2000)
+                .map(|i| {
+                    if i == 0 {
+                        dir.join(&suggested)
+                    } else {
+                        dir.join(format!("{stem} ({i}){ext}"))
+                    }
+                })
+                .find(|p| {
+                    !p.exists()
+                        && !jobs.items.iter().any(|d| {
+                            matches!(d.state.as_str(), "progress" | "paused")
+                                && Path::new(&d.path) == p
+                        })
+                })
+        });
+        #[cfg(test)]
+        let target = candidate;
         #[cfg(not(test))]
         let target = if self.settings.downloads_ask {
-            rfd::FileDialog::new().set_file_name(suggested).save_file()
+            let name = candidate
+                .as_deref()
+                .and_then(Path::file_name)
+                .and_then(|s| s.to_str())
+                .unwrap_or(&suggested);
+            rfd::FileDialog::new().set_file_name(name).save_file()
         } else {
-            dirs::download_dir().map(|dir| dir.join(suggested))
+            candidate.or_else(|| {
+                self.error = "No available filename in the downloads folder".into();
+                None
+            })
         };
         if let Some(path) = target {
             let result = self.desktop.downloads.start(
