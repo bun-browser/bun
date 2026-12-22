@@ -154,6 +154,25 @@ original Rubik fonts, brand images, two support codes and 30 language catalogues
 are embedded. Modal panels temporarily hide native content and can display an
 in-memory capture of the active page.
 
+### Checking source languages
+
+Run these commands from a checkout of the revision you want to check. The
+third command requires [GitHub Linguist](https://github.com/github-linguist/linguist).
+
+```text
+git rev-parse HEAD
+git ls-tree -r -l HEAD
+github-linguist --breakdown
+cargo tree --locked -p bun-browser --features MCP-server -e normal,build
+```
+
+Linguist counts the bytes of eligible files in the Git revision. JavaScript,
+CSS and SQL embedded in `.rs` files count toward Rust. The system WebView
+and libraries fetched by Cargo have their own source trees. GitHub updates
+[its language statistics](https://github.com/github-linguist/linguist/blob/main/docs/how-linguist-works.md#how-linguist-works-on-githubcom)
+in the background after a push. The [30 JSON catalogues](../assets/locales)
+provide translations of the interface and guide.
+
 ### Startup and resource use
 
 The desktop process uses two Tokio workers for asynchronous I/O. The WebView
