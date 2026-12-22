@@ -205,6 +205,7 @@ pub struct SystemRenderer {
     parent: Rc<platform::Parent>,
     profile: Rc<PageProfile>,
     events: Events,
+    opened: tokio::sync::mpsc::Sender<String>,
 }
 
 impl SystemRenderer {
@@ -212,11 +213,13 @@ impl SystemRenderer {
         window: &DesktopContext,
         profile: Rc<PageProfile>,
         events: Events,
+        opened: tokio::sync::mpsc::Sender<String>,
     ) -> Result<Self> {
         Ok(Self {
             parent: Rc::new(platform::parent(window)?),
             profile,
             events,
+            opened,
         })
     }
 }
@@ -233,7 +236,7 @@ impl Renderer for SystemRenderer {
         let url = web_url(url)?;
         let titles = self.events.clone();
         let load = self.events.clone();
-        let opened = self.events.clone();
+        let opened = self.opened.clone();
         let profile = &self.profile;
         let mut context = profile
             .context
@@ -278,16 +281,21 @@ impl Renderer for SystemRenderer {
             })
             .with_new_window_req_handler(move |url, _| {
                 if let Ok(url) = web_url(&url) {
-                    let _ = opened.send(Event::Open(url));
+                    let _ = opened.try_send(url);
                 }
                 NewWindowResponse::Deny
             });
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         let downloads = self.events.clone();
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         let builder = builder.with_download_started_handler(move |url, path| {
             if let Ok(url) = web_url(&url) {
-                let _ = downloads.send(Event::Download(url, path.clone()));
+                let _ = downloads.send(Event::Download {
+                    view,
+                    url,
+                    hint: path.clone(),
+                    transfer: None,
+                });
             }
             false
         });

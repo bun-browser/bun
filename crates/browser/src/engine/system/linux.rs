@@ -5,6 +5,8 @@ use webkit2gtk::{
     LoadEvent, PermissionRequestExt, SettingsExt, SnapshotOptions, SnapshotRegion, WebViewExt,
 };
 
+#[path = "linux/downloads.rs"]
+mod downloads;
 #[path = "gtk_filter.rs"]
 mod gtk_filter;
 
@@ -13,8 +15,7 @@ pub(super) type Parent = gtk::Fixed;
 #[derive(Default)]
 pub(super) struct Shared {
     filter: std::cell::OnceCell<gtk_filter::Filter>,
-    owners:
-        Rc<RefCell<std::collections::HashMap<u64, tokio::sync::mpsc::WeakUnboundedSender<Event>>>>,
+    owners: downloads::Owners,
 }
 
 pub(super) fn parent(window: &DesktopContext) -> Result<Parent> {
@@ -58,11 +59,10 @@ pub(super) fn build<'a>(
     let web = builder.build_gtk(parent)?;
     let native = web.webview();
     if let Some(filter) = filter {
-        use webkit2gtk::{DownloadExt, URIRequestExt, WebContextExt, WebsiteDataManagerExt};
+        use webkit2gtk::{WebContextExt, WebsiteDataManagerExt};
         let _ = shared.filter.set(filter);
         // On GTK the download signal belongs to the entire context. Connecting
         // one handler per tab would prompt multiple times for the same file.
-        let owners = shared.owners.clone();
         let context = WebViewExt::context(&native).context("missing content context")?;
         if let Some(base) = context
             .website_data_manager()
@@ -70,22 +70,7 @@ pub(super) fn build<'a>(
         {
             context.set_favicon_database_directory(Some(&format!("{base}/icons")));
         }
-        context.connect_download_started(move |_, download| {
-            let owner = download
-                .web_view()
-                .and_then(|v| owners.borrow().get(&v.page_id())?.upgrade());
-            download.connect_decide_destination(move |d, name| {
-                let url = d
-                    .request()
-                    .and_then(|r| r.uri())
-                    .and_then(|u| web_url(&u).ok());
-                d.cancel();
-                if let (Some(events), Some(url)) = (&owner, url) {
-                    let _ = events.send(Event::Download(url, name.into()));
-                }
-                true
-            });
-        });
+        downloads::install(&context, shared.owners.clone());
     }
     let page = native.page_id();
     shared
@@ -93,7 +78,10 @@ pub(super) fn build<'a>(
         .get()
         .context("missing web process filter")?
         .register(page, &blocked);
-    shared.owners.borrow_mut().insert(page, events.downgrade());
+    shared
+        .owners
+        .borrow_mut()
+        .insert(page, (view, events.downgrade()));
     let owners = shared.owners.clone();
     native.connect_destroy(move |_| {
         owners.borrow_mut().remove(&page);
@@ -173,6 +161,11 @@ pub(super) fn build<'a>(
         error.set(true);
         if err.matches(webkit2gtk::NetworkError::Cancelled) {
             return false;
+        }
+        if err.matches(webkit2gtk::PolicyError::FrameLoadInterruptedByPolicyChange) {
+            // A navigation promoted to a download keeps the old document.
+            let _ = events.send(Event::Interrupted(view));
+            return true;
         }
         let _ = events.send(Event::Failed(view, err.to_string()));
         true

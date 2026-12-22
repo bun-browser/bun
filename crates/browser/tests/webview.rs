@@ -151,6 +151,49 @@ impl Client {
 }
 
 #[tokio::test]
+async fn attachment_navigation_returns_an_mcp_error_without_saving_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let url = format!("{origin}attachment");
+    let server = axum::Router::new()
+        .route(
+            "/",
+            axum::routing::get(|| async {
+                axum::response::Html("<title>Source</title><p>original page</p>")
+            }),
+        )
+        .route(
+            "/attachment",
+            axum::routing::get(|| async {
+                (
+                    [("content-disposition", "attachment; filename=from-mcp.bin")],
+                    "sample",
+                )
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+    let mut client = Client::with_profile(Some(dir.path())).await;
+    client.text("open_url", json!({"url":origin})).await;
+    let result = timeout(
+        Duration::from_secs(45),
+        client.call("open_url", json!({"url":url})),
+    )
+    .await
+    .expect("an attachment must complete the pending navigation");
+    assert_eq!(result["isError"], true, "{result}");
+    assert_eq!(client.tabs().await[0]["loading"], false);
+    assert_eq!(client.tabs().await[0]["url"], origin);
+    assert!(client
+        .text("get_text", json!({}))
+        .await
+        .contains("original page"));
+    client.finish().await;
+    let profile = bun_browser::profile::Profile::open(dir.path()).unwrap();
+    assert!(profile.downloads().unwrap().items.is_empty());
+}
+
+#[tokio::test]
 async fn commands_during_navigation_cannot_run_in_the_next_document() {
     use std::sync::Arc;
     use tokio::sync::Notify;

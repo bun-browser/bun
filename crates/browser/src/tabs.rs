@@ -20,6 +20,7 @@ struct Live {
 struct Entry {
     info: Tab,
     icon: Option<String>,
+    previous: Option<(String, String, Option<String>)>,
     live: Option<Live>,
     pending: Option<Reply>,
     last_used: Instant,
@@ -38,6 +39,7 @@ impl Entry {
             },
             live: None,
             icon: None,
+            previous: None,
             pending: None,
             last_used: Instant::now(),
         }
@@ -51,10 +53,22 @@ impl Entry {
     }
 
     fn complete(&mut self, result: Result<()>) {
+        self.previous = None;
         self.info.loading = false;
         if let Some(reply) = self.pending.take() {
             let _ = reply.send(result.map(|()| Output::Json(json!(self.info))));
         }
+    }
+
+    fn interrupted(&mut self) {
+        if let Some((url, title, icon)) = self.previous.take() {
+            self.info.url = url;
+            self.info.title = title;
+            self.icon = icon;
+        }
+        self.complete(Err(anyhow!(
+            "navigation was interrupted before a document loaded"
+        )));
     }
 }
 
@@ -261,6 +275,7 @@ impl Tabs {
         );
         if internal(&url) {
             entry.live = None;
+            entry.previous = None;
             entry.info.title = if url == NEWTAB_URL {
                 "New tab"
             } else {
@@ -272,6 +287,15 @@ impl Tabs {
             let url = web_url(&url)?;
             if let Some(live) = &entry.live {
                 live.page.load(&url)?;
+                // The address bar shows the requested URL immediately. A
+                // download can end the request before the document changes.
+                if !entry.info.loading {
+                    entry.previous = Some((
+                        std::mem::take(&mut entry.info.url),
+                        std::mem::take(&mut entry.info.title),
+                        entry.icon.take(),
+                    ));
+                }
             } else {
                 let view = ViewId {
                     tab: id,
@@ -525,6 +549,8 @@ impl Tabs {
 
     pub fn started(&mut self, view: ViewId, url: String) {
         if let Some(entry) = self.source(view) {
+            // Both native adapters send Started at document commit.
+            entry.previous = None;
             entry.icon = None;
             entry.info.url = url;
             entry.info.loading = true;
@@ -552,6 +578,16 @@ impl Tabs {
     pub fn failed(&mut self, view: ViewId, message: String) {
         if let Some(entry) = self.source(view) {
             entry.complete(Err(anyhow!(message)));
+        }
+    }
+
+    /// An attachment ends a navigation without committing a new document.
+    /// Links with `download` can also fire while a different URL is loading.
+    pub fn interrupted(&mut self, view: ViewId, download_url: Option<&str>) {
+        if let Some(entry) = self.source(view) {
+            if entry.info.loading && download_url.is_none_or(|url| entry.info.url == url) {
+                entry.interrupted();
+            }
         }
     }
 

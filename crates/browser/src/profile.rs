@@ -570,7 +570,7 @@ impl Profile {
         }
         if let Some(mut items) = downloads {
             for item in &mut items.items {
-                web_url(&item.url)?;
+                crate::download::validate_url(&item.url)?;
                 // Paths in an archive are untrusted and may refer to a
                 // completely different machine. Restore history only.
                 item.path.clear();

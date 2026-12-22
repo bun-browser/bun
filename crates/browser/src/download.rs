@@ -18,6 +18,94 @@ pub enum Control {
     Cancelled,
 }
 
+/// Page downloads retain the original response, including POST bodies and
+/// authenticated or generated content. The native object stays on the GUI
+/// thread. Only byte counts, completion and the private output path cross it.
+pub trait PageDownload: std::fmt::Debug {
+    fn start(&mut self, path: &Path, updates: watch::Sender<Progress>) -> Result<()>;
+    fn control(&self, command: Control) -> Result<()>;
+    fn can_pause(&self) -> bool;
+}
+
+#[derive(Clone, Copy)]
+pub enum Progress {
+    Writing(i64, i64),
+    Complete,
+    Failed,
+}
+
+/// Blob URLs are inert history entries. Only the creating WebView can
+/// provide their bytes; never turn one into a new network request.
+pub(crate) fn validate_url(url: &str) -> Result<()> {
+    bun_automation::web_url(url.strip_prefix("blob:").unwrap_or(url))?;
+    Ok(())
+}
+
+struct NativeFile {
+    directory: tempfile::TempDir,
+    progress: watch::Receiver<Progress>,
+}
+
+enum Source {
+    WebView(NativeFile),
+    Request(NativeClient),
+}
+
+impl NativeFile {
+    fn start(transfer: &mut dyn PageDownload, path: &Path) -> Result<Self> {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".bun-download-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let directory = builder.tempdir_in(path.parent().context("missing destination")?)?;
+        let (updates, progress) = watch::channel(Progress::Writing(0, -1));
+        transfer.start(&directory.path().join("payload"), updates)?;
+        Ok(Self {
+            directory,
+            progress,
+        })
+    }
+
+    async fn save(
+        mut self,
+        path: &Path,
+        mut commands: watch::Receiver<Control>,
+        mut report: impl FnMut(i64, i64),
+    ) -> Result<i64> {
+        let mut last = None;
+        loop {
+            ensure!(
+                *commands.borrow_and_update() != Control::Cancelled,
+                "cancelled"
+            );
+            match *self.progress.borrow_and_update() {
+                Progress::Failed => bail!("page download failed"),
+                Progress::Complete => break,
+                Progress::Writing(bytes, total) => {
+                    if last.is_none_or(|t: Instant| t.elapsed() >= Duration::from_millis(250)) {
+                        report(bytes, total);
+                        last = Some(Instant::now());
+                    }
+                }
+            }
+            tokio::select! {
+                changed = commands.changed() => changed?,
+                changed = self.progress.changed() => changed?,
+            }
+        }
+        let part = tempfile::TempPath::try_from_path(self.directory.path().join("payload"))?;
+        let info = std::fs::symlink_metadata(&part)?;
+        ensure!(info.is_file(), "missing completed download");
+        let bytes = i64::try_from(info.len())?;
+        ensure!(*commands.borrow() != Control::Cancelled, "cancelled");
+        part.persist_noclobber(path)?;
+        Ok(bytes)
+    }
+}
+
 pub async fn save(
     client: &NativeClient,
     url: &str,
@@ -68,9 +156,14 @@ pub async fn save(
     Ok(received)
 }
 
+struct Active {
+    commands: watch::Sender<Control>,
+    transfer: Option<Box<dyn PageDownload>>,
+}
+
 pub(crate) struct Manager {
     items: watch::Sender<Downloads>,
-    controls: RefCell<HashMap<u64, watch::Sender<Control>>>,
+    controls: RefCell<HashMap<u64, Active>>,
 }
 
 impl Manager {
@@ -84,7 +177,21 @@ impl Manager {
         self.items.subscribe()
     }
     pub fn busy(&self) -> bool {
-        self.controls.borrow().values().any(|c| !c.is_closed())
+        self.controls
+            .borrow()
+            .values()
+            .any(|c| !c.commands.is_closed())
+    }
+    pub fn can_pause(&self, id: u64) -> bool {
+        self.controls
+            .borrow()
+            .get(&id)
+            .is_some_and(|c| c.transfer.as_ref().is_none_or(|t| t.can_pause()))
+    }
+    pub fn reap(&self) {
+        self.controls
+            .borrow_mut()
+            .retain(|_, c| !c.commands.is_closed());
     }
 
     pub fn reload(&self, db: &Profile) -> Result<()> {
@@ -102,8 +209,17 @@ impl Manager {
         db.save_downloads(&self.items.borrow())
     }
     pub fn control(&self, id: u64, command: Control) {
-        if let Some(tx) = self.controls.borrow().get(&id) {
-            if tx.send(command).is_ok() {
+        if let Some(active) = self.controls.borrow().get(&id) {
+            if active.commands.is_closed() {
+                return;
+            }
+            if let Some(transfer) = &active.transfer {
+                if let Err(e) = transfer.control(command) {
+                    eprintln!("Bun download control: {e}");
+                    return;
+                }
+            }
+            if active.commands.send(command).is_ok() {
                 self.items.send_modify(|items| {
                     if let Some(d) = items
                         .get_mut(id)
@@ -127,15 +243,15 @@ impl Manager {
         url: String,
         path: PathBuf,
         proxy: Option<u16>,
+        mut transfer: Option<Box<dyn PageDownload>>,
     ) -> Result<()> {
-        bun_automation::web_url(&url)?;
+        validate_url(&url)?;
         ensure!(
             !path.try_exists()?,
             "choose a new filename; file already exists"
         );
-        let client = NativeClient::routed(proxy)?;
+        self.reap();
         let mut controls = self.controls.borrow_mut();
-        controls.retain(|_, tx| !tx.is_closed());
         ensure!(controls.len() < 8, "too many active downloads");
         let items = self.items.clone();
         let id = items
@@ -164,20 +280,42 @@ impl Manager {
             finished_at: None,
         };
         let store = Profile::open(&db.root)?;
+        let source = if let Some(native) = &mut transfer {
+            Source::WebView(NativeFile::start(native.as_mut(), &path)?)
+        } else {
+            bun_automation::web_url(&url)?;
+            Source::Request(NativeClient::routed(proxy)?)
+        };
         items.send_modify(|items| items.items.insert(0, record));
-        db.save_downloads(&items.borrow())?;
+        let saved = db.save_downloads(&items.borrow());
+        if let Err(error) = saved {
+            items.send_modify(|items| items.items.retain(|d| d.id != id));
+            if let Some(native) = &transfer {
+                let _ = native.control(Control::Cancelled);
+            }
+            return Err(error);
+        }
         let (sender, rx) = watch::channel(Control::Running);
-        controls.insert(id, sender);
+        controls.insert(
+            id,
+            Active {
+                commands: sender,
+                transfer,
+            },
+        );
         tokio::spawn(async move {
-            let result = save(&client, &url, &path, rx, |bytes, total| {
+            let report = |bytes, total| {
                 items.send_modify(|items| {
                     if let Some(d) = items.get_mut(id) {
                         d.received_bytes = bytes;
                         d.total_bytes = total;
                     }
                 })
-            })
-            .await;
+            };
+            let result = match source {
+                Source::WebView(native) => native.save(&path, rx, report).await,
+                Source::Request(client) => save(&client, &url, &path, rx, report).await,
+            };
             items.send_modify(|items| {
                 if let Some(d) = items.get_mut(id) {
                     d.finished_at = Some(bun_transfer::unix_now());
@@ -191,10 +329,10 @@ impl Manager {
                         Err(_) => {}
                     }
                 }
+                if let Err(e) = store.save_downloads(items) {
+                    eprintln!("Bun download history: {e}");
+                }
             });
-            if let Err(e) = store.save_downloads(&items.borrow()) {
-                eprintln!("Bun download history: {e}");
-            }
         });
         Ok(())
     }

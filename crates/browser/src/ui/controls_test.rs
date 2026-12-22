@@ -517,6 +517,63 @@ async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: 
     until(window, "!q('.menu')").await;
 }
 
+async fn page_download(state: Signal<State>, win: &DesktopContext, generated: bool) {
+    let desktop = state.read().desktop.clone();
+    let (name, action, expected) = if generated {
+        (
+            "local.txt",
+            r#"(()=>{
+            const a=document.createElement('a');
+            a.href=URL.createObjectURL(new Blob(['generated'],{type:'text/plain'}));
+            a.download='local.txt';document.body.append(a);a.click();
+            return true
+        })()"#,
+            "generated",
+        )
+    } else {
+        (
+            "order.bin",
+            r#"(()=>{
+            document.cookie='session=fixture; Path=/; SameSite=Strict';
+            const form=document.createElement('form');
+            form.method='POST';form.action='/receipt';
+            form.innerHTML='<input name="number" value="928">';
+            document.body.append(form);
+            form.submit();
+            return true
+        })()"#,
+            "POST:928",
+        )
+    };
+    let original = state.read().tabs.active().url.clone();
+    *STEP.lock().unwrap() = format!("download {name}");
+    assert_eq!(evaluate(state, action).await, true);
+    until(win, &format!("q('.download-row .lib-title')?.textContent==='{name}' && q('.download-row')?.querySelector('.download-state.ok,.download-state.bad')")).await;
+    let record = &desktop.db.downloads().unwrap().items[0];
+    assert_eq!(record.state, "completed", "{record:?}");
+    assert_eq!(record.filename, name);
+    assert_eq!(record.received_bytes, expected.len() as i64);
+    assert_eq!(
+        std::fs::read_to_string(desktop.db.root.join(name)).unwrap(),
+        expected
+    );
+    click(win, ".library-window .panel-close").await;
+    until(win, "!q('.library-window') && !q('.tab-glyph.spinning')").await;
+    assert_eq!(state.read().tabs.active().url, original);
+    assert!(
+        state.read().error.is_empty(),
+        "{name}: {}",
+        state.read().error
+    );
+    if !generated {
+        evaluate(
+            state,
+            "(document.cookie='session=; Path=/; Max-Age=0',true)",
+        )
+        .await;
+    }
+}
+
 pub(super) async fn exercise(mut state: Signal<State>) {
     let win = state.read().window.clone();
     click(&win, ".welcome-actions .primary").await;
@@ -613,7 +670,11 @@ pub(super) async fn exercise(mut state: Signal<State>) {
         axum::routing::get(|| async {
             axum::response::Html("<title>Fixture</title><link rel='icon' type='image/png' href='/site.png'><p>Bun bun</p>")
         }),
-    ).route("/site.png",axum::routing::get(||async {
+    ).route("/receipt",axum::routing::post(|headers:axum::http::HeaderMap, body:String|async move{
+        let signed_in=headers.get("cookie").and_then(|v|v.to_str().ok()).is_some_and(|s|s.contains("session=fixture"));
+        let payload=if signed_in && body=="number=928" {"POST:928"}else{"invalid"};
+        ([("content-disposition","attachment; filename=order.bin")],payload)
+    })).route("/site.png",axum::routing::get(||async {
         ([("content-type","image/png")],include_bytes!("../../../../assets/bun-icon-256.png").as_slice())
     }));
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -656,6 +717,9 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     click(&win, ".bm-tile").await;
     until(&win, "!q('.bm-panel') && all('.tab').length===2 && q('.tab.active .tab-title')?.textContent==='Fixture' && !q('.tab-glyph.spinning')").await;
     assert_ne!(state.read().tabs.active().id, original);
+    // Keep the WebView's protection against multiple automatic downloads.
+    // Each test document initiates exactly one download.
+    page_download(state, &win, true).await;
     click(&win, ".tab.active .tab-close").await;
     until(&win, "all('.tab').length===1").await;
     assert_eq!(state.read().tabs.active().id, original);
@@ -676,6 +740,7 @@ pub(super) async fn exercise(mut state: Signal<State>) {
         click(&win, ".library-window .panel-close").await;
     }
     until(&win, "!q('.library-window')").await;
+    page_download(state, &win, false).await;
     state.write().shortcut(Shortcut::NewWindow);
     tokio::time::timeout(Duration::from_secs(30), async {
         while state.read().desktop.session().windows.len() < 2 {

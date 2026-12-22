@@ -30,7 +30,12 @@ impl State {
         self.notify(Change::History);
     }
 
-    pub fn request_download(&mut self, url: String, hint: PathBuf) {
+    pub fn request_download(
+        &mut self,
+        url: String,
+        hint: PathBuf,
+        transfer: Option<Box<dyn crate::download::PageDownload>>,
+    ) {
         if self.desktop.automated {
             self.error = "Automatic file downloads are disabled in MCP sessions".into();
             return;
@@ -40,6 +45,9 @@ impl State {
             .and_then(|s| s.to_str())
             .filter(|s| !s.is_empty() && !s.contains(['/', '\\', ':']) && !s.starts_with('.'))
             .unwrap_or("download.bin");
+        #[cfg(test)]
+        let target = Some(self.desktop.db.root.join(suggested));
+        #[cfg(not(test))]
         let target = if self.settings.downloads_ask {
             rfd::FileDialog::new().set_file_name(suggested).save_file()
         } else {
@@ -51,6 +59,7 @@ impl State {
                 url,
                 path,
                 self.desktop.route.port(),
+                transfer,
             );
             self.record(result);
             self.show(Panel::Downloads);
@@ -306,15 +315,17 @@ fn Downloads() -> Element {
                         }
                         div {class:"download-actions",
                             if running||paused{
-                                button {class:"lib-btn",onclick:move |_|state.read().desktop.downloads.control(id,if paused{Control::Running}else{Control::Paused}),
-                                    if paused {"{l.t(\"Resume\")}"}else{"{l.t(\"Pause\")}"}}
+                                if ui.desktop.downloads.can_pause(id) {
+                                    button {class:"lib-btn",onclick:move |_|state.read().desktop.downloads.control(id,if paused{Control::Running}else{Control::Paused}),
+                                        if paused {"{l.t(\"Resume\")}"}else{"{l.t(\"Pause\")}"}}
+                                }
                                 button {class:"lib-btn danger",onclick:move |_|state.read().desktop.downloads.control(id,Control::Cancelled),"{l.t(\"Cancel\")}"}
                             }else{
                                 if done&&!item.path.is_empty(){
                                     button {class:"lib-btn primary",onclick:move |_|state.write().open_download(id,false),"{l.t(\"Open\")}"}
                                     button {class:"lib-btn",onclick:move |_|state.write().open_download(id,true),"{l.t(\"Show in folder\")}"}
-                                }else{
-                                    button {class:"lib-btn",onclick:move |_|state.write().request_download(url.clone(),PathBuf::from(&name)),"{l.t(\"Retry\")}"}
+                                }else if bun_automation::web_url(&url).is_ok(){
+                                    button {class:"lib-btn",onclick:move |_|state.write().request_download(url.clone(),PathBuf::from(&name),None),"{l.t(\"Retry\")}"}
                                 }
                                 button {class:"lib-btn danger",aria_label:l.t("Delete"),onclick:move |_|state.write().forget_download(Some(id)),Icon {name:"close",size:13}}
                             }

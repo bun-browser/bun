@@ -16,6 +16,9 @@ use windows::{
     Win32::UI::Shell::{IStream_Read, IStream_Reset, IStream_Size, SHCreateMemStream},
 };
 
+#[path = "windows/downloads.rs"]
+mod downloads;
+
 pub(super) struct Parent {
     window: Arc<Window>,
     environment: std::cell::OnceCell<ICoreWebView2Environment>,
@@ -55,6 +58,7 @@ pub(super) fn build<'a>(
             s.SetIsGeneralAutofillEnabled(false)?;
         }
         let mut token = 0;
+        downloads::install(&core, view, events.clone())?;
         // Request the already decoded site icon from WebView2. Bun does not
         // contact an icon provider or revisit bookmarked URLs on startup.
         if let Ok(icons) = core.cast::<ICoreWebView2_15>() {
@@ -197,7 +201,11 @@ pub(super) fn build<'a>(
                 } else {
                     let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
                     args.WebErrorStatus(&mut status)?;
-                    if status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+                    if status == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED {
+                        // WebView2 sends this before DownloadStarting for
+                        // attachments, even when the response is successful.
+                        let _ = events.send(Event::Interrupted(view));
+                    } else if status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
                         let _ = events.send(Event::Failed(
                             view,
                             format!("WebView2 navigation failed (status {})", status.0),

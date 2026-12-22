@@ -200,11 +200,12 @@ impl State {
         ctx: &Launch,
         window: DesktopContext,
         events: mpsc::UnboundedSender<Event>,
+        opened: mpsc::Sender<String>,
     ) -> Result<Self> {
         let desktop = &ctx.desktop;
         let settings = desktop.db.settings()?;
         let lang = Language::new(&settings.language);
-        let renderer = SystemRenderer::new(&window, desktop.pages.clone(), events.clone())?;
+        let renderer = SystemRenderer::new(&window, desktop.pages.clone(), events.clone(), opened)?;
         let popup = renderer.popup_host();
         let mut tabs = Tabs::new(Box::new(renderer), area(&window, &settings.ui, lang));
         tabs.restore(&ctx.saved, true, false)?;
@@ -385,6 +386,10 @@ impl State {
                 }
             }
             Event::RestoreFailed(message) => self.error = message.into(),
+            Event::Interrupted(view) => {
+                self.tabs.interrupted(view, None);
+                self.save_window()?;
+            }
             Event::Failed(id, error) => {
                 self.error.clone_from(&error);
                 self.tabs.failed(id, error);
@@ -428,7 +433,17 @@ impl State {
                     self.extensions[index].badge = text;
                 }
             }
-            Event::Download(url, path) => self.request_download(url, path),
+            Event::Download {
+                view,
+                url,
+                hint,
+                transfer,
+            } => {
+                if self.tabs.page_for(view).is_some() {
+                    self.tabs.interrupted(view, Some(&url));
+                    self.request_download(url, hint, transfer);
+                }
+            }
             Event::Picked(id, rule) => {
                 if self.tabs.visible(id) {
                     self.apply_picked(rule);
@@ -445,8 +460,12 @@ fn app() -> Element {
     let window_id = window.id();
     let init = use_hook(move || -> Result<Signal<State>, String> {
         let (sender, mut events) = mpsc::unbounded_channel();
-        let mut state =
-            Signal::new(State::new(&ctx, window.clone(), sender).map_err(|e| e.to_string())?);
+        // Wry dispatches window.open on another thread on Windows. The main
+        // event queue can carry GUI-only download objects, so pass URLs alone.
+        let (opened, mut urls) = mpsc::channel(16);
+        let mut state = Signal::new(
+            State::new(&ctx, window.clone(), sender, opened).map_err(|e| e.to_string())?,
+        );
         #[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
         if ctx.first {
             spawn(controls_test::exercise(state));
@@ -458,6 +477,7 @@ fn app() -> Element {
         let mut jobs = ctx.desktop.downloads.subscribe();
         spawn(async move {
             while jobs.changed().await.is_ok() {
+                state.read().desktop.downloads.reap();
                 state.write().downloads = jobs.borrow_and_update().clone();
             }
         });
@@ -502,7 +522,12 @@ fn app() -> Element {
             });
         }
         spawn(async move {
-            while let Some(event) = events.recv().await {
+            loop {
+                let event = tokio::select! {
+                    Some(event) = events.recv() => event,
+                    Some(url) = urls.recv() => Event::Open(url),
+                    else => break,
+                };
                 let mut ui = state.write();
                 if let Err(e) = ui.event(event) {
                     ui.error = e.to_string();

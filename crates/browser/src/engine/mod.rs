@@ -22,6 +22,7 @@ pub enum Event {
     Started(ViewId, String),
     Loaded(ViewId, String),
     Failed(ViewId, String),
+    Interrupted(ViewId),
     RestoreFailed(&'static str),
     Title(ViewId, String),
     Favicon(ViewId, String, Vec<u8>),
@@ -40,7 +41,12 @@ pub enum Event {
     PopupRequest(u64, PopupRequest),
     PopupReply(u64, u32, serde_json::Value),
     Open(String),
-    Download(String, PathBuf),
+    Download {
+        view: ViewId,
+        url: String,
+        hint: PathBuf,
+        transfer: Option<Box<dyn crate::download::PageDownload>>,
+    },
 }
 
 #[derive(Debug, serde::Deserialize)]
