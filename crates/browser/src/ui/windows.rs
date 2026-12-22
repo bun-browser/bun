@@ -25,6 +25,8 @@ pub(super) struct Desktop {
     pub changes: broadcast::Sender<(WindowId, Change)>,
     pub extension_revision: Cell<u64>,
     pub importing: tokio::sync::Mutex<()>,
+    pub restart: Rc<RefCell<Option<super::restart::Restart>>>,
+    pub import_message: RefCell<Option<String>>,
     windows: RefCell<Vec<(WindowId, SessionWindow)>>,
     quitting: Cell<bool>,
 }
@@ -69,6 +71,8 @@ impl Desktop {
             changes,
             extension_revision: Cell::new(0),
             importing: tokio::sync::Mutex::new(()),
+            restart: Rc::default(),
+            import_message: RefCell::default(),
             windows: RefCell::default(),
             quitting: Cell::new(false),
         }))
@@ -130,6 +134,9 @@ impl Desktop {
 
 impl State {
     pub(super) fn save_window(&self) -> Result<()> {
+        if self.desktop.quitting.get() {
+            return Ok(());
+        }
         let window = &self.window;
         let mut current = self.tabs.session();
         let id = window.id();

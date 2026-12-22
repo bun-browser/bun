@@ -33,6 +33,7 @@ mod icons;
 mod language;
 mod library;
 mod menu;
+mod restart;
 mod settings;
 mod styles;
 mod theme;
@@ -89,7 +90,11 @@ pub fn launch(
     mut temp: Option<tempfile::TempDir>,
     url: Option<String>,
     inbox: Option<Inbox>,
+    resume_import: bool,
 ) -> Result<()> {
+    let restored = resume_import
+        .then(|| restart::Restart::receive(&profile))
+        .transpose()?;
     let mut saved = profile
         .session()?
         .map(|s| s.windows)
@@ -99,8 +104,14 @@ pub fn launch(
     let cfg = config(&profile.root, primary.window);
     #[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
     let cfg = controls_test::test_loop(cfg);
+    let desktop = Desktop::new(profile, service, temp.is_some(), inbox.is_some())?;
+    if let Some((sites, message)) = restored {
+        desktop.pages.restore_sites(sites);
+        desktop.import_message.replace(Some(message));
+    }
+    let restart = desktop.restart.clone();
     let ctx = Rc::new(Launch {
-        desktop: Desktop::new(profile, service, temp.is_some(), inbox.is_some())?,
+        desktop,
         first: true,
         saved: primary,
         additional: saved.take(15).collect(),
@@ -112,6 +123,12 @@ pub fn launch(
         if matches!(event, WindowEvent::LoopDestroyed) {
             if let Some(dir) = temp.take() {
                 remove_private_profile(dir);
+            }
+            if let Some(next) = restart.take() {
+                if let Err(e) = next.finish() {
+                    eprintln!("Bun snapshot restart: {e}");
+                    std::process::exit(1);
+                }
             }
         }
     });
@@ -233,7 +250,13 @@ impl State {
             downloads: desktop.downloads.subscribe().borrow().clone(),
             history: Vec::new(),
             lang,
-            panel: if welcome { Panel::Welcome } else { Panel::None },
+            panel: if ctx.first && desktop.import_message.borrow().is_some() {
+                Panel::Settings(Section::Transfer)
+            } else if welcome {
+                Panel::Welcome
+            } else {
+                Panel::None
+            },
             grip: None,
             fullscreen: false,
             frame_id: 0,

@@ -20,7 +20,7 @@ pub struct Profile {
 }
 
 /// Never put page storage or cookie values into the shell's SQLite documents.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct SiteData {
     pub cookies: Vec<bun_transfer::StoredCookie>,
     pub local_storage: std::collections::BTreeMap<String, Vec<(String, String)>>,
@@ -41,7 +41,7 @@ fn web_store_id_is_local_to_a_persistent_profile() {
 }
 
 impl SiteData {
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         ensure!(self.cookies.len() <= 20000, "too many cookies");
         for cookie in &self.cookies {
             ensure!(
@@ -460,7 +460,21 @@ impl Profile {
         password: Option<&str>,
         options: ImportOptions,
     ) -> Result<(Session, SiteData)> {
-        self.apply_import(PreparedImport::read(bytes, password)?, options)
+        self.apply_import(PreparedImport::read(bytes, password)?, options, None)
+    }
+
+    /// Only the pipe contents authorized by the last committed snapshot
+    /// may resume a profile. No cookie or storage values go into SQLite.
+    pub(crate) fn consume_restart(&self, bytes: &[u8]) -> Result<()> {
+        let value = serde_json::to_string(&checksum(bytes))?;
+        ensure!(
+            self.db.execute(
+                "DELETE FROM documents WHERE key='resume_import' AND value=?1",
+                [value],
+            )? == 1,
+            "no matching snapshot restart for this profile"
+        );
+        Ok(())
     }
 
     pub(crate) fn backup_before_import(
@@ -528,7 +542,7 @@ impl Profile {
 
 pub(crate) const TRANSFER_LIMIT: usize = 128 * 1024 * 1024;
 
-fn checksum(bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn checksum(bytes: &[u8]) -> Vec<u8> {
     ring::digest::digest(&ring::digest::SHA256, bytes)
         .as_ref()
         .to_vec()
@@ -574,7 +588,7 @@ pub(crate) struct PreparedImport {
     pub bookmarks: Option<Bookmarks>,
     downloads: Option<Downloads>,
     history: Option<Vec<HistoryEntry>>,
-    sites: SiteData,
+    pub sites: SiteData,
 }
 
 impl PreparedImport {
@@ -710,6 +724,7 @@ impl Profile {
         &self,
         bundle: PreparedImport,
         options: ImportOptions,
+        restart: Option<&[u8]>,
     ) -> Result<(Session, SiteData)> {
         let PreparedImport {
             manifest,
@@ -729,6 +744,12 @@ impl Profile {
             "snapshots must be restored in full"
         );
         let tx = self.db.unchecked_transaction()?;
+        if manifest.kind == bun_transfer::TransferKind::Snapshot {
+            tx.execute("DELETE FROM documents WHERE key='resume_import'", [])?;
+            if let Some(digest) = restart {
+                write(&tx, "resume_import", &digest)?;
+            }
+        }
         if options.settings {
             ensure!(
                 settings.custom_filters.len() <= 1024 * 1024 && settings.custom_lists.len() <= 16,
@@ -801,6 +822,21 @@ fn insert_visit(db: &Connection, entry: &HistoryEntry) -> Result<()> {
     db.prepare_cached("INSERT INTO visits (url,title,visited_at) VALUES (?1,?2,?3)")?
         .execute(params![entry.url, entry.title, entry.visited_at])?;
     Ok(())
+}
+
+#[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[test]
+fn snapshot_restart_only_accepts_the_committed_data_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Profile::open(dir.path()).unwrap();
+    let packet = b"fixture: approved data";
+    assert!(db.consume_restart(packet).is_err());
+    db.put("resume_import", &checksum(packet)).unwrap();
+    assert!(db.consume_restart(b"other data").is_err());
+    drop(db);
+    let db = Profile::open(dir.path()).unwrap();
+    db.consume_restart(packet).unwrap();
+    assert!(db.consume_restart(packet).is_err());
 }
 
 #[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]

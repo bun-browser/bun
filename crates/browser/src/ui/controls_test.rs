@@ -5,14 +5,34 @@ use bun_core::settings::{SearchEngine, SurfaceStyle};
 use std::process::Command;
 
 const ROOT: &str = "BUN_TEST_CHROME_ROOT";
+const RESUMED: &str = "BUN_TEST_CHROME_RESUMED";
+const FIXTURE: &str = "BUN_TEST_CHROME_URL";
+
+pub(super) fn restart_command() -> Command {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.env(RESUMED, "1").args([
+        "--exact",
+        "ui::controls_test::desktop_controls_change_a_real_profile",
+        "--nocapture",
+    ]);
+    command
+}
 
 #[test]
 fn desktop_controls_change_a_real_profile() {
     // Tao owns the process once the event loop starts.
     let Some(path) = std::env::var_os(ROOT) else {
         let dir = tempfile::tempdir().unwrap();
+        // Keep the same loopback origin available across a real restart.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
         let status = Command::new(std::env::current_exe().unwrap())
             .env(ROOT, dir.path())
+            .env_remove(RESUMED)
+            .env(FIXTURE, runtime.block_on(serve_fixture()))
             .args([
                 "--exact",
                 "ui::controls_test::desktop_controls_change_a_real_profile",
@@ -23,6 +43,11 @@ fn desktop_controls_change_a_real_profile() {
         assert!(status.success(), "desktop test exited with {status}");
         let db = Profile::open(dir.path()).unwrap();
         assert_eq!(db.get::<bool>("controls_verified").unwrap(), Some(true));
+        assert_ne!(
+            db.get::<u32>("before_restart").unwrap().unwrap(),
+            db.get::<u32>("after_restart").unwrap().unwrap()
+        );
+        assert!(db.get::<Vec<u8>>("resume_import").unwrap().is_none());
         assert_eq!(
             db.settings().unwrap().search_engine,
             SearchEngine::DuckDuckGo
@@ -88,14 +113,24 @@ fn desktop_controls_change_a_real_profile() {
         .unwrap();
     let _guard = runtime.enter();
     let profile = Profile::open(Path::new(&path)).unwrap();
-    profile
-        .save_settings(&Settings {
-            language: "en".into(),
-            ..Default::default()
-        })
-        .unwrap();
+    if std::env::var_os(RESUMED).is_none() {
+        profile
+            .save_settings(&Settings {
+                language: "en".into(),
+                ..Default::default()
+            })
+            .unwrap();
+    }
     let service = runtime.block_on(LocalService::start(&profile)).unwrap();
-    launch(profile, service, None, None, None).unwrap();
+    launch(
+        profile,
+        service,
+        None,
+        None,
+        None,
+        std::env::var_os(RESUMED).is_some(),
+    )
+    .unwrap();
 }
 
 pub(super) fn test_loop(cfg: Config) -> Config {
@@ -705,7 +740,30 @@ async fn page_download(state: Signal<State>, win: &DesktopContext, generated: bo
     }
 }
 
+async fn serve_fixture() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let router = axum::Router::new().route(
+        "/",
+        axum::routing::get(|| async {
+            axum::response::Html("<title>Fixture</title><link rel='icon' type='image/png' href='/site.png'><p>Bun bun [Й].*🌿</p>")
+        }),
+    ).route("/receipt",axum::routing::post(|headers:axum::http::HeaderMap, body:String|async move{
+        let signed_in=headers.get("cookie").and_then(|v|v.to_str().ok()).is_some_and(|s|s.contains("session=fixture"));
+        let payload=if signed_in && body=="number=928" {"POST:928"}else{"invalid"};
+        ([("content-disposition","attachment; filename=order.bin")],payload)
+    })).route("/site.png",axum::routing::get(||async {
+        ([("content-type","image/png")],include_bytes!("../../../../assets/bun-icon-256.png").as_slice())
+    }));
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    url
+}
+
 pub(super) async fn exercise(mut state: Signal<State>) {
+    let url = std::env::var(FIXTURE).unwrap();
+    if std::env::var_os(RESUMED).is_some() {
+        return restored_controls(state, url).await;
+    }
     let win = state.read().window.clone();
     click(&win, ".welcome-actions .primary").await;
     click(&win, ".new-tab").await;
@@ -794,21 +852,6 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     until(&win, "all('.support-qr').length===2").await;
     click(&win, ".tab.active .tab-close").await;
     until(&win, "all('.tab').length===1").await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/", listener.local_addr().unwrap());
-    let router = axum::Router::new().route(
-        "/",
-        axum::routing::get(|| async {
-            axum::response::Html("<title>Fixture</title><link rel='icon' type='image/png' href='/site.png'><p>Bun bun [Й].*🌿</p>")
-        }),
-    ).route("/receipt",axum::routing::post(|headers:axum::http::HeaderMap, body:String|async move{
-        let signed_in=headers.get("cookie").and_then(|v|v.to_str().ok()).is_some_and(|s|s.contains("session=fixture"));
-        let payload=if signed_in && body=="number=928" {"POST:928"}else{"invalid"};
-        ([("content-disposition","attachment; filename=order.bin")],payload)
-    })).route("/site.png",axum::routing::get(||async {
-        ([("content-type","image/png")],include_bytes!("../../../../assets/bun-icon-256.png").as_slice())
-    }));
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     until(&win,&format!("(q('.omni-input').value='{url}',q('.omni-input').dispatchEvent(new Event('input',{{bubbles:true}})))")).await;
     until(&win,&format!("q('.omni-input').value==='{url}' && (q('.omni-input').dispatchEvent(new KeyboardEvent('keydown',{{key:'Enter',code:'Enter',bubbles:true}})),true)")).await;
     until(
@@ -941,6 +984,11 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     until(&win, &format!("(q('.unlock').value='{pass}',q('.unlock').dispatchEvent(new Event('input',{{bubbles:true}})))")).await;
     until(&win,"(q('.unlock').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true,cancelable:true})),true)").await;
     until(&win,"q('.transfer-preview .transfer-meta')?.textContent.includes('Tabs: 2') && q('.transfer-tabs')?.textContent.includes('Fixture') && !q('.unlock')").await;
+    until(
+        &win,
+        "q('.transfer-preview .primary')?.textContent==='Import & restart'",
+    )
+    .await;
     click(&win, ".transfer-preview .primary").await;
     until(
         &win,
@@ -950,8 +998,41 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     assert!(!state.read().tabs.active().suspended);
     assert_ne!(desktop.db.settings().unwrap().downloads_ask, ask);
     assert!(!desktop.db.root.join("backups").exists());
+    {
+        let _import = desktop.importing.try_lock().unwrap();
+        state
+            .write()
+            .request_download(url.clone(), "during-import.txt".into(), None);
+        assert!(state.read().error.contains("Finish importing"));
+        assert!(!desktop.downloads.busy());
+        state.write().error.clear();
+    }
+    desktop
+        .db
+        .put("before_restart", &std::process::id())
+        .unwrap();
+    desktop.db.put("expected_ask", &ask).unwrap();
+    until(
+        &win,
+        "q('.transfer-preview .danger')?.textContent==='Confirm: replace profile & restart'",
+    )
+    .await;
     until(&win,"(q('.backup-password').value='recovery password',q('.backup-password').dispatchEvent(new Event('input',{bubbles:true})))").await;
     click(&win, ".transfer-preview .danger").await;
+    *STEP.lock().unwrap() = "restart after import".into();
+    until(&win, "q('.transfer-error') || q('.transfer-banner.ok')").await;
+    panic!("import did not restart Bun");
+}
+
+async fn restored_controls(state: Signal<State>, url: String) {
+    let desktop = state.read().desktop.clone();
+    desktop
+        .db
+        .put("after_restart", &std::process::id())
+        .unwrap();
+    let ask = desktop.db.get::<bool>("expected_ask").unwrap().unwrap();
+    let win = state.read().window.clone();
+    let origin = url.trim_end_matches('/');
     until(&win, "q('.transfer-banner.ok')?.textContent.includes('before-import-') && !q('.transfer-preview')").await;
     assert_eq!(desktop.db.settings().unwrap().downloads_ask, ask);
     click(&win, ".set-close").await;
@@ -960,8 +1041,14 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     assert!(state.read().tabs.active().suspended);
     // Saving a second snapshot before waking a tab must preserve the import.
     let waiting = desktop.pages.capture_sites().await.unwrap();
-    assert_eq!(waiting.local_storage, sites.local_storage);
-    assert_eq!(waiting.cookies, sites.cookies);
+    assert_eq!(
+        waiting.local_storage[origin],
+        [("test".to_owned(), "restored".to_owned())]
+    );
+    assert!(waiting
+        .cookies
+        .iter()
+        .any(|c| c.name == "bun" && c.value == "private"));
     assert!(desktop
         .pages
         .storage_script("https://example.net/")

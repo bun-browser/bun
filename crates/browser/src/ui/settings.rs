@@ -793,7 +793,8 @@ fn Transfer() -> Element {
     let ui = state.read();
     let l = ui.lang;
     let mut secret = use_signal(String::new);
-    let mut status = use_signal(String::new);
+    let restart = !ui.desktop.automated;
+    let mut status = use_signal(|| ui.desktop.import_message.take().unwrap_or_default());
     let mut busy = use_signal(|| false);
     let mut preview = use_signal(|| None::<Preview>);
     let mut password = use_signal(String::new);
@@ -905,7 +906,13 @@ fn Transfer() -> Element {
                             }
                         }else if full {
                             if confirming() {
-                                p {class:"transfer-note",{l.t("Replace current settings and tabs?")} " "
+                                p {class:"transfer-note",
+                                    if restart {
+                                        {l.t("The current profile is backed up to {path} and then replaced by the snapshot. The browser closes and reopens.").replace("{path}","backups/before-import-…")}
+                                    }else{
+                                        {l.t("Replace current settings and tabs?")}
+                                    }
+                                    " "
                                     "{l.t(\"Bookmarks\")} · {l.t(\"History\")} · {l.t(\"Downloads\")} · {l.t(\"Cookies from a loaded page\")}"}
                                 label {class:"transfer-password-row",
                                     {l.t("Password for the backup of your current profile")}
@@ -937,9 +944,11 @@ fn Transfer() -> Element {
                                     onclick:move |_|apply(),{l.t("Apply key")}}
                             }else if matches!(item,Preview::Ready{..}) {
                                 if confirming() {
-                                    button {class:"btn danger",disabled:busy()||password.read().is_empty(),onclick:move |_|apply(),{l.t("Restore")}}
+                                    button {class:"btn danger",disabled:busy()||password.read().is_empty(),onclick:move |_|apply(),
+                                        {l.t(if restart {"Confirm: replace profile & restart"} else {"Restore"})}}
                                 }else{
-                                    button {class:"btn primary",disabled:busy(),onclick:move |_|confirming.set(true),{l.t("Import snapshot…")}}
+                                    button {class:"btn primary",disabled:busy(),onclick:move |_|confirming.set(true),
+                                        {l.t(if restart {"Import & restart"} else {"Import snapshot…"})}}
                                 }
                             }
                             button {class:"btn cancel",disabled:busy(),onclick:move |_|{
@@ -1129,7 +1138,7 @@ async fn transfer(
 
 async fn apply_bundle(
     mut state: Signal<State>,
-    bundle: PreparedImport,
+    mut bundle: PreparedImport,
     backup_password: Option<String>,
     options: ImportOptions,
 ) -> Result<Option<String>> {
@@ -1145,6 +1154,7 @@ async fn apply_bundle(
     let snapshot = bundle.manifest.kind == bun_transfer::TransferKind::Snapshot;
     let mut message = None;
     let mut recovery = None;
+    let mut restart = None;
     if snapshot {
         ensure!(!desktop.ephemeral, "persistent profile required");
         let password = backup_password.context("backup password required")?;
@@ -1157,26 +1167,50 @@ async fn apply_bundle(
             Profile::open(&folder)?.backup_before_import(&session, &sites, &password)
         })
         .await??;
+        let counts = &bundle.manifest.counts;
+        let banner = state
+            .read()
+            .lang
+            .t("Snapshot imported: {tabs} tabs, {cookies} cookies (backup kept in {path})")
+            .replace("{tabs}", &counts.tabs.to_string())
+            .replace("{cookies}", &counts.cookies.to_string())
+            .replace("{path}", &backup.path().display().to_string());
+        if desktop.automated {
+            // An MCP client owns this process and its transport.
+            message = Some(banner);
+        } else {
+            let folder = desktop.db.root.clone();
+            let sites = std::mem::take(&mut bundle.sites);
+            restart = Some(
+                tokio::task::spawn_blocking(move || {
+                    super::restart::Restart::prepare(&folder, sites, banner)
+                })
+                .await??,
+            );
+        }
         ensure!(
             desktop.db.revision() == revision && !desktop.downloads.busy(),
             "profile changed while backing up; please retry the import"
-        );
-        let counts = &bundle.manifest.counts;
-        message = Some(
-            state
-                .read()
-                .lang
-                .t("Snapshot imported: {tabs} tabs, {cookies} cookies (backup kept in {path})")
-                .replace("{tabs}", &counts.tabs.to_string())
-                .replace("{cookies}", &counts.cookies.to_string())
-                .replace("{path}", &backup.path().display().to_string()),
         );
         recovery = Some(backup.keep()?);
     }
     // Parsing, validation and password processing have finished off-thread.
     // Do not yield between checking the revision, committing and updating
     // the windows: their close handlers could otherwise save the old session.
-    let (session, sites) = desktop.db.apply_import(bundle, options)?;
+    let (session, sites) = desktop.db.apply_import(
+        bundle,
+        options,
+        restart.as_ref().map(|r| r.digest.as_slice()),
+    )?;
+    if let Some(next) = restart {
+        desktop.restart.replace(Some(next));
+        desktop.quit(&state.read().window);
+        // Rotation must finish before the event loop exits.
+        if let Some(backup) = recovery {
+            desktop.db.rotate_backups(backup)?;
+        }
+        return Ok(message);
+    }
     if let Some(backup) = recovery {
         let folder = desktop.db.root.clone();
         tokio::task::spawn_blocking(move || {
