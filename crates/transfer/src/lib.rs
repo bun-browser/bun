@@ -871,19 +871,20 @@ pub fn apply_library_files(profile_root: &Path, files: &[StorageFile]) -> Res<()
 
 /// Writes a file atomically (temporary sibling + rename).
 pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> Res<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create folder: {e}"))?;
-    }
-    let file_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "transfer.bun".to_string());
-    let tmp = path.with_file_name(format!("{file_name}.tmp"));
-    fs::write(&tmp, bytes).map_err(|e| format!("write file: {e}"))?;
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("replace file: {e}")
-    })
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent).map_err(|e| format!("create folder: {e}"))?;
+    // Never truncate an existing sibling (or follow a symlink) for staging.
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(parent).map_err(|e| format!("create file: {e}"))?;
+    tmp.write_all(bytes)
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(|e| format!("write file: {e}"))?;
+    tmp.persist(path)
+        .map_err(|e| format!("replace file: {e}"))?;
+    Ok(())
 }
 
 // ── Tests ───────────────────────────────────────────────────────────────
@@ -1441,6 +1442,25 @@ mod tests {
             same_site: None,
         };
         assert_eq!(host_cookie.host_url(), "https://example.org/");
+    }
+
+    #[test]
+    #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+    fn export_preserves_unrelated_sibling_files() {
+        let root = temp_dir("unrelated");
+        let existing = root.join("out.bun.tmp");
+        fs::write(&existing, b"personal").unwrap();
+        let target = root.join("out.bun");
+        write_file_atomic(&target, b"archive").unwrap();
+        assert_eq!(fs::read(&existing).unwrap(), b"personal");
+        assert_eq!(fs::read(&target).unwrap(), b"archive");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(target.metadata().unwrap().permissions().mode() & 0o077, 0);
+        }
+        assert_eq!(root.read_dir().unwrap().count(), 2);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
