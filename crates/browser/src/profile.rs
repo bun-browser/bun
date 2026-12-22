@@ -8,7 +8,7 @@ use bun_core::{
     settings::Settings,
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -460,58 +460,191 @@ impl Profile {
         password: Option<&str>,
         options: ImportOptions,
     ) -> Result<(Session, SiteData)> {
+        self.apply_import(PreparedImport::read(bytes, password)?, options)
+    }
+
+    pub(crate) fn backup_before_import(
+        &self,
+        session: &Session,
+        sites: &SiteData,
+        password: &str,
+    ) -> Result<PendingBackup> {
+        ensure!(
+            session.windows.len() <= 16 && session.windows.iter().all(|w| w.tabs.len() <= 500),
+            "current session is too large to restore from a backup"
+        );
+        let bytes = self.export_with_sites(session, true, Some(password), sites)?;
+        self.write_backup(&bytes)
+    }
+
+    fn write_backup(&self, bytes: &[u8]) -> Result<PendingBackup> {
+        use std::io::Write;
+        ensure!(bytes.len() <= TRANSFER_LIMIT, "backup exceeds 128 MiB");
+        let dir = self.root.join("backups");
+        std::fs::create_dir_all(&dir)?;
+        let stamp = bun_transfer::date_stamp(bun_transfer::unix_now());
+        let mut backup = tempfile::Builder::new()
+            .prefix(&format!("before-import-{stamp}-"))
+            .suffix(".bun")
+            .tempfile_in(dir)?;
+        backup.write_all(bytes)?;
+        backup.as_file().sync_all()?;
+        Ok(PendingBackup {
+            file: backup,
+            checksum: checksum(bytes),
+        })
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.db.total_changes()
+    }
+
+    /// Only our last three automatic copies participate in rotation. Do not
+    /// touch personal snapshots, older CEF folders or replaced files.
+    pub(crate) fn rotate_backups(&self, latest: SavedBackup) -> Result<()> {
+        const KEY: &str = "automatic_backups";
+        let mut backups: Vec<SavedBackup> = self.get(KEY)?.unwrap_or_default();
+        backups.insert(0, latest);
+        let retained = &backups[..backups.len().min(3)];
+        self.put(KEY, &retained)?;
+        for old in backups.into_iter().skip(3) {
+            if !old.name.starts_with("before-import-")
+                || !old.name.ends_with(".bun")
+                || old.name.contains(['/', '\\', ':'])
+            {
+                continue;
+            }
+            let path = self.root.join("backups").join(old.name);
+            if std::fs::symlink_metadata(&path)
+                .is_ok_and(|m| m.is_file() && m.len() <= TRANSFER_LIMIT as u64)
+                && std::fs::read(&path).is_ok_and(|bytes| checksum(&bytes) == old.checksum)
+            {
+                std::fs::remove_file(path)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) const TRANSFER_LIMIT: usize = 128 * 1024 * 1024;
+
+fn checksum(bytes: &[u8]) -> Vec<u8> {
+    ring::digest::digest(&ring::digest::SHA256, bytes)
+        .as_ref()
+        .to_vec()
+}
+
+pub(crate) struct PendingBackup {
+    file: tempfile::NamedTempFile,
+    checksum: Vec<u8>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SavedBackup {
+    name: String,
+    checksum: Vec<u8>,
+}
+
+impl PendingBackup {
+    pub fn path(&self) -> &Path {
+        self.file.path()
+    }
+
+    pub fn keep(self) -> Result<SavedBackup> {
+        let name = self
+            .path()
+            .file_name()
+            .context("missing backup name")?
+            .to_string_lossy()
+            .into_owned();
+        self.file.keep()?;
+        Ok(SavedBackup {
+            name,
+            checksum: self.checksum,
+        })
+    }
+}
+
+/// One decoded archive, shared by preview and commit. Decoding cannot touch
+/// the current profile, and applying it never rereads the selected path.
+pub(crate) struct PreparedImport {
+    pub manifest: bun_transfer::Manifest,
+    pub session: Session,
+    pub settings: Settings,
+    pub bookmarks: Option<Bookmarks>,
+    downloads: Option<Downloads>,
+    history: Option<Vec<HistoryEntry>>,
+    sites: SiteData,
+}
+
+impl PreparedImport {
+    pub fn has_history(&self) -> bool {
+        self.history.is_some()
+    }
+
+    pub fn has_downloads(&self) -> bool {
+        self.downloads.is_some()
+    }
+
+    pub fn read(bytes: &[u8], password: Option<&str>) -> Result<Self> {
         use bun_transfer::{read_key, read_manifest, read_snapshot, TransferKind, LIBRARY_DIR};
         use std::collections::HashSet;
         ensure!(
-            bytes.len() <= 128 * 1024 * 1024,
+            bytes.len() <= TRANSFER_LIMIT,
             "transfer file exceeds 128 MiB"
         );
-        ensure!(
-            options.settings || options.bookmarks || options.tabs != TabImport::Keep,
-            "nothing to import"
-        );
+        let mut manifest = read_manifest(bytes).map_err(anyhow::Error::msg)?;
         let mut downloads = None;
         let mut history = None;
         let mut sites = SiteData::default();
-        let (settings, session, bookmarks) =
-            match read_manifest(bytes).map_err(anyhow::Error::msg)?.kind {
-                TransferKind::Key => {
-                    let key = read_key(bytes).map_err(anyhow::Error::msg)?;
-                    (key.settings, key.session, key.bookmarks)
-                }
-                TransferKind::Snapshot => {
-                    ensure!(
-                        options == ImportOptions::ALL,
-                        "snapshots must be restored in full"
-                    );
-                    let snap = read_snapshot(bytes, password).map_err(anyhow::Error::msg)?;
-                    let mut bookmarks = None;
-                    for file in snap.storage {
-                        if file.path == bun_transfer::LOCAL_STORAGE {
-                            ensure!(
-                                file.bytes.len() <= 32 * 1024 * 1024,
-                                "snapshot local storage exceeds 32 MiB"
-                            );
-                            sites.local_storage = serde_json::from_slice(&file.bytes)?;
-                            continue;
-                        }
-                        if let Some(name) = file.path.strip_prefix(&format!("{LIBRARY_DIR}/")) {
-                            match name {
-                                "bookmarks.json" => bookmarks = Some(file.bytes),
-                                "downloads.json" => {
-                                    downloads =
-                                        Some(serde_json::from_slice::<Downloads>(&file.bytes)?)
-                                }
-                                "history.jsonl" => history = Some(file.bytes),
-                                _ => {}
+        let (settings, session, bookmarks) = match manifest.kind {
+            TransferKind::Key => {
+                let key = read_key(bytes).map_err(anyhow::Error::msg)?;
+                (key.settings, key.session, key.bookmarks)
+            }
+            TransferKind::Snapshot => {
+                let snap = read_snapshot(bytes, password).map_err(anyhow::Error::msg)?;
+                manifest.counts.storage_files = snap.storage.len();
+                manifest.counts.cookies = snap.cookies.len();
+                let mut bookmarks = None;
+                for file in snap.storage {
+                    if file.path == bun_transfer::LOCAL_STORAGE {
+                        ensure!(
+                            file.bytes.len() <= 32 * 1024 * 1024,
+                            "snapshot local storage exceeds 32 MiB"
+                        );
+                        sites.local_storage = serde_json::from_slice(&file.bytes)?;
+                        continue;
+                    }
+                    if let Some(name) = file.path.strip_prefix(&format!("{LIBRARY_DIR}/")) {
+                        match name {
+                            "bookmarks.json" => bookmarks = Some(file.bytes),
+                            "downloads.json" => {
+                                downloads = Some(serde_json::from_slice::<Downloads>(&file.bytes)?)
                             }
+                            "history.jsonl" => {
+                                let mut visits = Vec::new();
+                                for line in file
+                                    .bytes
+                                    .split(|b| *b == b'\n')
+                                    .filter(|line| !line.is_empty())
+                                    .take(HISTORY_KEEP_ENTRIES)
+                                {
+                                    let entry: HistoryEntry = serde_json::from_slice(line)?;
+                                    web_url(&entry.url)?;
+                                    visits.push(entry);
+                                }
+                                history = Some(visits);
+                            }
+                            _ => {}
                         }
                     }
-                    sites.cookies = snap.cookies;
-                    sites.validate()?;
-                    (snap.settings, snap.session, bookmarks)
                 }
-            };
+                sites.cookies = snap.cookies;
+                sites.validate()?;
+                (snap.settings, snap.session, bookmarks)
+            }
+        };
         ensure!(session.windows.len() <= 16, "too many windows");
         for window in &session.windows {
             ensure!(window.tabs.len() <= 500, "too many tabs");
@@ -521,6 +654,80 @@ impl Profile {
                 }
             }
         }
+        let mut bookmarks = bookmarks
+            .as_deref()
+            .map(serde_json::from_slice::<Bookmarks>)
+            .transpose()?;
+        if let Some(items) = &mut bookmarks {
+            let mut ids = HashSet::new();
+            for item in &mut items.items {
+                web_url(&item.url)?;
+                ensure!(
+                    item.id < u64::MAX && ids.insert(item.id),
+                    "invalid bookmark ID"
+                );
+                if item
+                    .icon
+                    .as_ref()
+                    .is_some_and(|s| !s.starts_with("data:image/png;base64,") || s.len() > 131072)
+                {
+                    item.icon = None;
+                }
+            }
+        }
+        if let Some(items) = &mut downloads {
+            let mut ids = HashSet::new();
+            for item in &mut items.items {
+                crate::download::validate_url(&item.url)?;
+                ensure!(
+                    item.id < u64::MAX && ids.insert(item.id),
+                    "invalid download ID"
+                );
+                // Paths in an archive are untrusted and may refer to a
+                // completely different machine. Restore history only.
+                item.path.clear();
+                if item.state != "completed" {
+                    item.state = "interrupted".into();
+                }
+            }
+        }
+        manifest.counts.tabs = session.tabs_len();
+        manifest.counts.paused_sites = settings.disabled_sites.len();
+        Ok(Self {
+            manifest,
+            session,
+            settings,
+            bookmarks,
+            downloads,
+            history,
+            sites,
+        })
+    }
+}
+
+impl Profile {
+    pub(crate) fn apply_import(
+        &self,
+        bundle: PreparedImport,
+        options: ImportOptions,
+    ) -> Result<(Session, SiteData)> {
+        let PreparedImport {
+            manifest,
+            session,
+            settings,
+            bookmarks,
+            downloads,
+            history,
+            sites,
+        } = bundle;
+        ensure!(
+            options.settings || options.bookmarks || options.tabs != TabImport::Keep,
+            "nothing to import"
+        );
+        ensure!(
+            manifest.kind != bun_transfer::TransferKind::Snapshot || options == ImportOptions::ALL,
+            "snapshots must be restored in full"
+        );
         let tx = self.db.unchecked_transaction()?;
         if options.settings {
             ensure!(
@@ -557,46 +764,15 @@ impl Profile {
                 write(&tx, "session", &merged)?;
             }
         }
-        if let Some(raw) = bookmarks.filter(|_| options.bookmarks) {
-            let mut items: Bookmarks = serde_json::from_slice(&raw)?;
-            let mut ids = HashSet::new();
-            for item in &mut items.items {
-                web_url(&item.url)?;
-                ensure!(
-                    item.id < u64::MAX && ids.insert(item.id),
-                    "invalid bookmark ID"
-                );
-                if item
-                    .icon
-                    .as_ref()
-                    .is_some_and(|s| !s.starts_with("data:image/png;base64,") || s.len() > 131072)
-                {
-                    item.icon = None;
-                }
-            }
+        if let Some(items) = bookmarks.filter(|_| options.bookmarks) {
             write_bookmarks(&tx, &items)?;
         }
-        if let Some(mut items) = downloads {
-            for item in &mut items.items {
-                crate::download::validate_url(&item.url)?;
-                // Paths in an archive are untrusted and may refer to a
-                // completely different machine. Restore history only.
-                item.path.clear();
-                if item.state != "completed" {
-                    item.state = "interrupted".into();
-                }
-            }
+        if let Some(items) = downloads {
             write(&tx, "downloads", &items)?;
         }
         if let Some(history) = history {
             tx.execute("DELETE FROM visits", [])?;
-            for line in history
-                .split(|b| *b == b'\n')
-                .filter(|line| !line.is_empty())
-                .take(HISTORY_KEEP_ENTRIES)
-            {
-                let entry: HistoryEntry = serde_json::from_slice(line)?;
-                web_url(&entry.url)?;
+            for entry in history {
                 insert_visit(&tx, &entry)?;
             }
         }
@@ -625,4 +801,34 @@ fn insert_visit(db: &Connection, entry: &HistoryEntry) -> Result<()> {
     db.prepare_cached("INSERT INTO visits (url,title,visited_at) VALUES (?1,?2,?3)")?
         .execute(params![entry.url, entry.title, entry.visited_at])?;
     Ok(())
+}
+
+#[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[test]
+fn rotate_only_unmodified_automatic_backups_after_successful_imports() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = Profile::open(temp.path()).unwrap();
+    let dir = db.root.join("backups");
+    std::fs::create_dir(&dir).unwrap();
+    let manual = dir.join("before-import-personal.bun");
+    std::fs::write(&manual, b"personal").unwrap();
+    let save = |index| {
+        let backup = db.write_backup(&[index]).unwrap();
+        let path = backup.path().to_owned();
+        db.rotate_backups(backup.keep().unwrap()).unwrap();
+        path
+    };
+    let replaced = save(1);
+    std::fs::write(&replaced, b"changed").unwrap();
+    let oldest = save(2);
+    let retained = [save(3), save(4), save(5)];
+    assert!(!oldest.exists());
+    assert!(retained.iter().all(|p| p.is_file()));
+    assert_eq!(std::fs::read(manual).unwrap(), b"personal");
+    assert_eq!(std::fs::read(replaced).unwrap(), b"changed");
+    let unconfirmed = db.write_backup(&[6]).unwrap();
+    let path = unconfirmed.path().to_owned();
+    drop(unconfirmed);
+    assert!(!path.exists());
+    assert!(retained.iter().all(|p| p.is_file()));
 }

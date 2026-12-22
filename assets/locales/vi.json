@@ -1,4 +1,5 @@
 {
+  "Password for the backup of your current profile": "Mật khẩu cho bản sao lưu hồ sơ hiện tại",
   "Tor error: {detail}": "Tor error: {detail}",
   "Connecting to the Tor network… {progress}%": "Connecting to the Tor network… {progress}%",
   "Save": "Lưu",

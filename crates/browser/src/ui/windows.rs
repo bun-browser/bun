@@ -24,6 +24,7 @@ pub(super) struct Desktop {
     pub automated: bool,
     pub changes: broadcast::Sender<(WindowId, Change)>,
     pub extension_revision: Cell<u64>,
+    pub importing: tokio::sync::Mutex<()>,
     windows: RefCell<Vec<(WindowId, SessionWindow)>>,
     quitting: Cell<bool>,
 }
@@ -67,6 +68,7 @@ impl Desktop {
             automated,
             changes,
             extension_revision: Cell::new(0),
+            importing: tokio::sync::Mutex::new(()),
             windows: RefCell::default(),
             quitting: Cell::new(false),
         }))

@@ -57,6 +57,10 @@ impl State {
             self.error = "Automatic file downloads are disabled in MCP sessions".into();
             return;
         }
+        if self.desktop.importing.try_lock().is_err() {
+            self.error = "Finish importing before starting a download".into();
+            return;
+        }
         let suggested = suggested_name(&hint);
         #[cfg(test)]
         let dir = Some(self.desktop.db.root.clone());
@@ -336,9 +340,9 @@ fn History() -> Element {
 fn format_bytes(bytes: i64) -> String {
     match bytes {
         ..=0 => "0 B".into(),
-        ..1024 => format!("{bytes} B"),
-        ..1_048_576 => format!("{:.1} KB", bytes as f64 / 1024.),
-        ..1_073_741_824 => format!("{:.1} MB", bytes as f64 / 1_048_576.),
+        1..1024 => format!("{bytes} B"),
+        1024..1_048_576 => format!("{:.1} KB", bytes as f64 / 1024.),
+        1_048_576..1_073_741_824 => format!("{:.1} MB", bytes as f64 / 1_048_576.),
         _ => format!("{:.2} GB", bytes as f64 / 1_073_741_824.),
     }
 }

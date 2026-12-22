@@ -40,6 +40,25 @@ fn desktop_controls_change_a_real_profile() {
         assert_eq!(db.history(5).unwrap().len(), 4);
         assert_eq!(db.session().unwrap().unwrap().windows.len(), 2);
         assert_eq!(stored_counter(&db), 2);
+        let backups = dir
+            .path()
+            .join("backups")
+            .read_dir()
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(backups.len(), 1);
+        let previous = bun_transfer::read_snapshot(
+            &std::fs::read(backups[0].path()).unwrap(),
+            Some("recovery password"),
+        )
+        .unwrap();
+        assert_ne!(
+            previous.settings.downloads_ask,
+            db.settings().unwrap().downloads_ask
+        );
+        assert_eq!(previous.session.windows.len(), 2);
+        assert!(previous.cookies.iter().all(|cookie| cookie.name != "bun"));
         return;
     };
     std::panic::set_hook(Box::new(|err| {
@@ -49,7 +68,7 @@ fn desktop_controls_change_a_real_profile() {
     // The full flow creates several WebKit processes, imports an encrypted
     // snapshot and opens two windows. Keep the individual control deadlines.
     std::thread::spawn(|| {
-        // QEMU with software rendering also runs two password derivations.
+        // QEMU with software rendering also runs several password derivations.
         // Give the whole scenario its own deadline, independent of each step.
         std::thread::sleep(Duration::from_secs(if cfg!(target_os = "linux") {
             600
@@ -432,7 +451,13 @@ async fn find_controls(mut state: Signal<State>, win: &DesktopContext) {
     until(win,"(q('.find-input').value='[missing].*',q('.find-input').dispatchEvent(new Event('input',{bubbles:true})))").await;
     until(win, "q('.find-count.none')?.textContent==='No results'").await;
     assert_eq!(evaluate(state, "getSelection().toString()").await, "");
-    click(win, ".find-btn:last-child").await;
+    until(win,"(q('.find-input').value='[Й].*🌿',q('.find-input').dispatchEvent(new Event('input',{bubbles:true})))").await;
+    until(win, "q('.find-count')?.textContent==='1/1'").await;
+    assert_eq!(
+        evaluate(state, "getSelection().toString()").await,
+        "[Й].*🌿"
+    );
+    until(win,"(q('.find-input').value='Bun',q('.find-input').dispatchEvent(new Event('input',{bubbles:true})),q('.find-btn:last-child').click(),true)").await;
     until(win, "!q('.findbar')").await;
     state.write().shortcut(Shortcut::FindNext(true));
     assert_eq!(state.read().panel, Panel::None);
@@ -442,6 +467,7 @@ async fn find_controls(mut state: Signal<State>, win: &DesktopContext) {
         "q('.find-input')?.value==='' && !q('.find-count') && !q('.find-btn.text.on')",
     )
     .await;
+    assert_eq!(evaluate(state, "getSelection().toString()").await, "");
     click(win, ".find-btn:last-child").await;
 }
 
@@ -773,7 +799,7 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     let router = axum::Router::new().route(
         "/",
         axum::routing::get(|| async {
-            axum::response::Html("<title>Fixture</title><link rel='icon' type='image/png' href='/site.png'><p>Bun bun</p>")
+            axum::response::Html("<title>Fixture</title><link rel='icon' type='image/png' href='/site.png'><p>Bun bun [Й].*🌿</p>")
         }),
     ).route("/receipt",axum::routing::post(|headers:axum::http::HeaderMap, body:String|async move{
         let signed_in=headers.get("cookie").and_then(|v|v.to_str().ok()).is_some_and(|s|s.contains("session=fixture"));
@@ -874,15 +900,62 @@ pub(super) async fn exercise(mut state: Signal<State>) {
         .export_with_sites(&desktop.session(), true, Some(pass), &sites)
         .unwrap();
     assert_eq!(evaluate(state,"(localStorage.removeItem('test'),document.cookie='bun=; Max-Age=0; Path=/',[localStorage.getItem('test'),document.cookie])").await,serde_json::json!([null,""]));
-    *STEP.lock().unwrap() = "restore snapshot".into();
-    settings::apply_bundle(
-        state,
-        bytes,
-        Some(pass.into()),
-        crate::profile::ImportOptions::ALL,
+    *STEP.lock().unwrap() = "preview snapshot".into();
+    let path = desktop.db.root.join("snapshot.bun");
+    std::fs::write(&path, bytes).unwrap();
+    let ask = state.read().settings.downloads_ask;
+    state.write().save_preferences(|p| p.downloads_ask = !ask);
+    state.write().show(Panel::Settings(Section::Transfer));
+    until(
+        &win,
+        "all('.transfer-block button').some(b=>b.textContent==='Import snapshot…' && !b.disabled)",
     )
-    .await
+    .await;
+    std::fs::write(
+        desktop.db.root.join("settings.bun"),
+        desktop
+            .db
+            .export_bundle(&desktop.session(), false, None)
+            .unwrap(),
+    )
     .unwrap();
+    click(&win, ".import-key").await;
+    until(&win, "q('.transfer-file')?.title.endsWith('settings.bun') && q('.transfer-preview .set-status')?.textContent.startsWith('Bun ') && ['UTC','Tabs: 2','Paused sites:', 'Bookmarks', 'Sidebar right'].every(s=>q('.transfer-meta')?.textContent.includes(s)) && q('.transfer-tabs')?.textContent.includes('Fixture')").await;
+    until(&win, "all('.transfer-options input[type=checkbox]').length===3 && q('.transfer-radio input')?.checked").await;
+    click(&win, ".transfer-preview .cancel").await;
+    click(&win, ".import-snapshot").await;
+    until(&win, "q('.transfer-preview .transfer-file')?.textContent==='snapshot.bun' && q('.transfer-preview .set-status')?.textContent==='encrypted' && !q('.transfer-tab')").await;
+    click(&win, ".transfer-preview .cancel").await;
+    until(&win, "!q('.transfer-preview')").await;
+    assert!(!desktop.db.root.join("backups").exists());
+    click(&win, ".import-snapshot").await;
+    until(&win, "q('.transfer-preview .unlock')").await;
+    // The preview and commit must refer to the same bytes even if the
+    // selected file is moved after the picker closes.
+    std::fs::remove_file(path).unwrap();
+    until(&win,"(q('.unlock').value='wrong',q('.unlock').dispatchEvent(new Event('input',{bubbles:true})))").await;
+    click(&win, ".transfer-preview .primary").await;
+    until(&win,"q('.transfer-error')?.textContent.includes('Wrong password or corrupted snapshot') && q('.unlock')?.value==='' && !q('.transfer-tab')").await;
+    assert_ne!(desktop.db.settings().unwrap().downloads_ask, ask);
+    assert!(!desktop.db.root.join("backups").exists());
+    until(&win, &format!("(q('.unlock').value='{pass}',q('.unlock').dispatchEvent(new Event('input',{{bubbles:true}})))")).await;
+    until(&win,"(q('.unlock').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true,cancelable:true})),true)").await;
+    until(&win,"q('.transfer-preview .transfer-meta')?.textContent.includes('Tabs: 2') && q('.transfer-tabs')?.textContent.includes('Fixture') && !q('.unlock')").await;
+    click(&win, ".transfer-preview .primary").await;
+    until(
+        &win,
+        "q('.transfer-preview .danger:disabled') && q('.backup-password')",
+    )
+    .await;
+    assert!(!state.read().tabs.active().suspended);
+    assert_ne!(desktop.db.settings().unwrap().downloads_ask, ask);
+    assert!(!desktop.db.root.join("backups").exists());
+    until(&win,"(q('.backup-password').value='recovery password',q('.backup-password').dispatchEvent(new Event('input',{bubbles:true})))").await;
+    click(&win, ".transfer-preview .danger").await;
+    until(&win, "q('.transfer-banner.ok')?.textContent.includes('before-import-') && !q('.transfer-preview')").await;
+    assert_eq!(desktop.db.settings().unwrap().downloads_ask, ask);
+    click(&win, ".set-close").await;
+    until(&win, "!q('.set-close')").await;
     *STEP.lock().unwrap() = "activate restored tab".into();
     assert!(state.read().tabs.active().suspended);
     // Saving a second snapshot before waking a tab must preserve the import.

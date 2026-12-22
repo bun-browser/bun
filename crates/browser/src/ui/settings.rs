@@ -2,7 +2,7 @@ use super::{
     icons::Icon, language::LANGUAGES, library::confirm, theme, Change, Panel, Section, State,
 };
 use crate::{
-    profile::{ImportOptions, Profile, TabImport},
+    profile::{ImportOptions, PreparedImport, Profile, TabImport, TRANSFER_LIMIT},
     service::NativeClient,
     shield::LISTS,
     shortcuts::KEYBOARD,
@@ -14,6 +14,7 @@ use bun_core::settings::{
     SIDEBAR_WIDTH_RANGE, TAB_HEIGHT_RANGE, TOOLBAR_HEIGHT_RANGE,
 };
 use dioxus::prelude::*;
+use std::{path::PathBuf, sync::Arc};
 
 mod catalog;
 use catalog::{Control, Item};
@@ -794,33 +795,129 @@ fn Transfer() -> Element {
     let mut secret = use_signal(String::new);
     let mut status = use_signal(String::new);
     let mut busy = use_signal(|| false);
-    let mut preview = use_signal(|| None::<KeyPreview>);
+    let mut preview = use_signal(|| None::<Preview>);
+    let mut password = use_signal(String::new);
+    let mut confirming = use_signal(|| false);
+    let mut failure = use_signal(String::new);
     let mut options = use_signal(|| ImportOptions {
         tabs: TabImport::Append,
         ..ImportOptions::ALL
     });
     let selected = options();
+    let mut unlock = move || {
+        if busy() || password.peek().is_empty() {
+            return;
+        }
+        let Some(Preview::Locked { path, bytes, .. }) = &*preview.peek() else {
+            return;
+        };
+        let path = path.clone();
+        let bytes = bytes.clone();
+        let pass = password.take();
+        busy.set(true);
+        failure.set(String::new());
+        spawn(async move {
+            let result =
+                tokio::task::spawn_blocking(move || PreparedImport::read(&bytes, Some(&pass)))
+                    .await;
+            match result {
+                Ok(Ok(bundle)) => preview.set(Some(Preview::Ready {
+                    path,
+                    bundle: Box::new(bundle),
+                })),
+                Ok(Err(e)) => {
+                    let detail = e.to_string();
+                    let reason = if detail == "wrong password or corrupted snapshot" {
+                        l.t("Wrong password or corrupted snapshot")
+                    } else {
+                        &detail
+                    };
+                    failure.set(
+                        l.t("Cannot open snapshot: {detail}")
+                            .replace("{detail}", reason),
+                    );
+                }
+                Err(e) => failure.set(e.to_string()),
+            }
+            busy.set(false);
+        });
+    };
+    let mut apply = move || {
+        if busy() {
+            return;
+        }
+        let Some(Preview::Ready { path, bundle }) = preview.take() else {
+            return;
+        };
+        let snapshot = bundle.manifest.kind == bun_transfer::TransferKind::Snapshot;
+        let backup = snapshot.then(|| password.take());
+        let parts = if snapshot {
+            ImportOptions::ALL
+        } else {
+            selected
+        };
+        busy.set(true);
+        confirming.set(false);
+        failure.set(String::new());
+        // A confirmed import belongs to the window even if the user
+        // leaves this section while the recovery copy is being written.
+        dioxus::dioxus_core::spawn_forever(async move {
+            let result = apply_bundle(state, *bundle, backup, parts).await;
+            if let Ok(mut flag) = busy.try_write() {
+                *flag = false;
+                match result {
+                    Ok(Some(message)) => status.set(message),
+                    Ok(None) => status.set(format!("✓ {}", path.display())),
+                    Err(e) => failure.set(e.to_string()),
+                }
+            } else if let Err(e) = result {
+                state.write().error = e.to_string();
+            }
+        });
+    };
+    let current = preview.read();
     rsx! {
-        if !status.read().is_empty(){div {class:"transfer-banner",role:"status","{status}"}}
+        if !status.read().is_empty(){div {class:"transfer-banner ok",role:"status",
+            span {class:"transfer-banner-text",overflow_wrap:"anywhere","{status}"}
+            button {class:"transfer-banner-close",aria_label:l.t("Close"),onclick:move |_|status.set(String::new()),"×"}
+        }}
+        if !failure.read().is_empty(){div {class:"transfer-error",role:"alert","{failure}"}}
         for (full,label,export,import) in [(false,"Settings key","Export key…","Import key…"),(true,"Full snapshot","Export snapshot…","Import snapshot…")]{
             h3 {class:"set-group","{l.t(label)}"}
             div {class:"set-card transfer-block",
                 p {class:"set-row-hint","{l.t(\"Settings\")} · {l.t(\"Tabs\")} · {l.t(\"Bookmarks\")}"
                     if full {" · {l.t(\"History\")} · {l.t(\"Downloads\")} · {l.t(\"Cookies from a loaded page\")}" }}
-                if full {
-                    input {class:"transfer-input",r#type:"password",autocomplete:"new-password",value:"{secret}",
-                        aria_label:l.t("Password"),placeholder:l.t("Password"),oninput:move |e|secret.set(e.value())}
+                if full && !current.as_ref().is_some_and(Preview::snapshot) {
+                    input {class:"transfer-input",r#type:"password",autocomplete:"new-password",value:"{secret}",disabled:ui.desktop.ephemeral||busy(),
+                        aria_label:l.t("Snapshot password"),placeholder:l.t("Password"),oninput:move |e|secret.set(e.value())}
                     if ui.desktop.ephemeral {span {class:"transfer-note","{l.t(\"Full snapshots are disabled in ephemeral mode\")}"}}
-                    else if secret.read().is_empty(){span {class:"transfer-note","{l.t(\"Enter the snapshot password.\")}"}}
-                }else if let Some(key)=preview.read().as_ref(){
+                }
+                if let Some(item)=current.as_ref().filter(|item|item.snapshot()==full){
                     div {class:"transfer-preview",
-                        strong {class:"transfer-file","{key.path}"}
-                        div {class:"transfer-meta","{l.t(\"Tabs\")}: {key.tabs}"}
-                        div {class:"transfer-tabs", for title in &key.titles {span {class:"transfer-tab","{title}"}}}
+                        {item.header(l)}
+                        if matches!(item,Preview::Locked{..}){
+                            div {class:"transfer-password-row",
+                                input {class:"transfer-input unlock",r#type:"password",autocomplete:"off",disabled:busy(),
+                                    aria_label:l.t("Snapshot password"),placeholder:l.t("Snapshot password"),value:"{password}",
+                                    oninput:move |e|password.set(e.value()),
+                                    onkeydown:move |e|if e.key()==Key::Enter {e.prevent_default();unlock();}}
+                                button {class:"btn primary",disabled:busy()||password.read().is_empty(),onclick:move |_|unlock(),{l.t("Unlock")}}
+                            }
+                        }else if full {
+                            if confirming() {
+                                p {class:"transfer-note",{l.t("Replace current settings and tabs?")} " "
+                                    "{l.t(\"Bookmarks\")} · {l.t(\"History\")} · {l.t(\"Downloads\")} · {l.t(\"Cookies from a loaded page\")}"}
+                                label {class:"transfer-password-row",
+                                    {l.t("Password for the backup of your current profile")}
+                                    input {class:"transfer-input backup-password",r#type:"password",autocomplete:"new-password",value:"{password}",
+                                        placeholder:l.t("Password"),oninput:move |e|password.set(e.value())}
+                                }
+                            }
+                        }else{
                         div {class:"transfer-options",
                             label {class:"transfer-check",input {r#type:"checkbox",checked:selected.settings,
                                 onchange:move |e|options.write().settings=e.checked()} "{l.t(\"Apply settings, layout and Shield\")}"}
-                            if key.bookmarks {
+                            if matches!(item,Preview::Ready{bundle,..} if bundle.bookmarks.is_some()) {
                                 label {class:"transfer-check",input {r#type:"checkbox",checked:selected.bookmarks,
                                     onchange:move |e|options.write().bookmarks=e.checked()} "{l.t(\"Replace bookmarks with the key's bookmarks\")}"}
                             }
@@ -833,29 +930,106 @@ fn Transfer() -> Element {
                                 }
                             }
                         }
+                        }
                         div {class:"widget-actions",
-                            button {class:"btn primary", disabled:busy()||(!selected.settings&&!selected.bookmarks&&selected.tabs==TabImport::Keep),
-                                onclick:move |_|async move{
-                                    let Some(key)=preview.take() else { return };
-                                    busy.set(true);
-                                    let result=apply_bundle(state,key.bytes,None,selected).await;
-                                    busy.set(false);
-                                    match result {Ok(())=>status.set(format!("✓ {}",key.path)),Err(e)=>state.write().error=e.to_string()}
-                                },"{l.t(\"Apply key\")}"}
-                            button {class:"btn",onclick:move |_|preview.set(None),"{l.t(\"Cancel\")}"}
+                            if !full {
+                                button {class:"btn primary", disabled:busy()||(!selected.settings&&!selected.bookmarks&&selected.tabs==TabImport::Keep),
+                                    onclick:move |_|apply(),{l.t("Apply key")}}
+                            }else if matches!(item,Preview::Ready{..}) {
+                                if confirming() {
+                                    button {class:"btn danger",disabled:busy()||password.read().is_empty(),onclick:move |_|apply(),{l.t("Restore")}}
+                                }else{
+                                    button {class:"btn primary",disabled:busy(),onclick:move |_|confirming.set(true),{l.t("Import snapshot…")}}
+                                }
+                            }
+                            button {class:"btn cancel",disabled:busy(),onclick:move |_|{
+                                preview.set(None);password.set(String::new());confirming.set(false);failure.set(String::new());
+                            },{l.t("Cancel")}}
+                        }
+                    }
+                }else{
+                div {class:"widget-actions",
+                    for (save,title) in [(true,export),(false,import)]{
+                        button {class:"btn",class:if !save && full {"import-snapshot"}else if !save {"import-key"},
+                            disabled:busy()||current.is_some()||(full&&(ui.desktop.ephemeral||(save&&secret.read().is_empty()))),
+                            onclick:move |_|async move{
+                                if busy() {return;}
+                                busy.set(true);
+                                failure.set(String::new());
+                                status.set(String::new());
+                                let pass=if full && save {secret.take()}else{String::new()};
+                                let result=transfer(state,full,save,pass,preview,options).await;
+                                busy.set(false);
+                                match result {Ok(message)=>status.set(message),Err(e)=>failure.set(e.to_string())}
+                            },"{l.t(title)}"
                         }
                     }
                 }
-                div {class:"widget-actions",
-                    for (save,title) in [(true,export),(false,import)]{
-                        button {class:"btn",disabled:busy()||(full&&(ui.desktop.ephemeral||secret.read().is_empty())),
-                            onclick:move |_|async move{
-                                busy.set(true);
-                                let pass=if full {secret.take()}else{String::new()};
-                                let result=transfer(state,full,save,pass,preview,options).await;
-                                busy.set(false);
-                                match result {Ok(message)=>status.set(message),Err(e)=>{status.set(String::new());state.write().error=e.to_string();}}
-                            },"{l.t(title)}"
+                }
+            }
+        }
+    }
+}
+
+enum Preview {
+    Locked {
+        path: PathBuf,
+        manifest: Box<bun_transfer::Manifest>,
+        bytes: Arc<Vec<u8>>,
+    },
+    Ready {
+        path: PathBuf,
+        bundle: Box<PreparedImport>,
+    },
+}
+
+impl Preview {
+    fn snapshot(&self) -> bool {
+        match self {
+            Self::Locked { .. } => true,
+            Self::Ready { bundle, .. } => {
+                bundle.manifest.kind == bun_transfer::TransferKind::Snapshot
+            }
+        }
+    }
+
+    fn header(&self, l: super::Language) -> Element {
+        let (path, manifest, bundle) = match self {
+            Self::Locked { path, manifest, .. } => (path, manifest.as_ref(), None),
+            Self::Ready { path, bundle } => (path, &bundle.manifest, Some(bundle)),
+        };
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let counts = &manifest.counts;
+        let version = manifest.app_version.chars().take(32).collect::<String>();
+        let created = time::OffsetDateTime::from_unix_timestamp(manifest.created_at).ok();
+        rsx! {
+            div {class:"transfer-preview-head",
+                span {class:"transfer-file",title:"{path.display()}","{name}"}
+                if bundle.is_some() {span {class:"set-status ok",{l.t("Bun {version}").replace("{version}",&version)}}}
+                else {span {class:"set-status",{l.t("encrypted")}}}
+            }
+            div {class:"transfer-meta",
+                if let Some(date)=created {span {"{date.date()} {date.hour():02}:{date.minute():02} UTC"}}
+                if bundle.is_none() {span {{l.t("Bun {version}").replace("{version}",&version)}}}
+                span {{l.n("Tabs: {n}",counts.tabs)}}
+                if self.snapshot(){
+                    span {{l.n("Cookies: {n}",counts.cookies)}}
+                    span {{l.n("Storage files: {n}",counts.storage_files)}}
+                }else{span {{l.n("Paused sites: {n}",counts.paused_sites)}}}
+                if let Some(data)=bundle {
+                    if data.bookmarks.is_some() {span {{l.t("Bookmarks")}}}
+                    if data.has_history() {span {{l.t("History")}}}
+                    if data.has_downloads() {span {{l.t("Downloads")}}}
+                    span {{l.t(match data.settings.ui.sidebar_side {
+                        SidebarSide::Top => "Tabs on top", SidebarSide::Left => "Sidebar left", SidebarSide::Right => "Sidebar right"
+                    })}}
+                }
+            }
+            if let Some(data)=bundle {
+                div {class:"transfer-tabs",
+                    for tab in data.session.windows.iter().flat_map(|w|&w.tabs).take(24) {
+                        span {class:"transfer-tab",title:"{tab.url}",
+                            {(if tab.title.is_empty(){&tab.url}else{&tab.title}).chars().take(160).collect::<String>()}
                         }
                     }
                 }
@@ -864,28 +1038,24 @@ fn Transfer() -> Element {
     }
 }
 
-struct KeyPreview {
-    path: String,
-    bytes: Vec<u8>,
-    tabs: usize,
-    titles: Vec<String>,
-    bookmarks: bool,
-}
-
 async fn transfer(
     state: Signal<State>,
     full: bool,
     save: bool,
     secret: String,
-    mut preview: Signal<Option<KeyPreview>>,
+    mut preview: Signal<Option<Preview>>,
     mut options: Signal<ImportOptions>,
 ) -> Result<String> {
-    let l = state.read().lang;
     ensure!(
-        !full || (!state.read().desktop.ephemeral && !secret.is_empty()),
+        !full || (!state.read().desktop.ephemeral && (!save || !secret.is_empty())),
         "snapshot password and persistent profile required"
     );
+    let root = state.read().desktop.db.root.clone();
+    #[cfg(test)]
+    let file = root.join(if full { "snapshot.bun" } else { "settings.bun" });
+    #[cfg(not(test))]
     let dialog = rfd::FileDialog::new().add_filter("Bun", &["bun"]);
+    #[cfg(not(test))]
     let Some(file) = (if save {
         dialog
             .set_file_name(if full { "snapshot.bun" } else { "settings.bun" })
@@ -895,7 +1065,6 @@ async fn transfer(
     }) else {
         return Ok(String::new());
     };
-    let root = state.read().desktop.db.root.clone();
     let path = file.display().to_string();
     let pass = (!secret.is_empty()).then_some(secret);
     if save {
@@ -915,86 +1084,107 @@ async fn transfer(
         })
         .await??;
     } else {
-        let (bytes, key) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let item = tokio::task::spawn_blocking(move || -> Result<_> {
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            std::fs::File::open(&file)?
+                .take(TRANSFER_LIMIT as u64 + 1)
+                .read_to_end(&mut bytes)?;
             ensure!(
-                file.metadata()?.len() <= 128 * 1024 * 1024,
+                bytes.len() <= TRANSFER_LIMIT,
                 "transfer file exceeds 128 MiB"
             );
-            let bytes = std::fs::read(file)?;
             let manifest = bun_transfer::read_manifest(&bytes).map_err(anyhow::Error::msg)?;
             ensure!(
                 (manifest.kind == bun_transfer::TransferKind::Snapshot) == full,
                 "select the matching transfer type"
             );
-            let key = if full {
-                None
+            if full {
+                ensure!(manifest.encrypted, "select an encrypted snapshot");
+                Ok(Preview::Locked {
+                    path: file,
+                    manifest: Box::new(manifest),
+                    bytes: Arc::new(bytes),
+                })
             } else {
-                Some(bun_transfer::read_key(&bytes).map_err(anyhow::Error::msg)?)
-            };
-            Ok((bytes, key))
+                Ok(Preview::Ready {
+                    path: file,
+                    bundle: Box::new(PreparedImport::read(&bytes, None)?),
+                })
+            }
         })
         .await??;
-        if let Some(key) = key {
-            let bookmarks = key.bookmarks.is_some();
-            let tabs = key.session.tabs_len();
-            let titles = key
-                .session
-                .windows
-                .iter()
-                .flat_map(|w| &w.tabs)
-                .take(6)
-                .map(|t| if t.title.is_empty() { &t.url } else { &t.title })
-                .map(|s| s.chars().take(80).collect())
-                .collect();
+        if let Preview::Ready { bundle, .. } = &item {
             options.set(ImportOptions {
                 settings: true,
-                bookmarks,
+                bookmarks: bundle.bookmarks.is_some(),
                 tabs: TabImport::Append,
             });
-            preview.set(Some(KeyPreview {
-                path,
-                bytes,
-                tabs,
-                titles,
-                bookmarks,
-            }));
-            return Ok(String::new());
         }
-        if !confirm(
-            l.t("Import snapshot…"),
-            &format!(
-                "{}\n{}\n{} · {} · {} · cookies · localStorage",
-                path,
-                l.t("Replace current settings and tabs?"),
-                l.t("Bookmarks"),
-                l.t("History"),
-                l.t("Downloads")
-            ),
-        ) {
-            return Ok(String::new());
-        }
-        apply_bundle(state, bytes, pass, ImportOptions::ALL).await?;
+        preview.set(Some(item));
+        return Ok(String::new());
     }
     Ok(format!("✓ {path}"))
 }
 
-pub(super) async fn apply_bundle(
+async fn apply_bundle(
     mut state: Signal<State>,
-    bytes: Vec<u8>,
-    pass: Option<String>,
+    bundle: PreparedImport,
+    backup_password: Option<String>,
     options: ImportOptions,
-) -> Result<()> {
-    let root = state.read().desktop.db.root.clone();
+) -> Result<Option<String>> {
+    let desktop = state.read().desktop.clone();
+    let _guard = desktop
+        .importing
+        .try_lock()
+        .context("another import is in progress")?;
     ensure!(
-        !state.read().desktop.downloads.busy(),
+        !desktop.downloads.busy(),
         "finish current downloads before importing"
     );
-    let snapshot = pass.is_some();
-    let (session, sites) = tokio::task::spawn_blocking(move || {
-        Profile::open(&root)?.import_selected(&bytes, pass.as_deref(), options)
-    })
-    .await
-    .context("import stopped")??;
+    let snapshot = bundle.manifest.kind == bun_transfer::TransferKind::Snapshot;
+    let mut message = None;
+    let mut recovery = None;
+    if snapshot {
+        ensure!(!desktop.ephemeral, "persistent profile required");
+        let password = backup_password.context("backup password required")?;
+        tokio::task::yield_now().await;
+        let revision = desktop.db.revision();
+        let sites = desktop.pages.capture_sites().await?;
+        let session = desktop.session();
+        let folder = desktop.db.root.clone();
+        let backup = tokio::task::spawn_blocking(move || {
+            Profile::open(&folder)?.backup_before_import(&session, &sites, &password)
+        })
+        .await??;
+        ensure!(
+            desktop.db.revision() == revision && !desktop.downloads.busy(),
+            "profile changed while backing up; please retry the import"
+        );
+        let counts = &bundle.manifest.counts;
+        message = Some(
+            state
+                .read()
+                .lang
+                .t("Snapshot imported: {tabs} tabs, {cookies} cookies (backup kept in {path})")
+                .replace("{tabs}", &counts.tabs.to_string())
+                .replace("{cookies}", &counts.cookies.to_string())
+                .replace("{path}", &backup.path().display().to_string()),
+        );
+        recovery = Some(backup.keep()?);
+    }
+    // Parsing, validation and password processing have finished off-thread.
+    // Do not yield between checking the revision, committing and updating
+    // the windows: their close handlers could otherwise save the old session.
+    let (session, sites) = desktop.db.apply_import(bundle, options)?;
+    if let Some(backup) = recovery {
+        let folder = desktop.db.root.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = Profile::open(&folder).and_then(|db| db.rotate_backups(backup)) {
+                eprintln!("Bun backup rotation: {e}");
+            }
+        });
+    }
     let mut ui = state.write();
     ui.desktop.downloads.reload(&ui.desktop.db)?;
     for change in [Change::Preferences, Change::History, Change::Bookmarks] {
@@ -1002,7 +1192,7 @@ pub(super) async fn apply_bundle(
         ui.notify(change);
     }
     if options.tabs == TabImport::Keep {
-        return Ok(());
+        return Ok(message);
     }
     let mut windows = session.windows.into_iter();
     if snapshot {
@@ -1019,5 +1209,5 @@ pub(super) async fn apply_bundle(
         ui.desktop.new_window(&ui.window, window);
     }
     ui.save_window()?;
-    Ok(())
+    Ok(message)
 }

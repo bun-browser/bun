@@ -1,4 +1,5 @@
 {
+  "Password for the backup of your current profile": "Mot de passe de la sauvegarde de votre profil actuel",
   "Tor error: {detail}": "Tor error: {detail}",
   "Connecting to the Tor network… {progress}%": "Connecting to the Tor network… {progress}%",
   "Save": "Enregistrer",
