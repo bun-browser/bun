@@ -1,9 +1,18 @@
 # Automating Bun Browser locally
 
-Build with `cargo bun -wMCP --target release --feature MCP-server`. Put the
-directory containing `bun-browser` on the **client process's** `PATH`, or
-replace `bun-browser` in the sample command with the absolute path. In Windows
-JSON use escaped backslashes, e.g. `"C:\\Apps\\Bun\\bun-browser.exe"`.
+[Bun 2.0.0 downloads](https://github.com/bun-browser/bun/releases/tag/v2.0.0)
+include MCP. To build it yourself use `cargo bun -wMCP --target release --feature MCP-server`.
+Put the directory containing `bun-browser` on the **client process's** `PATH`,
+or replace `bun-browser` in the sample command with the absolute path.
+
+- The Windows installer keeps the name `bun.exe` for existing shortcuts.
+  The usual path is `%LOCALAPPDATA%\Programs\Bun\bun.exe`. Expand the environment
+  variable first and escape backslashes in JSON, for example
+  `"C:\\Users\\Alice\\AppData\\Local\\Programs\\Bun\\bun.exe"`.
+  A local Cargo build uses `target\release\bun-browser.exe`.
+- The Linux packages provide `/usr/bin/bun-browser`. The per-user installer
+  uses `~/.local/opt/bun/bun` and offers `~/.local/bin/bun-browser`. Use an
+  absolute path if your client does not expand `~`.
 
 The server uses the official [Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk).
 Each process chooses one transport. Launch separate processes with separate

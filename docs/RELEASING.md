@@ -1,4 +1,4 @@
-# Development builds
+# Building and releasing Bun Browser
 
 Build from the workspace root using the committed `Cargo.lock` and
 [platform prerequisites](DEVELOPMENT.md#prerequisites).
@@ -106,3 +106,57 @@ test results for each build. Include `LICENSES.txt`, `LICENSE-MIT`,
 notices with any distribution. The build does not produce an installer, sign
 binaries, notarize an app, upload files or publish an update feed. A successful
 build alone does not establish support for another architecture.
+
+## Packaging for the 1.0 updater
+
+The original browser runs `BunSetup-VERSION.exe` on Windows and
+`BunSetup-VERSION-linux-x86_64.run` on Linux. Keep these names and invocation
+contracts. An archive or the browser executable itself is not a valid feed
+target. The desktop packages contain the same MCP-enabled binary used by the
+release tests. Normal browsing does not activate an MCP transport.
+
+- **Windows:** build a per-user Inno Setup 6 package for x64. Install `bun.exe`,
+  `ui\bun.ico` and `Bun-Browser-NOTICES.txt`. Preserve the 1.0 installation
+  directory and uninstall identity only when the old uninstall entry belongs
+  to Bun. Use Windows Restart Manager to close `bun.exe` during upgrade. A
+  1.0 update passes `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS`.
+  For isolated testing of the 2.0.0 installer, also pass `/PORTABLE=1 /NOICONS`
+  and `/DIR=ABSOLUTE_TEMP_DIRECTORY`. This suppresses shortcuts, uninstall
+  registration and relaunch. Check that the installed binary exactly matches
+  the release binary, including version metadata. Use a disposable profile
+  with `--profile-dir` to verify migration.
+- **Linux per-user:** the standalone [Rust helper](../packaging/linux.rs)
+  embeds the executable and the combined notices. Set `BUN_RELEASE_BINARY`
+  and `BUN_RELEASE_NOTICES` to their absolute paths and `BUN_RELEASE_VERSION`
+  to the plain Cargo version. Build on Linux x64 with
+  `rustc --edition=2021 -Dwarnings -Copt-level=s -Cstrip=symbols -Cpanic=abort packaging/linux.rs -o BunSetup-2.0.0-linux-x86_64.run`.
+  In a temporary home test a fresh install and an upgrade over a copy of the
+  1.0 directory with `--silent --update --relaunch --wait-pid PID --dir DIR`.
+  Check failure with a missing runtime, successful replacement, the old
+  launcher and unchanged profile files. Run the package directly as an ELF
+  file. The legacy `bash install.sh` command is no longer used.
+- **Linux packages:** keep the package name `bun` to upgrade the 1.0 package.
+  Install the executable at `/opt/bun/bun`, add `/usr/bin/bun-browser` and
+  the original `/usr/bin/bun` links, the notices, `bun.desktop` and the
+  hicolor 256px icon. Check dependencies, extract the `.deb` and `.rpm`
+  and compare the payload hashes. For AppImage provide an `AppRun` link
+  to `usr/bin/bun-browser`, a desktop entry, notices and icon in the AppDir.
+  The 2.0.0 build uses the [type 2 runtime](https://github.com/AppImage/type2-runtime/tree/fedfad51acc2860b2916a1eef32ba4a500ff31ef)
+  for x86_64 (SHA-256 `617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46`).
+  Check `--appimage-extract-and-run` with an actual WebKit page.
+
+## Publishing and rollback
+
+1. Make a draft GitHub release for the exact tested commit. Upload the five
+   packages and `SHA256SUMS`. Verify names, sizes and digests before publishing.
+2. Verify public HTTPS downloads independently of the authenticated GitHub
+   session. Publish the release before changing the `updates` branch.
+3. Keep `latest-windows.json`, `latest-linux.json` and `SHA256SUMS` together in
+   one feed commit, with copies under `vVERSION/`. Each manifest has `version`,
+   `url`, `sha256`, `size` (bytes) and `notes`. Test both raw manifest URLs and
+   verify package bytes against those manifests. Leave the 1.0 archive intact.
+4. If a package is faulty, restore the previous root manifests and checksums
+   in a new feed commit and direct users to the previous release. Announce
+   the issue before recommending a downgrade. Never overwrite published
+   package bytes. Use a new patch version for a correction. The updater does
+   not force a downgrade or restore profiles.

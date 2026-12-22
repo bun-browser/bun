@@ -283,7 +283,9 @@ to create an independent profile on the same machine.
   `latest-linux.json` from the project's `updates` branch on GitHub. Checking
   is manual. Bun compares semantic versions, caps downloads at 512 MiB and
   checks the supplied SHA-256 before saving a new file. Opening that file
-  requires another confirmation. The live feed and installers were not tested.
+  requires another confirmation. On Linux, save the `.run` file, make it
+  executable and launch it directly. System packages and AppImages must be
+  updated using the matching download. See [release checks](RELEASING.md).
 - WKWebView currently lacks Bun's native request interception, site permission
   policy and page-level shortcut integration. Inactive pages are retained when
   their audio status is unknown. The adapter passes the SOCKS5 configuration

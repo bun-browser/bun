@@ -1,10 +1,63 @@
 # Bun Browser
 
-Bun is a desktop browser written in Rust. It uses WebView2 on Windows,
-WebKitGTK on Linux and a WKWebView adapter on macOS. Tabs, profiles and the
-optional local [Model Context Protocol](docs/MCP.md) server run in the desktop app.
-This branch is a development version. [Platform status and limitations](docs/DEVELOPMENT.md#platforms)
-describe what has actually been exercised.
+Bun is a desktop browser for Windows and Linux. It has built-in content
+blocking, split tabs, a choice of top or side tabs and 30 interface languages.
+Your bookmarks and history stay on your computer. No account is required.
+
+**[Download Bun 2.0.0](https://github.com/bun-browser/bun/releases/tag/v2.0.0)** ·
+[Установка и обновление на русском](docs/INSTALL.ru.md)
+
+| Platform | Download and install |
+| --- | --- |
+| Windows 10/11 x64 | Run [BunSetup-2.0.0.exe](https://github.com/bun-browser/bun/releases/download/v2.0.0/BunSetup-2.0.0.exe). Requires [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). |
+| Debian 12 / compatible x64 desktops | Download the [Debian package](https://github.com/bun-browser/bun/releases/download/v2.0.0/bun_2.0.0_amd64.deb) and run `sudo apt install ./bun_2.0.0_amd64.deb` in the download folder. |
+| RPM-based Linux x64 | Download the [RPM package](https://github.com/bun-browser/bun/releases/download/v2.0.0/bun-2.0.0-1.x86_64.rpm) and run `sudo dnf install ./bun-2.0.0-1.x86_64.rpm`. |
+| Linux x64, per user | Download the [native installer](https://github.com/bun-browser/bun/releases/download/v2.0.0/BunSetup-2.0.0-linux-x86_64.run) or [AppImage](https://github.com/bun-browser/bun/releases/download/v2.0.0/Bun-2.0.0-x86_64.AppImage). See [Linux](#linux). |
+
+These are unsigned builds. Check the [SHA-256 sums](https://github.com/bun-browser/bun/releases/download/v2.0.0/SHA256SUMS)
+before launching. See [platform coverage](docs/DEVELOPMENT.md#platforms).
+
+## Updating from Bun 1.0
+
+1. Save your work, finish downloads and **back up the profile with Bun closed**.
+   The usual path is `%LOCALAPPDATA%\Bun\profiles\default` on Windows or
+   `~/.local/share/Bun/profiles/default` on Linux.
+2. Reopen Bun and choose **Settings → About → Check for updates**.
+   On Windows or a per-user Linux installation, select **Download and install**.
+   For a system package, install the new `.deb` or `.rpm` of the same type.
+   For AppImage, close Bun and replace the old file. The downloads above
+   also work if the update check is unavailable.
+3. Check your bookmarks, settings, history and tabs. On first run Bun 2 imports
+   the old files into SQLite and keeps the originals. Sign in to sites again and
+   reinstall compatible extensions. Site sessions and extension installations
+   from the previous engine do not migrate automatically. If you used Tor,
+   [configure a local Tor service or bundle](docs/DEVELOPMENT.md#tor-routing).
+
+Keep the backup until you have checked the new profile. Changes made in Bun 2
+are not synchronized back to Bun 1. [Migration and recovery](docs/DEVELOPMENT.md#moving-from-the-cef-version).
+
+## Linux
+
+All Linux packages use the **system WebKitGTK 4.1** runtime. See
+[runtime packages](docs/DEVELOPMENT.md#prerequisites) before using the per-user
+installer or AppImage. For an installation without root, run these commands
+in the download folder:
+
+```text
+chmod +x BunSetup-2.0.0-linux-x86_64.run
+./BunSetup-2.0.0-linux-x86_64.run
+```
+
+Open Bun from the applications menu. The installer writes to `~/.local/opt/bun`
+and adds `~/.local/bin/bun-browser` if available. To run without installing,
+make `Bun-2.0.0-x86_64.AppImage` executable and open it instead.
+
+## For developers
+
+Bun is written in Rust, with Dioxus Desktop and a system WebView. The adapters
+use WebView2 on Windows, WebKitGTK on Linux and WKWebView on macOS. The macOS
+adapter is experimental. The optional [Model Context Protocol](docs/MCP.md)
+server is included in these downloads and stays off during regular browsing.
 
 ## Build and run
 
