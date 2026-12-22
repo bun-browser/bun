@@ -1,7 +1,7 @@
 {
-  "version": "2.0.0",
-  "url": "https://github.com/bun-browser/bun/releases/download/v2.0.0/BunSetup-2.0.0-linux-x86_64.run",
-  "sha256": "86e1e92e212e6dc22450e6dcebaa8d758d1470fd33e655840161841447736ad9",
-  "size": 21404136,
-  "notes": "Linux x64: install WebKitGTK 4.1 and back up your closed profile first. This update is for .run installations. For .deb, .rpm or AppImage use the matching GitHub download. Sign in to sites again and reinstall extensions. Tor now requires a local service or bundle.\nНужен WebKitGTK 4.1. Закройте Bun и сделайте копию профиля. Для .deb, .rpm и AppImage скачайте такой же пакет из релиза на GitHub. Потребуется заново войти на сайты."
+  "version": "2.0.1",
+  "url": "https://github.com/bun-browser/bun/releases/download/v2.0.1/BunSetup-2.0.1-linux-x86_64.run",
+  "sha256": "914fb3d7b3397bf3f08408bbed503c9d6ecfd2673b17c6666b6898340997d6ec",
+  "size": 21436776,
+  "notes": "Linux x64: USDT donations on BNB Smart Chain (BEP-20), updated help and translations. Requires WebKitGTK 4.1. Use this installer for .run only. For .deb, .rpm or AppImage get the matching GitHub download. From 1.0, back up your closed profile first, sign in again and reinstall extensions. Tor requires a local service or bundle.\nДобавлены пожертвования в USDT через BNB Smart Chain (BEP-20). Нужен WebKitGTK 4.1. Для .deb, .rpm и AppImage скачайте такой же пакет с GitHub. При переходе с 1.0 закройте Bun и сделайте копию профиля. Потребуется заново войти на сайты."
 }
