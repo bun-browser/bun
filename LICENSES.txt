@@ -16,12 +16,14 @@ of individual crates. Key dependencies include:
 
   Dioxus — https://github.com/DioxusLabs/dioxus — MIT OR Apache-2.0
   Wry — https://github.com/tauri-apps/wry — MIT OR Apache-2.0
-  Tao — https://github.com/tauri-apps/tao — MIT OR Apache-2.0
+  Tao — https://github.com/tauri-apps/tao — Apache-2.0
   rmcp — https://github.com/modelcontextprotocol/rust-sdk — Apache-2.0
   Tokio / Axum — https://github.com/tokio-rs — MIT
   reqwest — https://github.com/seanmonstar/reqwest — MIT OR Apache-2.0
   rusqlite — https://github.com/rusqlite/rusqlite — MIT
   Bundled SQLite — https://sqlite.org/copyright.html — public domain
+  ring — https://github.com/briansmith/ring — Apache-2.0 AND ISC
+  rustls-webpki — https://github.com/rustls/webpki — ISC
 
 
 Rust
@@ -65,4 +67,11 @@ licenses:
   uBlock Origin filter lists — https://github.com/uBlockOrigin/uAssets
     GNU General Public License v3.0.
 
-Optional Tor routing uses a separately installed local SOCKS5 service.
+
+Tor
+---
+Tor routing is optional. Bun can use a local SOCKS5 service or launch a
+user-supplied Tor Expert Bundle. No Tor executable or GeoIP database is
+included in Bun.
+
+  https://www.torproject.org/
