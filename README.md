@@ -7,7 +7,7 @@
   &nbsp;
   <img src="docs/assets/badge-linux.svg" alt="Linux x64" height="28">
   &nbsp;
-  <img src="docs/assets/badge-languages.svg" alt="30 languages" height="28">
+  <img src="docs/assets/badge-languages.svg" alt="30 interface languages" height="28">
   &nbsp;
   <img src="docs/assets/badge-license.svg" alt="Open source" height="28">
 </p>
@@ -71,7 +71,7 @@
 </td>
 <td width="33%" align="center" valign="top">
   <img src="docs/assets/icons/globe.svg" width="48" alt=""><br>
-  <b>30 languages</b><br><br>
+  <b>30 interface languages</b><br><br>
   <sub>Follow your system language or choose another one in Settings.</sub>
 </td>
 </tr>
@@ -90,14 +90,14 @@ See [profiles and privacy](#profiles-and-privacy) for details.
 ## Tabs and themes
 
 <div align="center">
-  <img src="docs/assets/themes.png" alt="Dark Matte and light Pastel new tabs with the tab bar across the top" width="100%">
+  <img src="docs/assets/themes.png" alt="Bun 1.0: dark Matte and light Pastel new tabs with the tab bar across the top" width="100%">
 </div>
 
 In **Appearance**, put the tab bar at the top or choose a sidebar on the left
 or right. In **Widgets**, pin Shield to see how many requests it blocked.
 
 <div align="center">
-  <img src="docs/assets/personalize.png" alt="Appearance settings for color, finish and tab layout alongside the Shield widget settings" width="100%">
+  <img src="docs/assets/personalize.png" alt="Bun 1.0: appearance settings for color, finish and tab layout alongside the Shield widget settings" width="100%">
 </div>
 
 ## Get Bun
@@ -160,10 +160,16 @@ are not synchronized back to Bun 1. [Migration and recovery](docs/DEVELOPMENT.md
 
 ## For developers
 
-Bun is written in Rust, with Dioxus Desktop and a system WebView. The adapters
-use WebView2 on Windows, WebKitGTK on Linux and WKWebView on macOS. The macOS
-adapter is experimental. The optional [Model Context Protocol](docs/MCP.md)
-server is included in these downloads and stays off during regular browsing.
+Bun 2 uses **Rust** for the [browser controls](crates/browser/src/ui), tab
+management, profiles, local service and [MCP server](docs/MCP.md). Dioxus Desktop
+renders Rust components using HTML and CSS. Bun embeds JavaScript for page
+operations and SQL for SQLite. The [build](docs/DEVELOPMENT.md#architecture)
+requires no Svelte, TypeScript or Node.js.
+
+Wry hosts the system WebView: WebView2 (Edge/Chromium) on Windows,
+WebKitGTK on Linux and an experimental WKWebView adapter on macOS.
+The published Windows and Linux builds include MCP. It stays off during
+regular browsing.
 
 ## Build and run
 
@@ -205,12 +211,14 @@ read pages and execute JavaScript.** Prefer stdio on shared machines.
   query. With find open, use `F3` or `Shift+F3` to move between matches.
 - Windows and Linux save the download response from the page, including files
   generated in a tab and responses to forms. Bun asks where to save by default.
-  [Download controls](docs/DEVELOPMENT.md#downloads) depend on the WebView.
+  Windows supports pause, resume and cancel. Linux supports cancellation only
+  for [downloads from pages](docs/DEVELOPMENT.md#downloads).
 - `Ctrl+,` opens settings. Choose the search engine, language, accent, surface,
   top tabs or a left/right sidebar. Search across sections by setting, hint or
   keyword. Escape clears a search before closing the panel.
-- Shield includes six local filter lists. Add an HTTPS list or refresh enabled
-  lists in Privacy & Security. `Ctrl+Shift+E` selects an element to hide.
+- Shield includes six filter lists built into the browser. In **Privacy &
+  Security**, you can add HTTPS lists. Refresh updates only the lists you
+  added and enabled. `Ctrl+Shift+E` selects an element to hide.
   Pin Shield in **Widgets** to move the blocked request count from the menu
   to the tab bar or sidebar.
 - **Help & Guide** opens a single page with links to all 15 topics, including

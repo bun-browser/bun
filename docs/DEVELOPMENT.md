@@ -113,11 +113,13 @@ the choice of Dioxus, native page views and in-process services.
   state and event handlers in the native process with direct access to Tao
   and Wry. That makes it possible to reuse a desktop event loop and place
   native page views inside each window without a separate frontend build.
-  The trusted chrome has its own WebView. Dioxus renders a DOM, Rust macros
-  generate styles and the runtime supplies its interpreter. The application
-  also evaluates short scripts for page operations and extension content
-  scripts. No standalone application JS, TypeScript, Svelte, HTML or CSS
-  sources are required.
+  The trusted controls have their own WebView. Dioxus supplies an HTML template
+  and a JavaScript interpreter for DOM updates. [Rust macros](../crates/browser/src/ui/styles.rs)
+  generate CSS. Bun also embeds JavaScript for [page search](../crates/browser/src/ui/find.rs),
+  [extensions](../crates/browser/src/engine/system/popup.rs) and [MCP operations](../crates/automation/src/mcp/dom.rs).
+  [Profile storage](../crates/browser/src/profile.rs) uses SQL through `rusqlite`
+  and its bundled SQLite library, compiled from C. The application builds
+  without standalone JS, TypeScript, Svelte, HTML or CSS files.
 - **WebView developer tools:** Dioxus Desktop 0.7.10 references Wry developer
   tool methods in its menu implementation even in release builds. The direct
   Wry dependency enables those methods so the release build compiles. Bun
@@ -130,7 +132,8 @@ the choice of Dioxus, native page views and in-process services.
   [Servo](https://github.com/servo/servo) adapter would implement the same
   traits and emit `engine::Event` on the GUI thread. It would also need its
   own profile, input, compositor and permission integration. This build
-  contains no Servo engine.
+  contains no Servo engine. The `servo_arc` dependency provides reference
+  counting for `selectors`, a dependency of `adblock`.
 - **`bun-automation`** defines commands, typed responses and the optional
   `rmcp` server. A bounded queue of 32 commands and per-call reply channels
   keep native handles on the GUI thread. See [MCP](MCP.md).
@@ -156,9 +159,11 @@ in-memory capture of the active page.
 The desktop process uses two Tokio workers for asynchronous I/O. The WebView
 runtime manages its own processes. A restored session initially keeps just
 the tab metadata. Opening a page creates the first content WebView and
-starts unpacking the enabled Shield lists. Each bundled list is compiled and
-compressed separately at build time. Tabs and windows reuse its in-memory
-engine. Only the selected language catalogues are parsed.
+starts unpacking the enabled Shield lists. The [build script](../crates/browser/build.rs)
+compiles and compresses the six [bundled lists](../lists) separately. Updating
+these copies requires a new build. The [refresh action](../crates/browser/src/ui/settings.rs)
+fetches only enabled, user-added HTTPS lists. Tabs and windows reuse the
+in-memory filtering engine. Only the selected language catalogues are parsed.
 
 Once a minute Bun checks for inactive pages that have been idle for at least
 120 seconds. It keeps both sides of a split, loading pages and pages playing

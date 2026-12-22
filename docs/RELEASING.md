@@ -115,6 +115,11 @@ contracts. An archive or the browser executable itself is not a valid feed
 target. The desktop packages contain the same MCP-enabled binary used by the
 release tests. Normal browsing does not activate an MCP transport.
 
+The repository includes the Rust installer for Linux. The Inno Setup script
+and distribution packaging templates used for 2.0.0 are separate release
+materials. The instructions below describe their requirements; Cargo alone
+builds the browser executable.
+
 - **Windows:** build a per-user Inno Setup 6 package for x64. Install `bun.exe`,
   `ui\bun.ico` and `Bun-Browser-NOTICES.txt`. Preserve the 1.0 installation
   directory and uninstall identity only when the old uninstall entry belongs
@@ -151,6 +156,9 @@ release tests. Normal browsing does not activate an MCP transport.
    packages and `SHA256SUMS`. Verify names, sizes and digests before publishing.
 2. Verify public HTTPS downloads independently of the authenticated GitHub
    session. Publish the release before changing the `updates` branch.
+   Check the [download site](https://bun-browser.bun-browser.workers.dev/)
+   and README against the published assets. Test the links both with and
+   without JavaScript. The website is deployed separately from the browser.
 3. Keep `latest-windows.json`, `latest-linux.json` and `SHA256SUMS` together in
    one feed commit, with copies under `vVERSION/`. Each manifest has `version`,
    `url`, `sha256`, `size` (bytes) and `notes`. Test both raw manifest URLs and
