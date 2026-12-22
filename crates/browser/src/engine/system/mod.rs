@@ -32,6 +32,17 @@ pub const WEBVIEW_ARGS: &str = "--disable-background-networking --disable-compon
     --force-webrtc-ip-handling-policy=disable_non_proxied_udp \
     --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,AutofillServerCommunication,MediaRouter,OptimizationHints,Translate,InterestFeedContentSuggestions";
 
+/// WebView2 can preconnect to the system proxy for an intercepted URL such
+/// as dioxus.index.html. The shell and extension popups use local resources;
+/// only the Dioxus event socket needs a network address. Page views keep
+/// their own routing policy.
+#[cfg(windows)]
+pub(crate) fn local_webview_args() -> String {
+    format!(
+        r#"{WEBVIEW_ARGS} --no-proxy-server --dns-prefetch-disable --host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1""#
+    )
+}
+
 /// Shared by the content views of all windows, never the trusted shell.
 /// WebKitGTK requires one WebContext for a coherent cookie and storage jar.
 pub(crate) struct PageProfile {

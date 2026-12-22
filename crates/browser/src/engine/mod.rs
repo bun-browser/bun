@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use tokio::sync::mpsc::UnboundedSender;
 
 mod system;
+#[cfg(windows)]
+pub(crate) use system::local_webview_args;
 pub(crate) use system::{PageProfile, PopupHost};
 pub use system::{SystemRenderer, WEBVIEW_ARGS};
 

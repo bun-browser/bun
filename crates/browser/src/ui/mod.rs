@@ -1,7 +1,7 @@
 //! Dioxus owns only the trusted browser chrome. External documents have separate
 //! WebViews, independent navigation policies and no route to this virtual DOM.
 use crate::{
-    engine::{Event, SystemRenderer, WEBVIEW_ARGS},
+    engine::{Event, SystemRenderer},
     profile::Profile,
     service::LocalService,
     tabs::Tabs,
@@ -74,15 +74,17 @@ fn config(root: &Path, placement: Option<WindowState>) -> Config {
             window = window.with_position(PhysicalPosition::new(pos.x, pos.y));
         }
     }
-    Config::new()
+    let config = Config::new()
         .with_window(window)
         .with_menu(None)
         .with_disable_context_menu(true)
         .with_disable_drag_drop_handler(true)
         .with_background_color((18, 19, 26, 255))
         .with_data_directory(root.join("chrome"))
-        .with_windows_browser_args(WEBVIEW_ARGS)
-        .with_navigation_handler(|_| false)
+        .with_navigation_handler(|_| false);
+    #[cfg(windows)]
+    let config = config.with_windows_browser_args(crate::engine::local_webview_args());
+    config
 }
 
 pub fn launch(

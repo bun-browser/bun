@@ -225,7 +225,7 @@ impl PopupHost {
         let builder = {
             use wry::WebViewBuilderExtWindows;
             WebViewBuilder::new_with_web_context(&mut context)
-                .with_additional_browser_args(super::WEBVIEW_ARGS)
+                .with_additional_browser_args(super::local_webview_args())
                 .with_browser_accelerator_keys(false)
         };
         #[cfg(not(windows))]

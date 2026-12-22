@@ -30,6 +30,10 @@ impl Client {
     }
 
     async fn with_profile(root: Option<&std::path::Path>) -> Self {
+        Self::launch(root, |_| {}).await
+    }
+
+    async fn launch(root: Option<&std::path::Path>, configure: impl FnOnce(&mut Command)) -> Self {
         let temp = tempfile::tempdir().unwrap();
         // A release built on another host can be exercised with the same
         // functional suite. Only use this override for a trusted executable.
@@ -55,6 +59,7 @@ impl Client {
         } else {
             cmd.arg("--ephemeral");
         }
+        configure(&mut cmd);
         let mut child = cmd
             .env_remove("BUN_TOR_DIR")
             .env("TEMP", temp.path())
@@ -186,6 +191,44 @@ impl Client {
             );
         }
     }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn internal_tabs_skip_the_webview_proxy_but_pages_still_use_it() {
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = proxy.local_addr().unwrap();
+    // Exempt the Dioxus event socket. Route a second loopback address through
+    // the fixture so a proxy disabled for all WebViews cannot pass this test.
+    let mut client = Client::launch(None, |cmd| {
+        cmd.env(
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            format!("--proxy-server=http://{addr} --proxy-bypass-list=<-loopback>;127.0.0.1"),
+        );
+    })
+    .await;
+    assert_eq!(client.tabs().await[0]["url"], "bun://newtab");
+    client.text("new_tab", json!({})).await;
+    assert_eq!(client.tabs().await.len(), 2);
+    // A speculative TCP connection need not send an HTTP request.
+    let early = timeout(Duration::from_millis(250), proxy.accept()).await;
+    let preconnected = early.is_ok();
+    drop(early);
+
+    let url = format!("http://127.0.0.2:{}/page", addr.port());
+    let target = url.clone();
+    let server = Router::new().fallback(get(move |uri: axum::http::Uri| async move {
+        if uri.to_string() == target {
+            Html("<h1>Page via proxy</h1>")
+        } else {
+            Html("")
+        }
+    }));
+    tokio::spawn(async move { axum::serve(proxy, server).await.unwrap() });
+    client.text("open_url", json!({"url":url})).await;
+    assert_eq!(client.text("get_text", json!({})).await, "Page via proxy");
+    client.finish().await;
+    assert!(!preconnected, "internal WebView opened a proxy connection");
 }
 
 #[tokio::test]
