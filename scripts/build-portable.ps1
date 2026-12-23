@@ -1,5 +1,6 @@
 param([string]$PackageDir)
 $ErrorActionPreference = 'Stop'
+if ($env:BUN_SYSTEM_WEBVIEW2 -eq '1') { throw 'Unset BUN_SYSTEM_WEBVIEW2 before building portable Bun.' }
 $root = Split-Path $PSScriptRoot
 Set-Location $root
 $v = & "$PSScriptRoot/version.ps1" -Mode Print

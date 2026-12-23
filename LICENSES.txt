@@ -6,6 +6,7 @@ Browser engines
 Portable Bun for Windows includes Microsoft Edge WebView2 Fixed Version Runtime.
 The Microsoft license terms and third-party notices apply to that component.
 Bun distributes engine updates with the Windows application.
+The lightweight Windows installation uses the system WebView2 Runtime.
 Linux uses system WebKitGTK and macOS uses WKWebView.
 WebKit: https://webkit.org/licensing-webkit/
 WebView2: https://developer.microsoft.com/microsoft-edge/webview2/
@@ -29,7 +30,7 @@ of individual crates. Key dependencies include:
   Bundled SQLite — https://sqlite.org/copyright.html — public domain
   ring — https://github.com/briansmith/ring — Apache-2.0 AND ISC
   sevenz-rust2 — https://github.com/hasenbanck/sevenz-rust2 — Apache-2.0
-  junction — https://github.com/tesuji/junction — MIT
+  junction — https://github.com/tesuji/junction — MIT, Copyright (c) 2020 lzutao
   lzma-rust2 — https://github.com/hasenbanck/lzma-rust2 — Apache-2.0
   rustls-webpki — https://github.com/rustls/webpki — ISC
 

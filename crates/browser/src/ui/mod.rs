@@ -577,7 +577,7 @@ fn app() -> Element {
         }
         if ctx.first
             && !cfg!(test)
-            && cfg!(any(windows, target_os = "linux"))
+            && updates::PORTABLE
             && !ctx.desktop.ephemeral
             && !ctx.desktop.automated
         {

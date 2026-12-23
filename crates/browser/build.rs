@@ -27,11 +27,15 @@ fn compile_filters() {
 }
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(bun_setup)");
     #[cfg(windows)]
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=../../assets/bun.ico");
+        println!("cargo:rerun-if-env-changed=BUN_SYSTEM_WEBVIEW2");
         let mut res = winresource::WindowsResource::new();
-        if env::var("PROFILE").as_deref() == Ok("release") {
+        if env::var("BUN_SYSTEM_WEBVIEW2").as_deref() == Ok("1") {
+            println!("cargo:rustc-cfg=bun_setup");
+        } else if env::var("PROFILE").as_deref() == Ok("release") {
             assert_eq!(env::var("CARGO_CFG_TARGET_ARCH").unwrap(), "x86_64");
             let script = "../../scripts/prepare-webview2.ps1";
             println!("cargo:rerun-if-changed={script}");

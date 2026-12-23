@@ -1,5 +1,5 @@
 //! Select the same private engine for the Dioxus shell, pages and popups,
-//! before creating any threads. Only development builds use the host loader.
+//! before creating any threads. Setup and development builds use the host loader.
 use anyhow::{ensure, Context, Result};
 use std::{
     fs,
@@ -71,8 +71,11 @@ fn ready(path: &Path, hash: &str) -> bool {
 
 pub fn prepare() -> Result<()> {
     let Some(version) = option_env!("BUN_FIXED_VERSION") else {
-        ensure!(cfg!(debug_assertions), "missing Fixed Version");
-        wry::webview_version()?;
+        ensure!(
+            cfg!(any(debug_assertions, bun_setup)),
+            "missing Fixed Version"
+        );
+        wry::webview_version().context("Install or repair Microsoft Edge WebView2 Runtime")?;
         return Ok(());
     };
     let hash = option_env!("BUN_FIXED_HASH").context("missing engine checksum")?;

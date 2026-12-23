@@ -130,7 +130,13 @@ Keep historical notes and published binaries at their original versions.
   prepared lightweight installer and all four Linux packages to prepare a
   complete release. The script copies these files without modifying them.
   The lightweight Inno Setup package includes its own browser executable
-  and uses the system WebView2 Runtime. Keep its legacy invocation
+  and uses the system WebView2 Runtime. Build that executable first with
+  `BUN_SYSTEM_WEBVIEW2=1` in the build environment and
+  `cargo build --locked --release -p bun-browser --features MCP-server`.
+  Copy `target/release/bun-browser.exe` into the installer staging directory
+  before clearing the variable and building the portable EXE at the same path.
+  Run `cargo test --locked -p bun-browser --lib --all-features ui::updates::tests`
+  in both environments. Keep the installer's legacy invocation
   `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS`.
   Build the [setup helper](../packaging/windows.rs) with
   `cargo build --locked --release -p bun-build --features windows-setup --bin close-bun`.

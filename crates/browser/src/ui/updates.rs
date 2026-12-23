@@ -18,6 +18,9 @@ const RELEASES: &str = "https://github.com/bun-browser/bun/releases/latest";
 const API: &str = "https://api.github.com/repos/bun-browser/bun/releases/latest";
 const SITE: &str = "https://bun-browser.bun-browser.workers.dev";
 const LEGACY: &str = "https://raw.githubusercontent.com/bun-browser/bun/updates";
+// Choose the update path at build time. Portable files may be renamed or
+// placed next to an installed copy.
+pub(super) const PORTABLE: bool = cfg!(all(windows, not(bun_setup)));
 
 fn package_name(version: &str) -> String {
     if cfg!(windows) {
@@ -166,8 +169,7 @@ impl Release {
             cmd = verified;
         }
         cmd.stdin(Stdio::null()).stderr(Stdio::null());
-        #[cfg(windows)]
-        {
+        if PORTABLE {
             // Do not quit until the verified child holds our process handle
             // and has a complete replacement on the destination volume.
             let mut child = cmd.stdout(Stdio::piped()).spawn()?;
@@ -178,11 +180,11 @@ impl Release {
                 .context("missing update pipe")?
                 .read_exact(&mut ready)?;
             ensure!(&ready == b"1", "update preparation failed");
+        } else {
+            cmd.stdout(Stdio::null())
+                .spawn()
+                .context("could not start Bun setup")?;
         }
-        #[cfg(not(windows))]
-        cmd.stdout(Stdio::null())
-            .spawn()
-            .context("could not start Bun setup")?;
         Ok(())
     }
 }
@@ -296,6 +298,7 @@ fn installation(exe: &Path) -> Result<&Path> {
     let supported = exe.is_absolute()
         && exe.is_file()
         && !exe.is_symlink()
+        && (PORTABLE || exe.ends_with("bun.exe"))
         && exe
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
@@ -304,7 +307,7 @@ fn installation(exe: &Path) -> Result<&Path> {
     #[cfg(not(any(windows, target_os = "linux")))]
     let supported = false;
     ensure!(
-        supported && (cfg!(windows) || dir.join("Bun-Browser-NOTICES.txt").is_file()),
+        supported && (PORTABLE || dir.join("Bun-Browser-NOTICES.txt").is_file()),
         "use the matching package from GitHub"
     );
     Ok(dir)
@@ -317,10 +320,7 @@ fn installer(_: &Path, _: &Path, _: &Path) -> Result<Command> {
 
 #[cfg(any(windows, target_os = "linux"))]
 fn installer(package: &Path, exe: &Path, profile: &Path) -> Result<Command> {
-    #[cfg(target_os = "linux")]
     let dir = installation(exe)?;
-    #[cfg(windows)]
-    installation(exe)?;
     let extension = if cfg!(windows) { "exe" } else { "run" };
     ensure!(
         package.is_absolute() && package.extension().is_some_and(|s| s == extension),
@@ -329,7 +329,18 @@ fn installer(package: &Path, exe: &Path, profile: &Path) -> Result<Command> {
     let mut command = Command::new(package);
     let pid = std::process::id().to_string();
     #[cfg(windows)]
-    command.args(["--apply-portable-update", &pid]).arg(profile);
+    if PORTABLE {
+        command.args(["--apply-portable-update", &pid]).arg(profile);
+    } else {
+        command
+            .args(["/SILENT", "/NORESTART", "/NOCLOSEAPPLICATIONS"])
+            .arg(format!("/DIR={}", dir.display()))
+            .arg(format!("/BUNWAITPID={pid}"))
+            .arg(format!("/BUNPROFILE={}", profile.display()));
+        if !dir.join("unins000.exe").is_file() {
+            command.args(["/PORTABLE=1", "/NOICONS"]);
+        }
+    }
     #[cfg(target_os = "linux")]
     command
         .args([
@@ -412,6 +423,18 @@ async fn run(state: Signal<State>) -> Result<String> {
             .t("Update {version} is available")
             .replace("{version}", &item.version));
     }
+    if !PORTABLE {
+        let available = l
+            .t("Update {version} is available")
+            .replace("{version}", &item.version);
+        let message = format!(
+            "{available}\n\n{}",
+            l.t("Installing update and restarting…")
+        );
+        if !super::library::confirm(l.t("Download and install"), &message) {
+            return Ok(available);
+        }
+    }
     // Fail while the browser can still display an error, e.g. a portable
     // executable on a read-only volume or in a protected directory.
     let dir = installation(&exe)?;
@@ -431,9 +454,11 @@ async fn run(state: Signal<State>) -> Result<String> {
     #[cfg(not(windows))]
     let stage = tempfile::Builder::new().prefix("bun-update-").tempdir()?;
     #[cfg(windows)]
-    let item = {
+    let item = if PORTABLE {
         let sums = metadata(&client, &download_url(&item.version, "SHA256SUMS")).await?;
         portable(&item, &sums)?
+    } else {
+        item
     };
     let path = stage.path().join(
         item.url
@@ -613,7 +638,7 @@ mod tests {
         assert!(check(&line).is_err());
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, not(bun_setup)))]
     #[test]
     fn portable_starts_a_separate_copy_with_the_callers_pid_and_profile() {
         let temp = tempfile::tempdir().unwrap();
@@ -628,7 +653,7 @@ mod tests {
         assert_eq!(args[2], temp.path());
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, not(bun_setup)))]
     #[test]
     fn portable_next_to_uninstall_files_still_updates_itself() {
         let temp = tempfile::tempdir().unwrap();
@@ -655,7 +680,7 @@ mod tests {
         });
         std::fs::create_dir(&app).unwrap();
         std::fs::write(&exe, []).unwrap();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", bun_setup))]
         assert!(installer(&package, &exe, &profile).is_err());
         std::fs::write(app.join("Bun-Browser-NOTICES.txt"), []).unwrap();
         assert!(installer(&package.with_extension("zip"), &exe, &profile).is_err());
@@ -663,8 +688,24 @@ mod tests {
         let cmd = installer(&package, &exe, &profile).unwrap();
         assert_eq!(cmd.get_program(), package);
         let args: Vec<_> = cmd.get_args().map(|arg| arg.to_string_lossy()).collect();
-        #[cfg(windows)]
+        #[cfg(all(windows, not(bun_setup)))]
         assert_eq!(args[2], profile.to_string_lossy());
+        #[cfg(bun_setup)]
+        {
+            for arg in [
+                format!("/DIR={}", app.display()),
+                format!("/BUNWAITPID={}", std::process::id()),
+                format!("/BUNPROFILE={}", profile.display()),
+                "/NOCLOSEAPPLICATIONS".into(),
+                "/PORTABLE=1".into(),
+                "/NOICONS".into(),
+            ] {
+                assert!(args.iter().any(|a| a == &arg), "missing {arg}");
+            }
+            std::fs::write(app.join("unins000.exe"), []).unwrap();
+            let cmd = installer(&package, &exe, &profile).unwrap();
+            assert!(!cmd.get_args().any(|arg| arg == "/PORTABLE=1"));
+        }
         #[cfg(target_os = "linux")]
         {
             for (key, value) in [

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 #[cfg(windows)]
 mod fixed;
-#[cfg(windows)]
+#[cfg(all(windows, not(bun_setup)))]
 mod portable_update;
 
 const HELP: &str = "bun-browser [--ephemeral | --profile-dir DIR] [--mcp stdio | --mcp http [--port PORT]] [--] [URL]\nbun-browser --register | --set-default";
@@ -84,7 +84,7 @@ fn options() -> Result<Options> {
 }
 
 fn run() -> Result<()> {
-    #[cfg(windows)]
+    #[cfg(all(windows, not(bun_setup)))]
     if std::env::args_os()
         .nth(1)
         .is_some_and(|s| s == "--apply-portable-update")
@@ -130,12 +130,14 @@ fn run() -> Result<()> {
     let root = match (&temp, options.profile) {
         (Some(tmp), _) => tmp.path().to_owned(),
         #[cfg(windows)]
-        (_, ref path) if path.as_ref().is_none_or(|p| p == &local) => fixed::profile(
-            &local,
-            &dirs::data_dir()
-                .context("no AppData")?
-                .join("Bun/profiles/default"),
-        )?,
+        (_, ref path) if !cfg!(bun_setup) && path.as_ref().is_none_or(|p| p == &local) => {
+            fixed::profile(
+                &local,
+                &dirs::data_dir()
+                    .context("no AppData")?
+                    .join("Bun/profiles/default"),
+            )?
+        }
         (_, Some(path)) => std::path::absolute(path)?,
         _ => dirs::data_local_dir()
             .context("no local data directory")?
