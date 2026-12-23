@@ -1,0 +1,34 @@
+name: Bun version
+on:
+  push:
+  pull_request:
+  release:
+    types: [published, edited]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          # An existing tag can predate the version checker.
+          ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.sha }}
+      - name: Check Cargo, documentation, release assets and tag
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME }
+          ./scripts/version.ps1 -Tag $tag
+          if ($env:GITHUB_EVENT_NAME -eq 'release') {
+            $release = (Get-Content $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json).release
+            $v = ./scripts/version.ps1 -Mode Print
+            if ($release.name -cne "Bun Browser $v" -or $release.tag_name -cne "v$v") { throw 'Release mismatch' }
+            foreach ($name in @("Bun-$v.exe","BunSetup-$v.exe","BunSetup-$v-linux-x86_64.run","bun_${v}_amd64.deb","bun-$v-1.x86_64.rpm","Bun-$v-x86_64.AppImage","SHA256SUMS")) {
+              if ($release.assets.name -cnotcontains $name) { throw "Missing $name" }
+            }
+            $setup = $release.assets | Where-Object name -CEQ "BunSetup-$v.exe"
+            if ($v -eq '2.0.2' -and $setup.digest -cne 'sha256:bb776ce216c77a0ce9159cdc7f1bbd328ca83756ba30f5017feafe5beed9dc11') {
+              throw 'The original lightweight installer changed'
+            }
+          }

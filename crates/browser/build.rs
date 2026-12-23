@@ -30,8 +30,36 @@ fn main() {
     #[cfg(windows)]
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=../../assets/bun.ico");
-        winresource::WindowsResource::new()
-            .set_icon("../../assets/bun.ico")
+        let mut res = winresource::WindowsResource::new();
+        if env::var("PROFILE").as_deref() == Ok("release") {
+            assert_eq!(env::var("CARGO_CFG_TARGET_ARCH").unwrap(), "x86_64");
+            let script = "../../scripts/prepare-webview2.ps1";
+            println!("cargo:rerun-if-changed={script}");
+            let output = Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "RemoteSigned",
+                    "-File",
+                    script,
+                ])
+                .stderr(std::process::Stdio::inherit())
+                .output()
+                .expect("prepare WebView2 Fixed Version");
+            assert!(output.status.success(), "Fixed Version packaging failed");
+            let info = String::from_utf8(output.stdout).unwrap();
+            let (version, hash) = info
+                .trim()
+                .split_once(' ')
+                .expect("engine version and hash");
+            let file = format!("../../target/webview2-{version}.7z");
+            println!("cargo:rerun-if-changed={file}");
+            println!("cargo:rustc-env=BUN_FIXED_VERSION={version}");
+            println!("cargo:rustc-env=BUN_FIXED_HASH={hash}");
+            res.append_rc_content(&format!("BUNWEBVIEW RCDATA \"{file}\""));
+        }
+        res.set_icon("../../assets/bun.ico")
             .set("ProductName", "Bun Browser")
             .set("FileDescription", "Bun Browser")
             .set("CompanyName", "Bun")

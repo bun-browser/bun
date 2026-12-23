@@ -5,6 +5,11 @@ use bun_automation::{channel, web_url};
 use bun_browser::{profile::Profile, service::LocalService, ui};
 use std::path::PathBuf;
 
+#[cfg(windows)]
+mod fixed;
+#[cfg(windows)]
+mod portable_update;
+
 const HELP: &str = "bun-browser [--ephemeral | --profile-dir DIR] [--mcp stdio | --mcp http [--port PORT]] [--] [URL]\nbun-browser --register | --set-default";
 
 #[derive(Default)]
@@ -29,6 +34,7 @@ fn options() -> Result<Options> {
                 std::process::exit(0);
             }
             "--version" if !positional => {
+                // The Linux installer validates the staged binary using this line.
                 println!("Bun Browser {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
@@ -78,6 +84,13 @@ fn options() -> Result<Options> {
 }
 
 fn run() -> Result<()> {
+    #[cfg(windows)]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--apply-portable-update")
+    {
+        return portable_update::apply();
+    }
     if std::env::args_os().len() == 2 {
         match std::env::args().nth(1).as_deref() {
             Some("--register") => return bun_browser::registration::register(false),
@@ -87,16 +100,16 @@ fn run() -> Result<()> {
     }
     let options = options()?;
     #[cfg(windows)]
-    if let Err(error) = wry::webview_version() {
-        const MISSING:&str="Bun requires Microsoft Edge WebView2 Runtime. Install or repair the Evergreen Runtime, then restart Bun.";
+    if let Err(error) = fixed::prepare() {
+        let message = format!("Не удалось подготовить движок Bun. Проверьте свободное место и права записи.\nBun could not prepare the browser engine. Check free space and write access.\nBun の起動に必要な空き容量と書き込み権限を確認してください。\n\n{error:#}");
         if options.transport.is_none() {
             rfd::MessageDialog::new()
                 .set_title("Bun Browser")
-                .set_description(MISSING)
+                .set_description(&message)
                 .set_level(rfd::MessageLevel::Error)
                 .show();
         }
-        bail!("{MISSING} ({error})");
+        bail!("{message}");
     }
     let temp = if options.ephemeral {
         let mut builder = tempfile::Builder::new();
@@ -110,8 +123,19 @@ fn run() -> Result<()> {
     } else {
         None
     };
+    #[cfg(windows)]
+    let local = dirs::data_local_dir()
+        .context("no local data directory")?
+        .join("Bun/profiles/default");
     let root = match (&temp, options.profile) {
         (Some(tmp), _) => tmp.path().to_owned(),
+        #[cfg(windows)]
+        (_, ref path) if path.as_ref().is_none_or(|p| p == &local) => fixed::profile(
+            &local,
+            &dirs::data_dir()
+                .context("no AppData")?
+                .join("Bun/profiles/default"),
+        )?,
         (_, Some(path)) => std::path::absolute(path)?,
         _ => dirs::data_local_dir()
             .context("no local data directory")?

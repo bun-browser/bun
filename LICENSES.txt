@@ -1,12 +1,17 @@
 Bun — Third-Party Notices
 =========================
 
-System components
------------------
-Bun uses the installed WebView2 Runtime on Windows, WebKitGTK on Linux and
-WKWebView on macOS. Their suppliers distribute and update the browser engines.
+Browser engines
+---------------
+Portable Bun for Windows includes Microsoft Edge WebView2 Fixed Version Runtime.
+The Microsoft license terms and third-party notices apply to that component.
+Bun distributes engine updates with the Windows application.
+Linux uses system WebKitGTK and macOS uses WKWebView.
 WebKit: https://webkit.org/licensing-webkit/
 WebView2: https://developer.microsoft.com/microsoft-edge/webview2/
+Runtime terms: see the Fixed Version download at the WebView2 link above.
+Chromium and third-party credits for the bundled Runtime are available via
+show_third_party_software_licenses.bat in %LOCALAPPDATA%\Bun\Fixed\<version>.
 
 Rust dependencies
 -----------------
@@ -23,6 +28,9 @@ of individual crates. Key dependencies include:
   rusqlite — https://github.com/rusqlite/rusqlite — MIT
   Bundled SQLite — https://sqlite.org/copyright.html — public domain
   ring — https://github.com/briansmith/ring — Apache-2.0 AND ISC
+  sevenz-rust2 — https://github.com/hasenbanck/sevenz-rust2 — Apache-2.0
+  junction — https://github.com/tesuji/junction — MIT
+  lzma-rust2 — https://github.com/hasenbanck/lzma-rust2 — Apache-2.0
   rustls-webpki — https://github.com/rustls/webpki — ISC
 
 

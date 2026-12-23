@@ -28,7 +28,6 @@ pub(super) enum Control {
     Ephemeral,
     Network,
     Shortcut(&'static str),
-    Version,
     Link(Section),
 }
 
@@ -202,7 +201,7 @@ pub(super) fn groups(selected: Option<Section>, lang: Language, query: &str) -> 
             About,
             "About",
             &[
-                item(Version, "Version", "", env!("CARGO_PKG_VERSION")),
+                item(Link(About), "Version", "", env!("CARGO_PKG_VERSION")),
                 item(
                     Link(About),
                     "About",

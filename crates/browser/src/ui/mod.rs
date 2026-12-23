@@ -173,21 +173,47 @@ pub fn launch(
     dioxus_desktop::launch::launch_virtual_dom_blocking(dom, cfg)
 }
 
+#[cfg(all(test, windows))]
+#[test]
+fn private_profile_waits_for_delayed_webview_file_release() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_owned();
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(path.join("LOCK"))
+        .unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(3500));
+        drop(lock);
+    });
+    remove_private_profile(dir);
+    release.join().unwrap();
+    assert!(!path.try_exists().unwrap());
+}
+
 fn remove_private_profile(dir: tempfile::TempDir) {
     // WebView2's browser process can outlive Controller::Close briefly. Only
     // retry removal of the directory allocated by this process, after the last
     // window has closed. Nothing here accepts a user-supplied path.
     let path = dir.keep();
-    for delay in [0, 25, 50, 100, 200, 400, 800, 1600] {
-        std::thread::sleep(Duration::from_millis(delay));
+    let limit = Duration::from_secs(if cfg!(windows) { 10 } else { 3 });
+    let start = std::time::Instant::now();
+    let mut delay = Duration::from_millis(25);
+    loop {
         match std::fs::remove_dir_all(&path) {
             Ok(()) => return,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-            Err(e) if delay == 1600 => {
-                eprintln!("temporary profile cleanup at {}: {e}", path.display())
+            Err(e) if start.elapsed() >= limit => {
+                eprintln!("temporary profile cleanup at {}: {e}", path.display());
+                return;
             }
             Err(_) => {}
         }
+        std::thread::sleep(delay.min(limit.saturating_sub(start.elapsed())));
+        delay = (delay * 2).min(Duration::from_millis(400));
     }
 }
 
@@ -536,6 +562,14 @@ fn app() -> Element {
         }
         for saved in &ctx.additional {
             ctx.desktop.new_window(&window, saved.clone());
+        }
+        if ctx.first
+            && !cfg!(test)
+            && cfg!(any(windows, target_os = "linux"))
+            && !ctx.desktop.ephemeral
+            && !ctx.desktop.automated
+        {
+            updates::start(state);
         }
         let mut changes = ctx.desktop.changes.subscribe();
         let mut jobs = ctx.desktop.downloads.subscribe();

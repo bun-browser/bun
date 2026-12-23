@@ -25,9 +25,10 @@ mod popup;
 pub(crate) use popup::PopupHost;
 
 /// Disable background browser services on both the isolated chrome profile
-/// and the page profile. The system runtime still owns its update policy.
+/// and the page profile. The Windows release ships a private Fixed Version.
 pub const WEBVIEW_ARGS: &str = "--disable-background-networking --disable-component-update \
     --disable-sync --no-first-run --no-default-browser-check --disable-breakpad \
+    --disable-crash-reporter --metrics-recording-only --disable-pings --disable-background-mode \
     --disable-domain-reliability --disable-client-side-phishing-detection \
     --force-webrtc-ip-handling-policy=disable_non_proxied_udp \
     --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,AutofillServerCommunication,MediaRouter,OptimizationHints,Translate,InterestFeedContentSuggestions";

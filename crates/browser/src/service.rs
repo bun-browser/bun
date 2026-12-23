@@ -165,13 +165,31 @@ impl NativeClient {
     }
 
     pub fn routed(proxy: Option<u16>) -> Result<Self> {
+        Self::build(proxy, false)
+    }
+
+    pub(crate) fn updates(proxy: Option<u16>) -> Result<Self> {
+        Self::build(proxy, true)
+    }
+
+    fn build(proxy: Option<u16>, updates: bool) -> Result<Self> {
         let client = Client::builder()
             .no_proxy()
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(30))
             .pool_idle_timeout(Duration::from_secs(30))
-            .redirect(Policy::custom(|attempt| {
+            .redirect(Policy::custom(move |attempt| {
                 if attempt.previous().len() >= 5
+                    || (updates
+                        && !matches!(
+                            attempt.url().host_str(),
+                            Some(
+                                "github.com"
+                                    | "release-assets.githubusercontent.com"
+                                    | "objects.githubusercontent.com"
+                                    | "github-releases.githubusercontent.com"
+                            )
+                        ))
                     || web_url(attempt.url().as_str()).is_err()
                     || (attempt
                         .previous()
@@ -187,6 +205,11 @@ impl NativeClient {
         let client = match proxy {
             Some(port) => client.proxy(reqwest::Proxy::all(format!("socks5h://127.0.0.1:{port}"))?),
             None => client,
+        };
+        let client = if updates {
+            client.user_agent("Bun-Browser").https_only(true)
+        } else {
+            client
         };
         Ok(Self(client.build()?))
     }

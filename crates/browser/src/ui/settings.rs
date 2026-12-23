@@ -201,7 +201,6 @@ fn Setting(item: Item, choose: EventHandler<Section>) -> Element {
             if let Err(e)=result{state.write().error=e.to_string();}
         },"{l.t(\"New Window\")}"} }},
         Shortcut(keys) => rsx! {Keys {label,keys}},
-        Version => rsx! {Row {label,span {{env!("CARGO_PKG_VERSION")}}}},
         Link(target) => rsx! {Row {label,hint,
             button {class:"btn",onclick:move |_|choose.call(target),"{l.t(target.label())}"}
         }},
@@ -773,7 +772,9 @@ fn engine_label() -> String {
     } else {
         "WKWebView"
     };
-    let runtime = wry::webview_version().unwrap_or_default();
+    let runtime = option_env!("BUN_FIXED_VERSION")
+        .map(str::to_owned)
+        .unwrap_or_else(|| wry::webview_version().unwrap_or_default());
     format!("{engine} {runtime}")
 }
 
@@ -830,10 +831,9 @@ fn About() -> Element {
     rsx! {
         div {class:"about-hero",
             div {class:"about-logo",img {src:theme::LOGO.as_str(),alt:"Bun"}}
-            div {class:"about-hero-text",h3 {"Bun"}p {"{l.t(\"a quiet browser\")}"}span {class:"about-version","{version} · {engine} · Rust"}}
+            div {class:"about-hero-text",h3 {"Bun {version}"}p {"{l.t(\"a quiet browser\")}"}span {class:"about-version","{engine} · Rust"}}
         }
         div {class:"set-card",
-            Row {label:"Version",span {"{version}"}}
             super::updates::Updates {}
             Row {label:"Local service",span {dir:"ltr","{origin}"}}
             Row {label:"MCP",span {class:"set-status",if ui.desktop.automated {"{l.t(\"Enabled\")}"}else{"{l.t(\"Disabled\")}"}}}
@@ -858,7 +858,12 @@ fn About() -> Element {
             button {class:"btn",onclick:move |_|licenses.toggle(),"{l.t(\"Open-source licenses\")}"}
             button {class:"btn",onclick:move |_|state.write().support(),"{l.t(\"Support Bun\")}"}
         }
-        if licenses(){pre {white_space:"pre-wrap",user_select:"text",{include_str!("../../../../LICENSES.txt")}}}
+        if licenses(){pre {white_space:"pre-wrap",user_select:"text",{concat!(
+            include_str!("../../../../LICENSES.txt"), "\n\n",
+            include_str!("../../../../LICENSE-MIT"), "\n\n",
+            include_str!("../../../../LICENSE-APACHE"), "\n\n",
+            include_str!("../../../../assets/fonts/OFL.txt")
+        )}}}
     }
 }
 

@@ -708,7 +708,7 @@ fn Welcome() -> Element {
     rsx! {
         div {class:"welcome-overlay",div {class:"welcome-card",role:"dialog",aria_modal:"true",aria_labelledby:"welcome-title",
             div {class:"welcome-hero",div {class:"welcome-glow"}img {class:"welcome-logo",src:theme::LOGO.as_str(),alt:"Bun"}}
-            h1 {class:"welcome-title",id:"welcome-title","{l.t(\"Welcome to Bun\")}"}
+            h1 {class:"welcome-title",id:"welcome-title",{concat!("Bun ",env!("CARGO_PKG_VERSION"))}}
             p {class:"welcome-lead",{l.t("Bun is a quiet, fast browser with privacy on by default: no account, no telemetry and no cloud sync.")}}
             div {class:"welcome-features",
                 for (icon,title,body) in [
