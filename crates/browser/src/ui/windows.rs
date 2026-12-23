@@ -28,6 +28,8 @@ pub(super) struct Desktop {
     pub extension_revision: Cell<u64>,
     pub transferring: tokio::sync::Mutex<()>,
     pub restart: Rc<RefCell<Option<super::restart::Restart>>>,
+    pub incoming: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Option<String>>>,
+    pub focused: RefCell<Option<tokio::sync::mpsc::WeakUnboundedSender<crate::engine::Event>>>,
     windows: RefCell<Vec<(WindowId, SessionWindow)>>,
     quitting: Cell<bool>,
 }
@@ -38,6 +40,7 @@ impl Desktop {
         service: LocalService,
         ephemeral: bool,
         automated: bool,
+        incoming: tokio::sync::mpsc::Receiver<Option<String>>,
     ) -> Result<Rc<Self>> {
         // Wry would silently fall back to the application's default store
         // on older macOS, mixing independent profiles and the trusted chrome.
@@ -74,19 +77,30 @@ impl Desktop {
             extension_revision: Cell::new(0),
             transferring: tokio::sync::Mutex::new(()),
             restart: Rc::default(),
+            incoming: tokio::sync::Mutex::new(incoming),
+            focused: RefCell::default(),
             windows: RefCell::default(),
             quitting: Cell::new(false),
         }))
     }
 
     pub fn new_window(self: &Rc<Self>, window: &DesktopContext, saved: SessionWindow) {
+        self.open_window(window, saved, None);
+    }
+
+    pub fn open_window(
+        self: &Rc<Self>,
+        window: &DesktopContext,
+        saved: SessionWindow,
+        url: Option<String>,
+    ) {
         let cfg = config(&self.db.root, saved.window);
         let dom = VirtualDom::new(app).with_root_context(Rc::new(Launch {
             desktop: self.clone(),
             saved,
             resumed: false,
             additional: Vec::new(),
-            url: None,
+            url,
             inbox: RefCell::new(None),
             first: false,
         }));

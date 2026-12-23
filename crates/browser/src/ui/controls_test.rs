@@ -1032,6 +1032,15 @@ pub(super) async fn exercise(mut state: Signal<State>) {
         evaluate(state, "document.body.dataset.message").await,
         r#"local " message"#
     );
+    until(&win,"(q('.tab.active').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true})),true)").await;
+    until(&win,"q('.tab-menu-item')?.textContent==='Open in new window' && q('.tab-menu-item:last-child')?.textContent==='Add page to favorites'").await;
+    click(&win, ".tab-menu-item:last-child").await;
+    until(
+        &win,
+        "!q('.tab-menu') && q(\"button[title='Remove bookmark']\")",
+    )
+    .await;
+    click(&win, "button[title='Remove bookmark']").await;
     click(&win, "button[aria-label='Bookmark this page']").await;
     click(&win, ".bookmarks-corner-btn").await;
     until(

@@ -25,11 +25,13 @@ use tokio::sync::mpsc;
 
 mod actions;
 mod chrome;
+mod context;
 #[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod controls_test;
 mod extensions;
 mod find;
 mod icons;
+mod instance;
 mod language;
 mod library;
 mod menu;
@@ -107,7 +109,15 @@ fn config(root: &Path, placement: Option<WindowState>) -> Config {
     let config = Config::new()
         .with_window(window)
         .with_menu(None)
-        .with_disable_context_menu(true)
+        // Keep native editing commands in inputs. Tabs and bookmark tiles
+        // already provide their own menus; never expose shell navigation.
+        .with_disable_context_menu(false)
+        .with_custom_head(
+            r#"<script>document.addEventListener('contextmenu', e => {
+            if (!e.target.closest('input,textarea,[contenteditable=true]')) e.preventDefault();
+        });</script>"#
+                .into(),
+        )
         .with_disable_drag_drop_handler(true)
         .with_background_color((18, 19, 26, 255))
         .with_data_directory(root.join("chrome"))
@@ -128,6 +138,15 @@ pub fn launch(
     let restored = resume_transfer
         .then(|| restart::Restart::receive(&profile))
         .transpose()?;
+    let (sender, incoming) = mpsc::channel(32);
+    let mut instance = if temp.is_none() && inbox.is_none() {
+        let Some(owner) = instance::Instance::start(&profile.root, url.as_deref(), sender)? else {
+            return Ok(());
+        };
+        Some(owner)
+    } else {
+        None
+    };
     let mut saved = profile
         .session()?
         .map(|s| s.windows)
@@ -137,7 +156,7 @@ pub fn launch(
     let cfg = config(&profile.root, primary.window);
     #[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
     let cfg = controls_test::test_loop(cfg);
-    let desktop = Desktop::new(profile, service, temp.is_some(), inbox.is_some())?;
+    let desktop = Desktop::new(profile, service, temp.is_some(), inbox.is_some(), incoming)?;
     if let Some((sites, notice)) = restored {
         desktop.pages.restore_sites(sites);
         desktop.db.put("transfer_notice", &notice)?;
@@ -157,6 +176,7 @@ pub fn launch(
     let dom = VirtualDom::new(app).with_root_context(ctx);
     let cfg = cfg.with_custom_event_handler(move |event, _| {
         if matches!(event, WindowEvent::LoopDestroyed) {
+            drop(instance.take());
             if let Some(dir) = temp.take() {
                 #[cfg(target_os = "linux")]
                 cleanup(dir.path());
@@ -289,11 +309,18 @@ impl State {
         window: DesktopContext,
         events: mpsc::UnboundedSender<Event>,
         opened: mpsc::Sender<String>,
+        setup: crate::engine::PageSetup,
     ) -> Result<Self> {
         let desktop = &ctx.desktop;
         let settings = desktop.db.settings()?;
         let lang = Language::new(&settings.language);
-        let renderer = SystemRenderer::new(&window, desktop.pages.clone(), events.clone(), opened)?;
+        let renderer = SystemRenderer::new(
+            &window,
+            desktop.pages.clone(),
+            events.clone(),
+            opened,
+            setup,
+        )?;
         let popup = renderer.popup_host();
         let mut tabs = Tabs::new(Box::new(renderer), area(&window, &settings.ui, lang));
         tabs.restore(&ctx.saved, true, false)?;
@@ -515,6 +542,15 @@ impl State {
                 self.save_window()?;
             }
             Event::Open(url) => self.perform(Action::NewTab(Some(url))),
+            Event::External(url) => {
+                if self.window.is_minimized() {
+                    self.window.set_minimized(false);
+                }
+                self.window.set_focus();
+                if let Some(url) = url {
+                    self.perform(Action::NewTab(Some(url)));
+                }
+            }
             Event::OpenPopup(index) => self.open_popup(index)?,
             Event::ClosePopup(id) if self.popup.id == id && self.popup.web.is_some() => {
                 self.show(Panel::None)
@@ -565,9 +601,23 @@ fn app() -> Element {
         // Wry dispatches window.open on another thread on Windows. The main
         // event queue can carry GUI-only download objects, so pass URLs alone.
         let (opened, mut urls) = mpsc::channel(16);
+        let (menus, setup) = context::setup(&window);
         let mut state = Signal::new(
-            State::new(&ctx, window.clone(), sender, opened).map_err(|e| e.to_string())?,
+            State::new(&ctx, window.clone(), sender, opened, setup).map_err(|e| e.to_string())?,
         );
+        menus.bind(state);
+        if !ctx.desktop.ephemeral && !ctx.desktop.automated {
+            let desktop = ctx.desktop.clone();
+            let own = state.read().events.clone();
+            desktop.focused.replace(Some(own.downgrade()));
+            // Each live window can keep receiving after the first one closes.
+            spawn(async move {
+                while let Some(url) = desktop.incoming.lock().await.recv().await {
+                    let target = desktop.focused.borrow().as_ref().and_then(|s| s.upgrade());
+                    let _ = target.as_ref().unwrap_or(&own).send(Event::External(url));
+                }
+            });
+        }
         #[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
         if ctx.first {
             spawn(controls_test::exercise(state));
@@ -662,6 +712,18 @@ fn app() -> Element {
     };
     use_context_provider(|| state);
     dioxus_desktop::use_wry_event_handler(move |event, _| {
+        if let WindowEvent::WindowEvent {
+            window_id: id,
+            event: WindowAction::Focused(true),
+            ..
+        } = event
+        {
+            if *id == window_id {
+                if let Ok(ui) = state.try_read() {
+                    ui.desktop.focused.replace(Some(ui.events.downgrade()));
+                }
+            }
+        }
         #[cfg(target_os = "macos")]
         if let WindowEvent::Opened { urls } = event {
             if let Ok(mut ui) = state.try_write() {

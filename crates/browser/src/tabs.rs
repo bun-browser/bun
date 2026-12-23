@@ -141,11 +141,8 @@ impl Tabs {
         })
     }
 
-    pub fn active_icon(&self) -> Option<&str> {
-        self.entries
-            .get(self.index(self.active).ok()?)?
-            .icon
-            .as_deref()
+    pub fn icon(&self, id: TabId) -> Option<&str> {
+        self.entries.get(self.index(id).ok()?)?.icon.as_deref()
     }
 
     pub fn favicon(&mut self, view: ViewId, url: &str, png: &[u8]) -> Option<String> {

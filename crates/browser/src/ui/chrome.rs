@@ -314,7 +314,7 @@ fn Sidebar() -> Element {
                                 },
                                 oncontextmenu:move |e|{
                                     e.prevent_default();
-                                    if state.read().tabs.active().id==id && state.read().tabs.split.is_none(){return;}
+                                    if state.read().tabs.active().id==id && state.read().tabs.split.is_none() && internal(&state.read().tabs.active().url){return;}
                                     let p=e.client_coordinates();
                                     state.write().show(Panel::TabMenu(id,p.x as i32,p.y as i32));
                                 },
@@ -597,13 +597,31 @@ fn Popup() -> Element {
                     }
                 },
                 Panel::TabMenu(_,x,y)|Panel::NewTabMenu(x,y)=>rsx!{
-                    div {class:"tab-menu",role:"menu",left:"min({x}px,100vw - 245px)",top:"min({y}px,100vh - 94px)",
+                    div {class:"tab-menu",role:"menu",left:"clamp(4px,{x}px,100vw - 302px)",top:"clamp(4px,{y}px,100vh - 184px)",
                         onclick:move |e|e.stop_propagation(),
                         if let Panel::TabMenu(id,_,_)=panel {
                             if split.is_some() && (split==Some(id)||id==active) {
                                 button {class:"tab-menu-item",role:"menuitem",onclick:move |_|state.write().unsplit(Some(id)),"{l.t(\"Remove from split\")}"}
                             }else if active!=id {
                                 button {class:"tab-menu-item",role:"menuitem",onclick:move |_|state.write().split(active,id),"{l.t(\"Split with this tab\")}"}
+                            }
+                            if let Some(tab)=ui.tabs.all().find(|tab|tab.id==id && !internal(&tab.url)) {
+                                {
+                                    let url=tab.url.clone();
+                                    let bookmark=if ui.bookmarks.contains(&url){"Remove bookmark"}else{"Add page to favorites"};
+                                    rsx!{
+                                        button {class:"tab-menu-item",role:"menuitem",onclick:move |_|{
+                                            let mut ui=state.write();
+                                            ui.show(Panel::None);
+                                            ui.open_address_window(&url);
+                                        },"{l.t(\"Open in new window\")}"}
+                                        button {class:"tab-menu-item",role:"menuitem",onclick:move |_|{
+                                            let mut ui=state.write();
+                                            ui.show(Panel::None);
+                                            ui.bookmark_tab(id);
+                                        },"{l.t(bookmark)}"}
+                                    }
+                                }
                             }
                             if active!=id {
                                 button {class:"tab-menu-item",role:"menuitem",onclick:move |_|state.write().act(Action::Close(id)),"{l.t(\"Close tab\")}"}

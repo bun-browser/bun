@@ -6,6 +6,31 @@ use bun_browser::{
 use bun_core::settings::SUPPORTED_LANGUAGES;
 
 #[test]
+fn context_menu_commands_are_translated() {
+    let ru = Language::new("ru");
+    for (key, label) in [
+        ("Copy", "Копировать"),
+        ("Cut", "Вырезать"),
+        ("Paste", "Вставить"),
+        ("Select all", "Выделить всё"),
+        ("Copy link address", "Копировать адрес ссылки"),
+        ("More actions", "Другие действия"),
+        ("Open in new window", "Открыть в новом окне"),
+        ("Open link in new window", "Открыть ссылку в новом окне"),
+        ("Add page to favorites", "Добавить страницу в избранное"),
+    ] {
+        assert_eq!(ru.t(key), label);
+        for code in SUPPORTED_LANGUAGES {
+            let translated = Language::new(code).t(key);
+            assert!(!translated.is_empty());
+            if code != "en" {
+                assert_ne!(translated, key, "{code}");
+            }
+        }
+    }
+}
+
+#[test]
 fn support_identifies_the_usdt_network_in_every_language() {
     for code in SUPPORTED_LANGUAGES {
         let l = Language::new(code);

@@ -2290,6 +2290,7 @@ pub(super) const STYLE: &str = sheet! {
         "display": "flex",
         "flex-direction": "column",
         "min-width": "184px",
+        "max-width": "min(294px, 100vw - 8px)",
         "padding": "5px",
         "border-radius": "14px",
         "border": "1px solid var(--border-strong)",
@@ -2299,16 +2300,16 @@ pub(super) const STYLE: &str = sheet! {
     ".tab-menu-item" => {
         "display": "flex",
         "align-items": "center",
-        "height": "30px",
-        "padding": "0 10px",
+        "min-height": "30px",
+        "padding": "5px 10px",
         "border-radius": "10px",
         "color": "var(--text)",
         "font-size": "12.5px",
         "text-align": "left",
-        "white-space": "nowrap",
+        "white-space": "normal",
         "transition": "background 100ms ease",
     }
-    ".tab-menu-item:hover" => {
+    ".tab-menu-item:hover, .tab-menu-item:focus-visible" => {
         "background": "var(--surface-hover)",
     }
     ".tab-menu-check" => {

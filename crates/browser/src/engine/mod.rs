@@ -8,7 +8,7 @@ use tokio::sync::mpsc::UnboundedSender;
 mod system;
 #[cfg(windows)]
 pub(crate) use system::local_webview_args;
-pub(crate) use system::{PageProfile, PopupHost};
+pub(crate) use system::{PageProfile, PageSetup, PopupHost};
 pub use system::{SystemRenderer, WEBVIEW_ARGS};
 
 /// Ephemeral views can be discarded and recreated for the same tab. Use a
@@ -43,6 +43,7 @@ pub enum Event {
     PopupRequest(u64, PopupRequest),
     PopupReply(u64, u32, serde_json::Value),
     Open(String),
+    External(Option<String>),
     Download {
         view: ViewId,
         url: String,

@@ -93,14 +93,20 @@ impl State {
     }
 
     pub fn bookmark(&mut self) {
-        let tab = self.tabs.active();
+        self.bookmark_tab(self.tabs.active().id);
+    }
+
+    pub(super) fn bookmark_tab(&mut self, id: TabId) {
+        let Some(tab) = self.tabs.all().find(|t| t.id == id) else {
+            return;
+        };
         if internal(&tab.url) {
             return;
         }
         self.bookmarks
             .toggle(&tab.url, &tab.title, bun_transfer::unix_now());
         if let (Some(icon), Some(mark)) = (
-            self.tabs.active_icon(),
+            self.tabs.icon(id),
             self.bookmarks.items.iter_mut().find(|m| m.url == tab.url),
         ) {
             mark.icon = Some(icon.to_owned());

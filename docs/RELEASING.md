@@ -157,6 +157,10 @@ Keep historical notes and published binaries at their original versions.
   `/PORTABLE=1 /NOICONS /DIR=ABSOLUTE_TEMP_DIRECTORY` to suppress shortcuts
   and uninstall registration. This still relaunches for `/BUNWAITPID`;
   **always supply a disposable `/BUNPROFILE` for that test**.
+  For normal installations, run `"{app}\bun.exe" --register` after copying
+  files to make Bun available in Default Apps. Preserve an existing handler
+  for another live Bun executable. Skip registration for `/PORTABLE=1`.
+  Do not request selection or change `UserChoice` during setup.
 - **Linux per-user:** the standalone [Rust helper](../packaging/linux.rs)
   embeds the executable and the combined notices. Set `BUN_RELEASE_BINARY`
   and `BUN_RELEASE_NOTICES` to their absolute paths and `BUN_RELEASE_VERSION`

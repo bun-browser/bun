@@ -414,3 +414,12 @@ settings button asks for confirmation before requesting the change.
 
 Only HTTP and HTTPS are registered. Tests exercise descriptors and quoting
 without changing the host's default applications. See [release checks](RELEASING.md).
+
+On Windows and Linux, a regular desktop holds `instance.lock` in its profile
+directory. A second launch for that directory sends the validated URL to the
+running desktop. `instance.addr` contains a loopback port and two random
+tokens, renewed at each start. The sender checks the receiver's token before
+transmitting a URL. This private binary protocol accepts one HTTP(S) URL or a
+focus request. It is separate from the local resource server and MCP. Private
+and automated sessions do not participate. Do not copy these runtime files
+between profiles.

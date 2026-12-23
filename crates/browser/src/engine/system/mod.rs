@@ -292,11 +292,14 @@ impl PageProfile {
     }
 }
 
+pub(crate) type PageSetup = Box<dyn Fn(&WebView, ViewId)>;
+
 pub struct SystemRenderer {
     parent: Rc<platform::Parent>,
     profile: Rc<PageProfile>,
     events: Events,
     opened: tokio::sync::mpsc::Sender<String>,
+    setup: PageSetup,
 }
 
 impl SystemRenderer {
@@ -305,6 +308,7 @@ impl SystemRenderer {
         profile: Rc<PageProfile>,
         events: Events,
         opened: tokio::sync::mpsc::Sender<String>,
+        setup: PageSetup,
     ) -> Result<Self> {
         Ok(Self {
             parent: Rc::new(platform::parent(
@@ -315,6 +319,7 @@ impl SystemRenderer {
             profile,
             events,
             opened,
+            setup,
         })
     }
 }
@@ -445,6 +450,7 @@ impl Renderer for SystemRenderer {
             &profile.linux,
             blocked.clone(),
         )?;
+        (self.setup)(&web, view);
         let accepted = profile.apply_cookies(|item| {
             use wry::cookie::{Cookie, SameSite};
             let mut cookie = Cookie::build((item.name.as_str(), item.value.as_str()))
