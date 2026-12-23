@@ -8,11 +8,11 @@ dependencies on the initial build. The browser does not need a Rust toolchain
 at runtime.
 
 **Windows:** install Visual Studio Build Tools with Desktop development with
-C++, the appropriate MSVC tools and Windows SDK. Install the
-[WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)
-for the machine. A missing or damaged runtime is reported before creating a
-window. A system administrator can also provision a compatible Fixed Version
-runtime via `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`. Bun does not download one.
+C++, the x64 MSVC tools, Windows SDK and 7-Zip. Release builds embed
+WebView2 Fixed Version. The first build fetches the pinned Microsoft CAB;
+the first launch extracts it locally. See [packaging and VM checks](WINDOWS.ru.md).
+Debug binaries and the desktop test harness can use a developer-provided
+`WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` or an existing development runtime.
 
 **Linux:** use a graphical session with GTK 3 and WebKitGTK **4.1** API
 (WebKit 2.40 or newer, libsoup 3, not WebKitGTK 6.0). Example for Debian 12:
@@ -42,7 +42,7 @@ short local path on an executable filesystem. Keep the WebKit sandbox enabled.
 WebKit framework. The app requires named website data stores introduced in
 macOS 14 to keep persistent profiles separate. WKWebView ships with macOS;
 update or repair the OS if unavailable.
-The adapter is experimental. There is no bundled engine fallback on any OS.
+The adapter is experimental.
 
 ## Build commands
 
@@ -92,10 +92,7 @@ Rust triple nor a registration descriptor constitutes a tested browser.
 
 | OS | CPU | Rust target | Evidence / limitation |
 | --- | --- | --- | --- |
-| Windows 10/11 | x86_64 | `x86_64-pc-windows-msvc` | Tested on Windows 10 Pro 19045, WebView2 159.0.4402.72. No separate Windows 11 run. |
-| Windows | x86 | `i686-pc-windows-msvc` | Untested. Needs x86 loader and runtime support. |
-| Windows | ARM64 | `aarch64-pc-windows-msvc` | Untested. Needs ARM64 build tools and WebView2. |
-| Windows | ARM32 / ARMv7 | — | No supported native WebView2 loader in the pinned bindings. A different renderer would be required. |
+| Windows 10/11 | x86_64 | `x86_64-pc-windows-msvc` | Fixed Version x64. No OS build-number filter. Test both supported Windows versions before publication. |
 | Linux | x86_64 | `x86_64-unknown-linux-gnu` | Debian 12 under QEMU, GTK 3.24.38, WebKitGTK 2.50.6, Xvfb. See [verification](../tasks/todo.md). |
 | Linux | x86 | `i686-unknown-linux-gnu` | Untested. Check distribution support for 32-bit WebKitGTK and the other native libraries. |
 | Linux | ARM32 | `arm-unknown-linux-gnueabi`, `arm-unknown-linux-gnueabihf` | Untested. Match the CPU, floating-point ABI, WebKit and native dependency requirements. |
@@ -167,7 +164,7 @@ cargo tree --locked -p bun-browser --features MCP-server -e normal,build
 ```
 
 Linguist counts the bytes of eligible files in the Git revision. JavaScript,
-CSS and SQL embedded in `.rs` files count toward Rust. The system WebView
+CSS and SQL embedded in `.rs` files count toward Rust. The WebView
 and libraries fetched by Cargo have their own source trees. GitHub updates
 [its language statistics](https://github.com/github-linguist/linguist/blob/main/docs/how-linguist-works.md#how-linguist-works-on-githubcom)
 in the background after a push. The [30 JSON catalogues](../assets/locales)
@@ -195,9 +192,13 @@ WebView and its data. They do not predict the memory used by a loaded site.
 
 ## Profiles and transfer
 
-The default directory is `%LOCALAPPDATA%\Bun\profiles\default` on Windows,
+The default directory is `%APPDATA%\Bun\profiles\default` on Windows,
 `$XDG_DATA_HOME/Bun/profiles/default` (normally `~/.local/share/Bun/profiles/default`)
 on Linux and `~/Library/Application Support/Bun/profiles/default` on macOS.
+The portable Windows build creates an NTFS junction at the lightweight
+installer's `%LOCALAPPDATA%` path when possible. Existing profiles are
+never merged. A locked profile or cross-volume move can leave the original
+in use.
 `--profile-dir` overrides it. The UI database is `bun.sqlite3` (WAL, schema
 version 2). `settings.json`, `session.json`, `bookmarks.json`, `downloads.json`,
 `history.jsonl` and the old bookmark icon cache are read during initial migration.
@@ -215,22 +216,20 @@ The OS manages its files outside the profile. Copying the SQLite database
 also copies this identifier. Use a fresh profile and import a `.bun` archive
 to create an independent profile on the same machine.
 
-### Moving from the CEF version
+### Checking a profile backup
 
-1. Quit the old browser. Copy the closed profile to a separate directory.
+1. Quit Bun. Copy the closed profile to a separate directory.
    On Windows, WebView2 processes may briefly retain file handles after the
    last window closes. If a file is in use, wait for the runtime to exit
    before copying or moving the profile.
-2. Start this build with `bun-browser --profile-dir PATH_TO_COPY`. On first
+2. Start Bun with `bun-browser --profile-dir PATH_TO_COPY`. On first
    open Bun imports the legacy files in the copied profile root. If the copy
    already has an initialized `bun.sqlite3`, that database takes precedence.
 3. Check settings, bookmarks, downloads, history and the list of sleeping
    tabs. Sign in to sites again as needed. Reinstall trusted extensions from
-   their original packages. The WebView cannot use CEF's cache or extension
-   installation directories.
-4. Keep using `--profile-dir PATH_TO_COPY` for that profile. To return to the
-   original version, close this browser and start the old executable with the
-   original profile. Changes made in SQLite do not sync back to the old files.
+   their original packages.
+4. Close the test instance before reopening the original profile. Changes in
+   the copy stay separate.
 
 ### Keys and snapshots
 
@@ -303,14 +302,16 @@ to create an independent profile on the same machine.
   are mutually exclusive. Both are off by default.
 - [Page downloads](#downloads) use the native transfer on Windows and Linux.
   The controls available during a transfer depend on the engine.
-- The Windows and Linux update controls use `latest-windows.json` or
-  `latest-linux.json` from the project's `updates` branch on GitHub. Checking
-  is manual. Bun compares semantic versions, caps downloads at 512 MiB and
-  checks the supplied SHA-256 before saving a new file. After confirmation,
-  Bun checks the saved file again and starts setup with its PID, installation
-  directory and persistent profile. The desktop saves the session before
-  launch and closes all windows only if setup starts. Setup waits for exit,
-  replaces the executable and relaunches once. Active downloads and profile
+- Windows and Linux check GitHub Releases and the website's `latest-windows.json`
+  or `latest-linux.json` at startup and on demand. A valid website manifest
+  wins a conflict. The `updates` branch remains a recovery source. Bun compares
+  stable versions, caps each file at 512 MiB and checks SHA-256 before saving.
+  On Windows the portable build downloads `Bun-VERSION.exe` using the matching
+  `SHA256SUMS`. The verified child derives the target path from the PID,
+  checks for the embedded runtime resource and stages a complete copy before
+  signalling readiness. Linux uses the per-user `.run` file. The desktop
+  saves the session before launch. The child waits for exit, replaces the
+  executable and relaunches once with the same profile. Active downloads and profile
   transfers block this operation. Temporary profiles, MCP sessions, system
   packages and AppImages use the GitHub downloads page. See
   [release checks](RELEASING.md#test-upgrades-with-the-previous-browser-running).

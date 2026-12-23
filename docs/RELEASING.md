@@ -108,27 +108,29 @@ directory as described in [Development](DEVELOPMENT.md#build-commands).
 Record the commit, OS, CPU, toolchain, WebView version, enabled features and
 test results for each build. Include `LICENSES.txt`, `LICENSE-MIT`,
 `LICENSE-APACHE`, `assets/fonts/OFL.txt` and required dependency and list
-notices with any distribution. The build does not produce an installer, sign
+notices with any distribution. Cargo alone does not produce an installer, sign
 binaries, notarize an app, upload files or publish an update feed. A successful
 build alone does not establish support for another architecture.
 
-## Packaging for the 1.0 updater
+## Packaging for automatic updates
 
-The original browser runs `BunSetup-VERSION.exe` on Windows and
-`BunSetup-VERSION-linux-x86_64.run` on Linux. Keep these names and invocation
-contracts. An archive or the browser executable itself is not a valid feed
-target. The desktop packages contain the same MCP-enabled binary used by the
-release tests. Normal browsing does not activate an MCP transport.
+Keep `BunSetup-VERSION.exe` and `BunSetup-VERSION-linux-x86_64.run` as feed
+targets for installed copies. Portable Windows builds select the same release,
+match the installer's hash in `SHA256SUMS`, and fetch only `Bun-VERSION.exe`.
+Keep both Windows packages in the checksum list. Normal browsing does not
+activate an MCP transport.
 
-The repository includes the Rust installer for Linux. The Inno Setup script
-and distribution packaging templates used for 2.0.0 are separate release
-materials. The instructions below describe their requirements; Cargo alone
-builds the browser executable.
+Use `workspace.package.version` in Cargo.toml. Update the lockfile, copy
+the current release notes and site folder (excluding generated `latest-*.json`) to the new version's paths, then
+run `./scripts/version.ps1 -Mode Sync` followed by `./scripts/version.ps1`.
+Keep historical notes and published binaries at their original versions.
 
-- **Windows:** build a per-user Inno Setup 6 package for x64. Install `bun.exe`,
-  `ui\bun.ico` and `Bun-Browser-NOTICES.txt`. Preserve the 1.0 installation
-  directory and uninstall identity only when the old uninstall entry belongs
-  to Bun. Preserve the 1.0 invocation
+- **Windows:** [build and test](WINDOWS.ru.md) the portable file with
+  `scripts/build-portable.ps1`. Pass `-PackageDir` with the independently
+  prepared lightweight installer and all four Linux packages to prepare a
+  complete release. The script copies these files without modifying them.
+  The lightweight Inno Setup package includes its own browser executable
+  and uses the system WebView2 Runtime. Keep its legacy invocation
   `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS`.
   Build the [setup helper](../packaging/windows.rs) with
   `cargo build --locked --release -p bun-build --features windows-setup --bin close-bun`.
@@ -153,28 +155,31 @@ builds the browser executable.
   embeds the executable and the combined notices. Set `BUN_RELEASE_BINARY`
   and `BUN_RELEASE_NOTICES` to their absolute paths and `BUN_RELEASE_VERSION`
   to the plain Cargo version. Build on Linux x64 with
-  `rustc --edition=2021 -Dwarnings -Copt-level=s -Cstrip=symbols -Cpanic=abort packaging/linux.rs -o BunSetup-2.0.2-linux-x86_64.run`.
-  In a temporary home test a fresh install and an upgrade over a copy of the
-  1.0 directory with `--silent --update --relaunch --wait-pid PID --dir DIR`.
+  `rustc --edition=2021 -Dwarnings -Copt-level=s -Cstrip=symbols -Cpanic=abort packaging/linux.rs -o "BunSetup-${BUN_RELEASE_VERSION}-linux-x86_64.run"`.
+  In a temporary home test a fresh install and an upgrade over a test
+  directory with `--silent --update --relaunch --wait-pid PID --dir DIR`.
   Check failure with a missing runtime, successful replacement, the old
   launcher and unchanged profile files. Run the package directly as an ELF
   file. The legacy `bash install.sh` command is no longer used.
-- **Linux packages:** keep the package name `bun` to upgrade the 1.0 package.
+- **Linux packages:** keep the package name `bun`.
   Install the executable at `/opt/bun/bun`, add `/usr/bin/bun-browser` and
   the original `/usr/bin/bun` links, the notices, `bun.desktop` and the
   hicolor 256px icon. Check dependencies, extract the `.deb` and `.rpm`
   and compare the payload hashes. For AppImage provide an `AppRun` link
   to `usr/bin/bun-browser`, a desktop entry, notices and icon in the AppDir.
-  The 2.0.0 build uses the [type 2 runtime](https://github.com/AppImage/type2-runtime/tree/fedfad51acc2860b2916a1eef32ba4a500ff31ef)
+  Use the [type 2 runtime](https://github.com/AppImage/type2-runtime/tree/fedfad51acc2860b2916a1eef32ba4a500ff31ef)
   for x86_64 (SHA-256 `617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46`).
   Check `--appimage-extract-and-run` with an actual WebKit page.
 
 ### Test upgrades with the previous browser running
 
 Use an isolated installation, a profile path with spaces and two open tabs.
-Record the old PID, executable path, version and session. Start setup with the
-arguments in [the updater](../crates/browser/src/ui/updates.rs), including the
-PID and profile. Hold the old process open long enough to verify that the
+Record the old PID, executable path, version and session. Use
+`scripts/test-portable.ps1 -Artifacts PATH -Previous OLD_PORTABLE_EXE`
+for Windows. For an installed copy, test the lightweight installer separately
+with `/SILENT /NORESTART /NOCLOSEAPPLICATIONS /DIR=DIR /BUNWAITPID=PID /BUNPROFILE=PROFILE`.
+On Linux use the [updater arguments](../crates/browser/src/ui/updates.rs).
+Hold the old process open long enough to verify that the
 binary is unchanged and no replacement process starts. Allow a normal exit.
 Require exit code zero, a byte-for-byte match with the new release binary and
 exactly one new browser process using that same profile. Check the tabs.
@@ -186,8 +191,6 @@ profile transfer and duplicate confirmation.
 
 ### Verify the final Linux packages
 
-The [1.0.0 packaging failure](https://github.com/bun-browser/bun/pull/1)
-passed file-existence checks even though all four packages lacked `libcef.so`.
 Before publishing, install the `.run` in a temporary home and extract the
 `.deb`, `.rpm` and AppImage into separate directories outside the build tree.
 For each package:
@@ -212,7 +215,7 @@ Stop publication if any package fails these checks.
 
 ## Publishing and rollback
 
-1. Make a draft GitHub release for the exact tested commit. Upload the five
+1. Make a draft GitHub release for the exact tested commit. Upload the six
    packages and `SHA256SUMS`. Verify names, sizes and digests before publishing.
 2. Verify public HTTPS downloads independently of the authenticated GitHub
    session. Publish the release before changing the `updates` branch.
@@ -222,9 +225,9 @@ Stop publication if any package fails these checks.
 3. Keep `latest-windows.json`, `latest-linux.json` and `SHA256SUMS` together in
    one feed commit, with copies under `vVERSION/`. Each manifest has `version`,
    `url`, `sha256`, `size` (bytes) and `notes`. Test both raw manifest URLs and
-   verify package bytes against those manifests. Leave the 1.0 archive intact.
+   verify package bytes against those manifests. Maintain identical live
+   manifests at the website root. Leave existing archives intact.
 4. If a package is faulty, announce the issue. Roll back only to a release
-   verified on the affected platform, using a new feed commit. Never restore
-   the broken Linux 1.0.0 installer as an update target. Preserve published
+   verified on the affected platform, using a new feed commit. Preserve published
    package bytes and use a new patch version for a correction. The updater
    does not force a downgrade or restore profiles.

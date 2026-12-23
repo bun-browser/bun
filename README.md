@@ -20,23 +20,21 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/bun-browser/bun/releases/download/v2.0.2/BunSetup-2.0.2.exe"><img src="docs/assets/btn-windows.svg" alt="Download Bun 2.0.2 for Windows x64" height="60"></a>
+  <a href="https://github.com/bun-browser/bun/releases/download/v2.0.2/Bun-2.0.2.exe"><img src="docs/assets/btn-windows.svg" alt="Download portable Bun for Windows x64" height="60"></a>
   &nbsp;&nbsp;
   <a href="#linux"><img src="docs/assets/btn-linux.svg" alt="Install Bun on Linux x64" height="60"></a>
 </p>
 
 <p align="center">
   <a href="#get-bun"><b>All downloads</b></a> ·
-  <a href="#updating-from-bun-10"><b>Update from 1.0</b></a> ·
+  <a href="https://bun-browser.bun-browser.workers.dev/"><b>Bun Browser website</b></a> ·
   <a href="docs/INSTALL.ru.md"><b>Установка на русском</b></a> ·
   <a href="https://github.com/bun-browser/bun/releases/tag/v2.0.2">Release notes</a> ·
   <a href="#support-bun">Support Bun</a>
 </p>
 
 <div align="center">
-  <img src="docs/assets/hero.png" alt="Bun 1.0 new tab with the Glass sidebar on the left" width="100%">
-  <br>
-  <sub>These screenshots show Bun 1.0. Some controls and defaults have changed in 2.0.</sub>
+  <img src="docs/assets/hero.png" alt="Bun new tab with the Glass sidebar on the left" width="100%">
 </div>
 
 ## Why Bun
@@ -81,24 +79,24 @@
 ## Privacy controls
 
 <div align="center">
-  <img src="docs/assets/privacy.png" alt="Bun 1.0 Privacy and Security settings with Secure DNS and Tor controls" width="100%">
+  <img src="docs/assets/privacy.png" alt="Privacy and Security settings with Secure DNS and Tor controls" width="100%">
 </div>
 
-In Bun 2.0, Secure DNS and Tor are off by default for new profiles. Choose
+Secure DNS and Tor are off by default for new profiles. Choose
 either option in **Settings → Privacy & Security** and restart Bun to apply it.
 See [profiles and privacy](#profiles-and-privacy) for details.
 
 ## Tabs and themes
 
 <div align="center">
-  <img src="docs/assets/themes.png" alt="Bun 1.0: dark Matte and light Pastel new tabs with the tab bar across the top" width="100%">
+  <img src="docs/assets/themes.png" alt="Dark Matte and light Pastel new tabs with the tab bar across the top" width="100%">
 </div>
 
 In **Appearance**, put the tab bar at the top or choose a sidebar on the left
 or right. In **Widgets**, pin Shield to see how many requests it blocked.
 
 <div align="center">
-  <img src="docs/assets/personalize.png" alt="Bun 1.0: appearance settings for color, finish and tab layout alongside the Shield widget settings" width="100%">
+  <img src="docs/assets/personalize.png" alt="Appearance settings for color, finish and tab layout alongside the Shield widget settings" width="100%">
 </div>
 
 ## Get Bun
@@ -106,15 +104,13 @@ or right. In **Widgets**, pin Shield to see how many requests it blocked.
 **[Bun 2.0.2](https://github.com/bun-browser/bun/releases/tag/v2.0.2)** ·
 [Установка и обновление на русском](docs/INSTALL.ru.md)
 
-These are unsigned builds. Check the [SHA-256 sums](https://github.com/bun-browser/bun/releases/download/v2.0.2/SHA256SUMS)
-before launching. See [platform coverage](docs/DEVELOPMENT.md#platforms).
-
 ### Windows
 
-<a href="https://github.com/bun-browser/bun/releases/download/v2.0.2/BunSetup-2.0.2.exe"><img src="docs/assets/btn-windows.svg" alt="Download Bun 2.0.2 for Windows x64" height="56"></a>
-
-On Windows 10 or 11 x64, run [BunSetup-2.0.2.exe](https://github.com/bun-browser/bun/releases/download/v2.0.2/BunSetup-2.0.2.exe). The installer works without
-administrator rights. Bun requires the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+On Windows 10 or 11 x64, save [portable Bun](https://github.com/bun-browser/bun/releases/download/v2.0.2/Bun-2.0.2.exe)
+in a writable folder and run it. The browser includes its own WebView2 engine.
+The [per-user installer](https://github.com/bun-browser/bun/releases/download/v2.0.2/BunSetup-2.0.2.exe)
+adds a Start menu entry and requires the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+Both downloads are listed in [SHA256SUMS](https://github.com/bun-browser/bun/releases/download/v2.0.2/SHA256SUMS).
 
 ### Linux
 
@@ -138,55 +134,26 @@ Open Bun from the applications menu. The installer writes to `~/.local/opt/bun`
 and adds `~/.local/bin/bun-browser` if available. To run without installing,
 make `Bun-2.0.2-x86_64.AppImage` executable and open it instead.
 
-## Updating from Bun 2
+## Updates
 
-Finish downloads and save your work. In 2.0.0 and 2.0.1 on Windows, keep
-the current installation directory. Setup can close a single Bun window.
-For multiple windows or profiles, choose **Menu → Exit** in each instance
-before installing. On Linux, exit Bun and use the same package format.
-If you normally specify `--profile-dir`, start the updated browser with that
-same argument for this upgrade.
+Portable Bun for Windows checks GitHub Releases and the Bun website at startup.
+When a newer version is ready, Bun saves windows and tabs in SQLite, replaces
+the portable file and restarts. Save unfinished work on web pages.
 
-Starting with 2.0.2, a confirmed in-app update on Windows or a per-user Linux
-`.run` installation saves all windows, exits Bun and starts the new version
-with the same profile. Cancelling or failing to start setup leaves Bun open.
-
-## Updating from Bun 1.0
-
-**Linux: `libcef.so` missing at startup?** All four Linux packages published
-for 1.0.0 lack this library. If Bun cannot start, its updater cannot run.
-Back up your profile and [install the matching 2.0.2 package](#linux)
-directly. Bun 2 uses system WebKitGTK 4.1 and does not require CEF.
-
-1. Save your work, finish downloads and **back up the profile with Bun closed**.
-   The usual path is `%LOCALAPPDATA%\Bun\profiles\default` on Windows or
-   `~/.local/share/Bun/profiles/default` on Linux.
-2. Check that [WebView2 on Windows](https://developer.microsoft.com/microsoft-edge/webview2/)
-   or the [Linux runtime libraries](docs/DEVELOPMENT.md#prerequisites) are installed.
-   On Windows or a working per-user Linux installation, choose
-   **Settings → About → Check for updates → Download and install**.
-   To update a `.run` installation manually, run the new installer as the
-   same user. If you chose a custom install directory, pass `--dir` with its
-   absolute path. For a system package, install the new `.deb` or `.rpm` of
-   the same type. For AppImage, close Bun and replace the old file.
-3. Check your bookmarks, settings, history and tabs. On first run Bun 2 imports
-   the old files into SQLite and keeps the originals. Sign in to sites again and
-   reinstall compatible extensions. Site sessions and extension installations
-   from the previous engine do not migrate automatically. If you used Tor,
-   [configure a local Tor service or bundle](docs/DEVELOPMENT.md#tor-routing).
-
-Keep the backup until you have checked the new profile. Changes made in Bun 2
-are not synchronized back to Bun 1. [Migration and recovery](docs/DEVELOPMENT.md#moving-from-the-cef-version).
+Use **Settings → About → Check for updates** to check manually. The lightweight
+Windows and per-user Linux packages in this release ask for confirmation.
+Finish downloads and profile transfers before updating. For other Linux
+installations, use the matching system package or AppImage.
 
 ## For developers
 
-Bun 2 uses **Rust** for the [browser controls](crates/browser/src/ui), tab
+Bun uses **Rust** for the [browser controls](crates/browser/src/ui), tab
 management, profiles, local service and [MCP server](docs/MCP.md). Dioxus Desktop
 renders Rust components using HTML and CSS. Bun embeds JavaScript for page
 operations and SQL for SQLite. The [build](docs/DEVELOPMENT.md#architecture)
 requires no Svelte, TypeScript or Node.js.
 
-Wry hosts the system WebView: WebView2 (Edge/Chromium) on Windows,
+Wry hosts WebView2 Fixed Version (Chromium) on Windows,
 WebKitGTK on Linux and an experimental WKWebView adapter on macOS.
 The published Windows and Linux builds include MCP. It stays off during
 regular browsing.
@@ -202,7 +169,8 @@ cargo bun -wMCP --target release --feature MCP-server
 
 The equivalent Cargo command is `cargo build --locked --release -p bun-browser --features MCP-server`.
 To omit MCP, use `cargo build --locked --release -p bun-browser`. There is no
-frontend build step, script runner, hosted database or bundled browser engine.
+frontend build step or hosted database. The Windows release build packages
+the engine automatically. See [Windows packaging](docs/WINDOWS.ru.md).
 
 | Action | Command after building |
 | --- | --- |
@@ -246,16 +214,17 @@ read pages and execute JavaScript.** Prefer stdio on shared machines.
 - **Extensions** accepts Manifest V2/V3 packages containing content scripts
   or a toolbar popup. Read the [compatibility notes](docs/DEVELOPMENT.md#extensions)
   before installing.
-- On Windows and Linux, **Settings → About → Check for updates** fetches
-  release information on demand. Downloading and opening a package are
-  separate actions.
+- **Settings → About** shows the result of the [update check](#updates).
 
 ## Profiles and privacy
 
-The default profile is `Bun/profiles/default` under the OS local data directory.
+The portable Windows profile is `%APPDATA%\Bun\profiles\default`. On NTFS, Bun
+keeps the installer's `%LOCALAPPDATA%` path linked to it when possible. Two
+existing profiles stay separate. Linux and macOS use `Bun/profiles/default`
+under the OS data directory.
 Use **Settings → About → Open profile folder** to find it. Bun keeps settings,
 windows, bookmarks, history, downloads and the local counter in `bun.sqlite3`.
-The system WebView manages its own website data. On first use, Bun can read
+The WebView manages its own website data. On first use, Bun can read
 legacy JSON files in that directory. Back up the entire closed profile before
 switching versions. Do not run two processes against the same profile.
 
@@ -272,11 +241,11 @@ In an MCP session with a persistent profile, Bun performs both actions in
 the running process to keep the connection open.
 See [transfer limits](docs/DEVELOPMENT.md#profiles-and-transfer) before relying on a snapshot.
 
-Bun has no analytics sender, account, cloud sync, automatic update check or
+Bun has no analytics sender, account, cloud sync or
 periodic list downloads. Secure DNS and Tor routing are opt-in and take
 effect after restart. Tor mode can use a local SOCKS5 service or a
 [Tor Expert Bundle you supply](docs/DEVELOPMENT.md#tor-routing). The OS,
-installed WebView runtime, visited sites and user extensions have their own
+WebView engine, visited sites and user extensions have their own
 network behavior. See [security and network boundaries](SECURITY.md).
 
 ## Default browser
@@ -290,7 +259,7 @@ browser**. Windows and macOS require confirmation in system settings. See
 ## Support Bun
 
 You can donate using the addresses below, the [website](https://bun-browser.bun-browser.workers.dev/#support)
-or the heart button in Bun 2.0.1 or later. Each QR code contains just the address.
+or the heart button in Bun. Each QR code contains just the address.
 Select the network in your wallet before sending.
 
 ### USDT · BNB Smart Chain (BEP-20)

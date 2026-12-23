@@ -8,7 +8,7 @@ https://github.com/bun-browser/bun/security/advisories/new
 
 Do not open a public issue for a security problem. Include:
 
-- affected version, platform and system WebView version;
+- affected version, platform and WebView version;
 - steps to reproduce, a proof of concept if possible;
 - what an attacker could achieve and who is affected.
 
@@ -18,13 +18,13 @@ denial-of-service or volumetric attacks against the website or its infrastructur
 
 ## Browser trust boundaries
 
-Bun has no analytics sender, automatic update check, automatic filter refresh
+Bun has no analytics sender, automatic filter refresh
 or remote counter. The desktop process starts a local service on an ephemeral
 IPv4 loopback port. It serves a local count, two image assets and security.txt.
 The counter is independent of browsing history. Requests are checked against
 the bound host and same-origin rules. There is no arbitrary URL fetch API.
-Native HTTP requests are made for explicit browser actions, including downloads,
-manual update checks, list imports and extension installation. Web pages remain subject to
+Native HTTP requests include startup and on-demand update checks, downloads,
+list imports and extension installation. Web pages remain subject to
 the WebView's origin and CORS checks.
 
 **Settings → About → Copy diagnostics** puts a report on the system clipboard.
@@ -70,7 +70,7 @@ data via an anonymous pipe. The transfer transaction stores a one-time SHA-256 d
 of the message, which includes a fresh random nonce. The new instance must
 match and consume this entry before it can apply the pending data. Bun does
 not put these cookie or storage values in its SQLite database, command line
-or environment. The system WebView controls its own persistent storage.
+or environment. The WebView controls its own persistent storage.
 The last successful transfer's result and any export or backup path appear
 in the profile database until dismissed or replaced. Passwords are excluded.
 Exports use a newly created temporary file beside the destination. A change
@@ -86,11 +86,18 @@ Bun attempts to remove this directory after normal shutdown. Crashes, locked
 files, filesystem snapshots and OS caches can leave traces. Files deliberately
 saved elsewhere remain. This is not a secure erase mechanism.
 
-On Windows and Linux the manual update checker trusts the HTTPS manifest
-on the project's `updates` branch. It checks the package against the SHA-256
-in that same manifest before saving it. The checksum detects damaged files;
-it provides no independent publisher authentication if the feed is compromised.
-Opening the saved file requires confirmation. Verify its source before opening it.
+Regular Windows and Linux sessions check GitHub's latest release API and the
+Bun website over HTTPS. A valid site manifest has priority. The GitHub
+`updates` branch provides a fallback when both fail. The checker accepts
+stable releases from `bun-browser/bun` only. The Windows portable updater
+checks the installer entry in `SHA256SUMS` against the selected manifest,
+then verifies the portable download's length and SHA-256. It launches the
+verified portable file to replace the current copy and restart automatically.
+The lightweight Windows installer and Linux packages originally published
+for this release retain their manual update controls.
+These checks detect corruption. The manifests and executables are unsigned;
+a compromised publishing account could distribute executable code. See
+[release precautions](docs/WINDOWS.ru.md).
 
 ## Networking
 
@@ -146,7 +153,8 @@ Out of scope:
 ## Supported versions
 
 Only the [latest released version of Bun](https://github.com/bun-browser/bun/releases/latest)
-receives security fixes. Keep WebView2 or WebKitGTK updated separately.
+receives security fixes. Windows engine fixes ship with Bun. Keep WebKitGTK
+updated through the system package manager.
 
 ## Safe harbour
 

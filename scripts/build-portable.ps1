@@ -51,7 +51,8 @@ foreach ($os in $targets.Keys) {
     if ($os -eq 'linux') {
         $manifest.notes = "Bun Browser $v - Linux x64 (GTK 3, WebKitGTK 4.1)"
     }
-    [IO.File]::WriteAllText("$feed/$file", (($manifest | ConvertTo-Json) + "`n"))
+    $json = ($manifest | ConvertTo-Json).Replace("`r`n", "`n")
+    [IO.File]::WriteAllText("$feed/$file", $json + "`n")
     Copy-Item "$feed/$file" "$feed/v$v" -Force
     if (Test-Path $site) { Copy-Item "$feed/$file" $site -Force }
 }
