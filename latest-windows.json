@@ -1,7 +1,7 @@
 {
-    "version":  "2.0.2",
-    "url":  "https://github.com/bun-browser/bun/releases/download/v2.0.2/BunSetup-2.0.2.exe",
-    "sha256":  "bb776ce216c77a0ce9159cdc7f1bbd328ca83756ba30f5017feafe5beed9dc11",
-    "size":  9053125,
-    "notes":  "Bun Browser 2.0.2 - Windows x64. Setup requires Microsoft Edge WebView2 Runtime. Finish downloads and save your work before updating."
+    "version":  "2.0.3",
+    "url":  "https://github.com/bun-browser/bun/releases/download/v2.0.3/BunSetup-2.0.3.exe",
+    "sha256":  "42ec3265822a251d0530bd9f94c5e48eea4c37700380a84b1be7843c7c093633",
+    "size":  9066722,
+    "notes":  "Bun Browser 2.0.3 - Windows x64. Setup requires Microsoft Edge WebView2 Runtime. Finish downloads and save your work before updating."
 }
