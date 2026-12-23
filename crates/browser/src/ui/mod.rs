@@ -157,6 +157,15 @@ pub fn launch(
     #[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
     let cfg = controls_test::test_loop(cfg);
     let desktop = Desktop::new(profile, service, temp.is_some(), inbox.is_some(), incoming)?;
+    // Only the primary, persistent window with a launch URL needs a page.
+    // Additional windows have their own Config and restored tabs stay asleep.
+    #[cfg(windows)]
+    let cfg = if url.is_some() && !desktop.ephemeral {
+        let pages = desktop.pages.clone();
+        cfg.with_on_window(move |window, _| pages.schedule_first_page(window))
+    } else {
+        cfg
+    };
     if let Some((sites, notice)) = restored {
         desktop.pages.restore_sites(sites);
         desktop.db.put("transfer_notice", &notice)?;
@@ -324,6 +333,8 @@ impl State {
         let popup = renderer.popup_host();
         let mut tabs = Tabs::new(Box::new(renderer), area(&window, &settings.ui, lang));
         tabs.restore(&ctx.saved, true, false)?;
+        // Even a prebuilt page must not navigate before its extensions are read.
+        let extensions = desktop.db.get("extensions")?.unwrap_or_default();
         if let Some(url) = &ctx.url {
             if ctx.saved.tabs.is_empty() {
                 tabs.apply(Action::Open(url.clone()))?;
@@ -342,7 +353,7 @@ impl State {
             tabs,
             settings,
             bookmarks: desktop.db.bookmarks()?,
-            extensions: desktop.db.get("extensions")?.unwrap_or_default(),
+            extensions,
             extension_revision: desktop.extension_revision.get(),
             popup,
             downloads: desktop.downloads.subscribe().borrow().clone(),

@@ -18,22 +18,27 @@ use windows::{
 
 #[path = "windows/downloads.rs"]
 mod downloads;
+#[path = "windows/startup.rs"]
+mod startup;
 
 pub(super) struct Parent {
     window: Arc<Window>,
     environment: std::cell::OnceCell<ICoreWebView2Environment>,
+    first: std::cell::Cell<Option<startup::FirstPage>>,
 }
 
 pub(super) fn parent(window: &DesktopContext) -> Result<Parent> {
     Ok(Parent {
         window: window.window.clone(),
         environment: std::cell::OnceCell::new(),
+        first: std::cell::Cell::new(startup::take(&window.window)),
     })
 }
 
 pub(super) fn build<'a>(
     parent: &'a Parent,
     builder: WebViewBuilder<'a>,
+    first: Option<WebView>,
     view: ViewId,
     events: Events,
     policy: Policy,
@@ -43,9 +48,12 @@ pub(super) fn build<'a>(
         Some(env) => builder.with_environment(env.clone()),
         None => builder,
     };
-    let web = builder
-        .with_browser_accelerator_keys(false)
-        .build_as_child(parent.window.as_ref())?;
+    let web = match first {
+        Some(web) => web,
+        None => builder
+            .with_browser_accelerator_keys(false)
+            .build_as_child(parent.window.as_ref())?,
+    };
     parent.environment.get_or_init(|| web.environment());
     let core = web.webview();
     // SAFETY: all interfaces are owned by this WebView on the creating STA.

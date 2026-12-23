@@ -331,23 +331,19 @@ pub(super) fn bounds(r: Rect) -> wry::Rect {
     }
 }
 
-impl Renderer for SystemRenderer {
-    fn create(&mut self, view: ViewId, url: &str, area: Rect) -> Result<Rc<dyn Page>> {
-        let url = web_url(url)?;
-        let titles = self.events.clone();
-        let load = self.events.clone();
-        let opened = self.opened.clone();
-        let profile = &self.profile;
-        let mut context = profile
-            .context
-            .try_borrow_mut()
-            .context("another page is opening")?;
+impl PageProfile {
+    fn page_builder<'a>(
+        &self,
+        context: &'a mut Option<WebContext>,
+        area: Rect,
+        target: impl Fn() -> Option<(ViewId, Events)> + Clone + 'static,
+        opened: impl Fn(String) + Send + Sync + 'static,
+        count: Arc<AtomicUsize>,
+    ) -> WebViewBuilder<'a> {
         let context = context.get_or_insert_with(|| {
-            profile.policy.prepare();
-            WebContext::new(Some(profile.data.clone()))
+            self.policy.prepare();
+            WebContext::new(Some(self.data.clone()))
         });
-        let blocked = Arc::new(AtomicUsize::new(0));
-        let count = blocked.clone();
         // Wry defaults to accepting downloads. On GTK that installs the first
         // decide-destination handler and saves files before Bun can veto them.
         // Leave destination selection to the platform handlers below.
@@ -360,7 +356,7 @@ impl Renderer for SystemRenderer {
         // WebKitGTK otherwise creates one private context *per tab*.
         // On Linux the entire data and cache roots live in our private
         // directory, with a single context shared between all windows.
-        .with_incognito(profile.ephemeral && !cfg!(target_os = "linux"))
+        .with_incognito(self.ephemeral && !cfg!(target_os = "linux"))
         .with_autoplay(false)
         .with_clipboard(false)
         .with_devtools(false)
@@ -368,15 +364,36 @@ impl Renderer for SystemRenderer {
         // GTK also routes download links through the navigation policy.
         #[cfg(not(target_os = "linux"))]
         let builder = builder.with_navigation_handler(|url| web_url(&url).is_ok());
-        let builder = builder
+        #[cfg(windows)]
+        let builder = {
+            use wry::WebViewBuilderExtWindows;
+            let mut args=match self.proxy{
+                Some(port)=>format!("{WEBVIEW_ARGS} --proxy-server=socks5://127.0.0.1:{port} --proxy-bypass-list=<-loopback> --disable-quic --dns-prefetch-disable --host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE 127.0.0.1\""),
+                None=>WEBVIEW_ARGS.into(),
+            };
+            // Removing the outgoing Cookie header does not stop third-party
+            // frames from reading document.cookie. Apply the engine policy to
+            // the entire content environment, including SameSite=None cookies.
+            if self.restrict_cookies {
+                args.push_str(" --test-third-party-cookie-phaseout");
+            }
+            builder.with_additional_browser_args(&args)
+        };
+        let titles = target.clone();
+        builder
             .with_document_title_changed_handler(move |title| {
-                let _ = titles.send(Event::Title(view, title.chars().take(512).collect()));
+                if let Some((view, events)) = titles() {
+                    let _ = events.send(Event::Title(view, title.chars().take(512).collect()));
+                }
             })
             .with_on_page_load_handler(move |event, url| {
                 if web_url(&url).is_err() {
                     return;
                 }
-                let _ = load.send(match event {
+                let Some((view, events)) = target() else {
+                    return;
+                };
+                let _ = events.send(match event {
                     PageLoadEvent::Started => {
                         count.store(0, Ordering::Relaxed);
                         Event::Started(view, url)
@@ -391,10 +408,43 @@ impl Renderer for SystemRenderer {
             })
             .with_new_window_req_handler(move |url, _| {
                 if let Ok(url) = web_url(&url) {
-                    let _ = opened.try_send(url);
+                    opened(url);
                 }
                 NewWindowResponse::Deny
-            });
+            })
+    }
+}
+
+impl Renderer for SystemRenderer {
+    fn create(&mut self, view: ViewId, url: &str, area: Rect) -> Result<Rc<dyn Page>> {
+        let url = web_url(url)?;
+        let profile = &self.profile;
+        let mut context = profile
+            .context
+            .try_borrow_mut()
+            .context("another page is opening")?;
+        #[cfg(windows)]
+        let first = self
+            .parent
+            .take_first(view, &self.events, &self.opened, area);
+        #[cfg(windows)]
+        let (first, blocked) = match first {
+            Some((web, count)) => (Some(web), count),
+            None => (None, Arc::default()),
+        };
+        #[cfg(not(windows))]
+        let blocked = Arc::new(AtomicUsize::new(0));
+        let events = self.events.clone();
+        let opened = self.opened.clone();
+        let builder = profile.page_builder(
+            &mut context,
+            area,
+            move || Some((view, events.clone())),
+            move |url| {
+                let _ = opened.try_send(url);
+            },
+            blocked.clone(),
+        );
         #[cfg(target_os = "macos")]
         let downloads = self.events.clone();
         #[cfg(target_os = "macos")]
@@ -409,21 +459,6 @@ impl Renderer for SystemRenderer {
             }
             false
         });
-        #[cfg(windows)]
-        let builder = {
-            use wry::WebViewBuilderExtWindows;
-            let mut args=match profile.proxy{
-                Some(port)=>format!("{WEBVIEW_ARGS} --proxy-server=socks5://127.0.0.1:{port} --proxy-bypass-list=<-loopback> --disable-quic --dns-prefetch-disable --host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE 127.0.0.1\""),
-                None=>WEBVIEW_ARGS.into(),
-            };
-            // Removing the outgoing Cookie header does not stop third-party
-            // frames from reading document.cookie. Apply the engine policy to
-            // the entire content environment, including SameSite=None cookies.
-            if profile.restrict_cookies {
-                args.push_str(" --test-third-party-cookie-phaseout");
-            }
-            builder.with_additional_browser_args(&args)
-        };
         #[cfg(not(windows))]
         let builder = match profile.proxy {
             Some(port) => builder.with_proxy_config(wry::ProxyConfig::Socks5(wry::ProxyEndpoint {
@@ -443,6 +478,8 @@ impl Renderer for SystemRenderer {
         let web = platform::build(
             &self.parent,
             builder,
+            #[cfg(windows)]
+            first,
             view,
             self.events.clone(),
             profile.policy.clone(),
