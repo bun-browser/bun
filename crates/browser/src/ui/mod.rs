@@ -7,7 +7,7 @@ use crate::{
     tabs::Tabs,
 };
 use anyhow::Result;
-use bun_automation::{Action, Inbox};
+use bun_automation::{Action, Inbox, TabId};
 use bun_core::settings::{Settings, SidebarSide, UiState};
 use bun_core::{
     library::{Bookmarks, Downloads, HistoryEntry},
@@ -251,6 +251,12 @@ fn area(window: &DesktopContext, ui: &UiState, lang: Language) -> Rect {
     }
 }
 
+#[derive(Default)]
+struct PagePreview {
+    src: Option<String>,
+    loaded: bool,
+}
+
 struct State {
     desktop: Rc<Desktop>,
     window: DesktopContext,
@@ -268,7 +274,7 @@ struct State {
     grip: Option<actions::Resize>,
     fullscreen: bool,
     frame_id: u64,
-    preview: Option<String>,
+    previews: std::collections::HashMap<TabId, PagePreview>,
     omnibox: Option<Rc<MountedData>>,
     closed: Vec<String>,
     zoom: std::collections::HashMap<u64, i8>,
@@ -326,7 +332,7 @@ impl State {
             grip: None,
             fullscreen: false,
             frame_id: 0,
-            preview: None,
+            previews: Default::default(),
             omnibox: None,
             closed: Vec::new(),
             zoom: Default::default(),
@@ -354,10 +360,12 @@ impl State {
             area.y += reserved;
             area.h = (area.h - reserved).max(0);
         }
+        // A hidden WebView2 can defer CapturePreview until it becomes visible again.
+        let covered = self.panel.hides_page() && self.previews.values().all(|p| p.loaded);
         if let Err(e) = self.tabs.set_viewport(
             area,
             self.window.scale_factor(),
-            self.panel.hides_page() || self.grip.is_some(),
+            covered || self.grip.is_some(),
         ) {
             self.error = e.to_string();
         }
@@ -418,11 +426,15 @@ impl State {
                     self.shortcut(key);
                 }
             }
-            Event::Preview(id, bytes) => {
-                if self.frame_id == id {
-                    use base64::{engine::general_purpose::STANDARD, Engine};
-                    self.preview =
-                        Some(format!("data:image/png;base64,{}", STANDARD.encode(bytes)));
+            Event::Preview(frame, tab, bytes) => {
+                if frame == self.frame_id {
+                    if let (Some(preview), Some(bytes)) = (self.previews.get_mut(&tab), bytes) {
+                        use base64::{engine::general_purpose::STANDARD, Engine};
+                        preview.src =
+                            Some(format!("data:image/png;base64,{}", STANDARD.encode(bytes)));
+                    } else {
+                        self.finish_preview(frame, tab, false);
+                    }
                 }
             }
             Event::Found(id, count, index) => {

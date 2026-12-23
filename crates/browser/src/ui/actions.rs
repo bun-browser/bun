@@ -7,6 +7,7 @@ use bun_core::{
     url::{site_key_of, DONATE_URL, NEWTAB_URL},
 };
 use dioxus::prelude::*;
+use std::time::Duration;
 use tokio::sync::oneshot;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -158,8 +159,7 @@ impl State {
             self.snapshot();
         }
         if !panel.hides_page() {
-            self.preview = None;
-            self.frame_id += 1;
+            self.clear_previews();
         }
         self.panel = panel;
         self.resize();
@@ -170,22 +170,44 @@ impl State {
         }
     }
 
-    // Native child windows sit above the Dioxus document. Show a temporary,
-    // in-memory frame underneath a popup; discard it as soon as the popup closes.
-    fn snapshot(&mut self) {
-        let Ok(page) = self.tabs.active_page() else {
-            return;
-        };
-        let (reply, rx) = oneshot::channel();
-        page.screenshot(reply);
+    fn clear_previews(&mut self) {
         self.frame_id += 1;
+        self.previews.clear();
+    }
+
+    // Native children sit above the shell. Keep both panes visible until
+    // their replacements have loaded underneath the popup.
+    fn snapshot(&mut self) {
+        self.clear_previews();
         let frame_id = self.frame_id;
-        let events = self.events.clone();
-        spawn(async move {
-            if let Ok(Ok(Output::Png(bytes))) = rx.await {
-                let _ = events.send(crate::engine::Event::Preview(frame_id, bytes));
+        for (tab, page) in self.tabs.visible_pages() {
+            self.previews.insert(tab, Default::default());
+            let (reply, rx) = oneshot::channel();
+            page.screenshot(reply);
+            let events = self.events.clone();
+            spawn(async move {
+                // A failed or stalled capture must not keep the menu behind the page.
+                let bytes = match tokio::time::timeout(Duration::from_secs(2), rx).await {
+                    Ok(Ok(Ok(Output::Png(bytes)))) => Some(bytes),
+                    _ => None,
+                };
+                let _ = events.send(crate::engine::Event::Preview(frame_id, tab, bytes));
+            });
+        }
+    }
+
+    pub(super) fn finish_preview(&mut self, frame: u64, tab: TabId, loaded: bool) {
+        if self.frame_id != frame {
+            return;
+        }
+        if let Some(preview) = self.previews.get_mut(&tab) {
+            if loaded {
+                preview.loaded = true;
+            } else {
+                self.previews.remove(&tab);
             }
-        });
+            self.resize();
+        }
     }
 
     pub fn toggle(&mut self, panel: Panel) {
@@ -287,8 +309,7 @@ impl State {
             }
             None => return,
         }
-        self.preview = None;
-        self.frame_id += 1;
+        self.clear_previews();
         self.resize();
     }
 

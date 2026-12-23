@@ -133,6 +133,14 @@ impl Tabs {
         self.entries[self.index(self.active)?].page()
     }
 
+    pub(crate) fn visible_pages(&self) -> impl Iterator<Item = (TabId, &dyn Page)> {
+        self.entries.iter().filter_map(|entry| {
+            let live = entry.live.as_ref()?;
+            live.last_bounds?;
+            Some((entry.info.id, live.page.as_ref()))
+        })
+    }
+
     pub fn active_icon(&self) -> Option<&str> {
         self.entries
             .get(self.index(self.active).ok()?)?

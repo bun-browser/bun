@@ -540,6 +540,32 @@ async fn find_controls(mut state: Signal<State>, win: &DesktopContext) {
     click(win, ".find-btn:last-child").await;
 }
 
+async fn menu_over_page(state: Signal<State>, window: &DesktopContext) {
+    let panes = 1 + usize::from(state.read().tabs.split.is_some());
+    let view = state.read().tabs.active_view().unwrap();
+    click(window, "button[aria-label='Menu']").await;
+    until(
+        window,
+        &format!(
+            "q('.menu') && all('.page-preview').length==={panes} && \
+             all('.page-preview').every(img=>img.naturalWidth>0 && img.naturalHeight>0)"
+        ),
+    )
+    .await;
+    // A native child left on top would cover the menu even with a valid image.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while state.read().tabs.visible_pages().next().is_some() {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("menu is still behind a native page");
+    click(window, ".popup-layer").await;
+    until(window, "!q('.menu') && !q('.page-preview')").await;
+    assert_eq!(state.read().tabs.active_view(), Some(view));
+    assert_eq!(state.read().tabs.visible_pages().count(), panes);
+}
+
 async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: &str) {
     let first = state.read().tabs.active().id;
     state
@@ -558,6 +584,7 @@ async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: 
         "q('.split-handle') && q('.tab:last-child.split-second')",
     )
     .await;
+    menu_over_page(state, window).await;
     click(window, ".tab.split-second").await;
     until(window, "q('.tab:last-child.active')").await;
     assert_eq!(
@@ -985,6 +1012,7 @@ pub(super) async fn exercise(mut state: Signal<State>) {
         "q('.tab-title')?.textContent==='Fixture' && !q('.tab-glyph.spinning')",
     )
     .await;
+    menu_over_page(state, &win).await;
     let report = settings::diagnostics(state).await.unwrap();
     assert!(report.contains("Extensions: 2 (Counter, Messenger)"));
     assert!(!report.contains(&url));

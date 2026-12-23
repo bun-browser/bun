@@ -33,7 +33,7 @@ pub enum Event {
     Picked(ViewId, String),
     CheckPicker(ViewId, std::time::Instant),
     Found(u64, usize, usize),
-    Preview(u64, Vec<u8>),
+    Preview(u64, TabId, Option<Vec<u8>>),
     Command(bun_automation::Action),
     Split(TabId, TabId),
     OpenPopup(usize),

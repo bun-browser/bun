@@ -113,6 +113,8 @@ pub(super) fn parent(window: &DesktopContext, shared: &Shared) -> Result<Parent>
     container.remove(&shell);
     overlay.add(&shell);
     overlay.add_overlay(&fixed);
+    // Let clicks outside the page WebViews reach the toolbar and its menu.
+    overlay.set_overlay_pass_through(&fixed, true);
     container.pack_start(&overlay, true, true, 0);
     overlay.show_all();
     Ok(fixed)

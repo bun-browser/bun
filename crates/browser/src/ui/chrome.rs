@@ -120,15 +120,11 @@ pub(super) fn Shell() -> Element {
                     Toolbar {}
                     main {class:"viewport",
                         div {position:"absolute",top:"0",bottom:"0",left:"0",width:if ui.tabs.split.is_some() {"{divider}"}else{"100%"},
-                            if let Some(frame)=&ui.preview {
-                                img {class:"page-preview",src:"{frame}",alt:""}
-                            }else{
-                                Backdrop {url:active.url.clone(), suspended:active.suspended}
-                            }
+                            Backdrop {tab:active.id, url:active.url.clone(), suspended:active.suspended}
                         }
                         if let Some(other)=ui.tabs.all().find(|t|Some(t.id)==ui.tabs.split){
                             div {position:"absolute",top:"0",bottom:"0",right:"0",left:"calc({divider} + 6px)",
-                                Backdrop {url:other.url.clone(),suspended:false}
+                                Backdrop {tab:other.id, url:other.url.clone(),suspended:false}
                             }
                             div {class:"split-handle",class:if !(6..=94).contains(&ui.tabs.ratio) {"closing"},
                                 class:if grip==Some(Grip::Split) {"dragging"},
@@ -173,11 +169,18 @@ pub(super) fn Shell() -> Element {
 }
 
 #[component]
-fn Backdrop(url: String, suspended: bool) -> Element {
+fn Backdrop(tab: TabId, url: String, suspended: bool) -> Element {
     let mut state = use_context::<Signal<State>>();
-    let l = state.read().lang;
+    let ui = state.read();
+    let l = ui.lang;
+    let frame = ui.frame_id;
     rsx! {
-        if url==DONATE_URL {
+        if let Some(src)=ui.previews.get(&tab).and_then(|p|p.src.as_ref()) {
+            img {key:"{frame}",class:"page-preview",src:"{src}",alt:"",
+                onload:move |_|state.write().finish_preview(frame,tab,true),
+                onerror:move |_|state.write().finish_preview(frame,tab,false),
+            }
+        } else if url==DONATE_URL {
             Support {}
         } else if url==NEWTAB_URL {
             div {class:"backdrop",
