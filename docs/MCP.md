@@ -1,6 +1,6 @@
 # Automating Bun Browser locally
 
-[Bun 2.0.3 downloads](https://github.com/bun-browser/bun/releases/tag/v2.0.3)
+[Bun 2.0.4 downloads](https://github.com/bun-browser/bun/releases/tag/v2.0.4)
 include MCP. To build it yourself use `cargo bun -wMCP --target release --feature MCP-server`.
 Put the directory containing `bun-browser` on the **client process's** `PATH`,
 or replace `bun-browser` in the sample command with the absolute path.

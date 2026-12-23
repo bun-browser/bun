@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/bun-browser/bun/releases/download/v2.0.3/Bun-2.0.3.exe"><img src="docs/assets/btn-windows.svg" alt="Download portable Bun for Windows x64" height="60"></a>
+  <a href="https://github.com/bun-browser/bun/releases/download/v2.0.4/Bun-2.0.4.exe"><img src="docs/assets/btn-windows.svg" alt="Download portable Bun for Windows x64" height="60"></a>
   &nbsp;&nbsp;
   <a href="#linux"><img src="docs/assets/btn-linux.svg" alt="Install Bun on Linux x64" height="60"></a>
 </p>
@@ -29,7 +29,7 @@
   <a href="#get-bun"><b>All downloads</b></a> ·
   <a href="https://bun-browser.bun-browser.workers.dev/"><b>Bun Browser website</b></a> ·
   <a href="docs/INSTALL.ru.md"><b>Установка на русском</b></a> ·
-  <a href="https://github.com/bun-browser/bun/releases/tag/v2.0.3">Release notes</a> ·
+  <a href="https://github.com/bun-browser/bun/releases/tag/v2.0.4">Release notes</a> ·
   <a href="#support-bun">Support Bun</a>
 </p>
 
@@ -101,24 +101,24 @@ or right. In **Widgets**, pin Shield to see how many requests it blocked.
 
 ## Get Bun
 
-**[Bun 2.0.3](https://github.com/bun-browser/bun/releases/tag/v2.0.3)** ·
+**[Bun 2.0.4](https://github.com/bun-browser/bun/releases/tag/v2.0.4)** ·
 [Установка и обновление на русском](docs/INSTALL.ru.md)
 
 ### Windows
 
-On Windows 10 or 11 x64, save [portable Bun](https://github.com/bun-browser/bun/releases/download/v2.0.3/Bun-2.0.3.exe)
+On Windows 10 or 11 x64, save [portable Bun](https://github.com/bun-browser/bun/releases/download/v2.0.4/Bun-2.0.4.exe)
 in a writable folder and run it. The browser includes its own WebView2 engine.
-The [per-user installer](https://github.com/bun-browser/bun/releases/download/v2.0.3/BunSetup-2.0.3.exe)
+The [per-user installer](https://github.com/bun-browser/bun/releases/download/v2.0.4/BunSetup-2.0.4.exe)
 adds a Start menu entry and requires the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
-Both downloads are listed in [SHA256SUMS](https://github.com/bun-browser/bun/releases/download/v2.0.3/SHA256SUMS).
+Both downloads are listed in [SHA256SUMS](https://github.com/bun-browser/bun/releases/download/v2.0.4/SHA256SUMS).
 
 ### Linux
 
 | Platform | Download and install |
 | --- | --- |
-| Debian 12 / compatible x64 desktops | Download the [Debian package](https://github.com/bun-browser/bun/releases/download/v2.0.3/bun_2.0.3_amd64.deb) and run `sudo apt install ./bun_2.0.3_amd64.deb` in the download folder. |
-| RPM-based Linux x64 | Download the [RPM package](https://github.com/bun-browser/bun/releases/download/v2.0.3/bun-2.0.3-1.x86_64.rpm) and run `sudo dnf install ./bun-2.0.3-1.x86_64.rpm`. |
-| Linux x64, per user | Download the [native installer](https://github.com/bun-browser/bun/releases/download/v2.0.3/BunSetup-2.0.3-linux-x86_64.run) or [AppImage](https://github.com/bun-browser/bun/releases/download/v2.0.3/Bun-2.0.3-x86_64.AppImage). |
+| Debian 12 / compatible x64 desktops | Download the [Debian package](https://github.com/bun-browser/bun/releases/download/v2.0.4/bun_2.0.4_amd64.deb) and run `sudo apt install ./bun_2.0.4_amd64.deb` in the download folder. |
+| RPM-based Linux x64 | Download the [RPM package](https://github.com/bun-browser/bun/releases/download/v2.0.4/bun-2.0.4-1.x86_64.rpm) and run `sudo dnf install ./bun-2.0.4-1.x86_64.rpm`. |
+| Linux x64, per user | Download the [native installer](https://github.com/bun-browser/bun/releases/download/v2.0.4/BunSetup-2.0.4-linux-x86_64.run) or [AppImage](https://github.com/bun-browser/bun/releases/download/v2.0.4/Bun-2.0.4-x86_64.AppImage). |
 
 All Linux packages use the **system WebKitGTK 4.1** runtime. See
 [runtime packages](docs/DEVELOPMENT.md#prerequisites) before using the per-user
@@ -126,13 +126,13 @@ installer or AppImage. For an installation without root, run these commands
 in the download folder:
 
 ```text
-chmod +x BunSetup-2.0.3-linux-x86_64.run
-./BunSetup-2.0.3-linux-x86_64.run
+chmod +x BunSetup-2.0.4-linux-x86_64.run
+./BunSetup-2.0.4-linux-x86_64.run
 ```
 
 Open Bun from the applications menu. The installer writes to `~/.local/opt/bun`
 and adds `~/.local/bin/bun-browser` if available. To run without installing,
-make `Bun-2.0.3-x86_64.AppImage` executable and open it instead.
+make `Bun-2.0.4-x86_64.AppImage` executable and open it instead.
 
 ## Updates
 
