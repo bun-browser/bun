@@ -1,13 +1,13 @@
-# Bun Browser 2.0.4: установка и обновление
+# Bun Browser 2.0.5: установка и обновление
 
 ## Windows 10 и 11 x64
 
-Сохраните [Bun-2.0.4.exe](https://github.com/bun-browser/bun/releases/download/v2.0.4/Bun-2.0.4.exe)
+Сохраните [Bun-2.0.5.exe](https://github.com/bun-browser/bun/releases/download/v2.0.5/Bun-2.0.5.exe)
 в папке с правом записи и откройте его. Первый запуск занимает больше времени:
 Bun распаковывает собственный движок. Системный WebView2 не требуется.
 
 Чтобы добавить Bun в меню «Пуск», запустите
-[BunSetup-2.0.4.exe](https://github.com/bun-browser/bun/releases/download/v2.0.4/BunSetup-2.0.4.exe).
+[BunSetup-2.0.5.exe](https://github.com/bun-browser/bun/releases/download/v2.0.5/BunSetup-2.0.5.exe).
 Лёгкий установщик содержит браузер для текущего пользователя. Этому варианту
 нужен [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 
@@ -35,24 +35,37 @@ Bun распаковывает собственный движок. Систем
 каждой попытки.
 
 При ручной установке сравните SHA-256 скачанного файла со строкой для вашего
-пакета в [SHA256SUMS](https://github.com/bun-browser/bun/releases/download/v2.0.4/SHA256SUMS).
+пакета в [SHA256SUMS](https://github.com/bun-browser/bun/releases/download/v2.0.5/SHA256SUMS).
 
 ## Linux x64
 
 Нужны [WebKitGTK 4.1 и GTK 3](DEVELOPMENT.md#prerequisites).
 Для установки в домашнюю папку с автообновлением скачайте
-[BunSetup-2.0.4-linux-x86_64.run](https://github.com/bun-browser/bun/releases/download/v2.0.4/BunSetup-2.0.4-linux-x86_64.run).
+[BunSetup-2.0.5-linux-x86_64.run](https://github.com/bun-browser/bun/releases/download/v2.0.5/BunSetup-2.0.5-linux-x86_64.run).
 
 ```sh
-chmod +x BunSetup-2.0.4-linux-x86_64.run
-./BunSetup-2.0.4-linux-x86_64.run
+chmod +x BunSetup-2.0.5-linux-x86_64.run
+./BunSetup-2.0.5-linux-x86_64.run
 ```
 
-Для [DEB](https://github.com/bun-browser/bun/releases/download/v2.0.4/bun_2.0.4_amd64.deb)
-используйте `sudo apt install ./bun_2.0.4_amd64.deb`, для
-[RPM](https://github.com/bun-browser/bun/releases/download/v2.0.4/bun-2.0.4-1.x86_64.rpm)
-— `sudo dnf install ./bun-2.0.4-1.x86_64.rpm`. Для
-[AppImage](https://github.com/bun-browser/bun/releases/download/v2.0.4/Bun-2.0.4-x86_64.AppImage)
+Для [DEB](https://github.com/bun-browser/bun/releases/download/v2.0.5/bun_2.0.5_amd64.deb)
+используйте `sudo apt install ./bun_2.0.5_amd64.deb`, для
+[RPM](https://github.com/bun-browser/bun/releases/download/v2.0.5/bun-2.0.5-1.x86_64.rpm)
+— `sudo dnf install ./bun-2.0.5-1.x86_64.rpm`. Для
+[AppImage](https://github.com/bun-browser/bun/releases/download/v2.0.5/Bun-2.0.5-x86_64.AppImage)
 разрешите выполнение файла в свойствах. Обновляйте эти варианты пакетом того же формата.
 
-Браузер по умолчанию выбирается в системных настройках.
+## Ссылки из других приложений
+
+Откройте «Настройки» → «О Bun» → «Браузер по умолчанию». В системных настройках
+выберите Bun для HTTP и HTTPS. Если Bun уже выбран, повторять настройку не нужно.
+Ссылки, которые другие приложения передают системе, откроются в новой вкладке
+последнего активного окна основного профиля. Если Bun закрыт, он восстановит
+сеанс и откроет ссылку. Приватные окна и сеансы MCP остаются отдельно.
+
+## Правая кнопка мыши
+
+Нажмите правой кнопкой на странице или ссылке, чтобы открыть её в новом окне.
+Команда «Добавить страницу в избранное» сохраняет текущую страницу в закладках.
+Чтобы скопировать текст, сначала выделите его. В полях ввода и адресной строке
+также можно вырезать и вставлять текст.
