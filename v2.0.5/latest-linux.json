@@ -1,0 +1,7 @@
+{
+    "version":  "2.0.5",
+    "url":  "https://github.com/bun-browser/bun/releases/download/v2.0.5/BunSetup-2.0.5-linux-x86_64.run",
+    "sha256":  "7a6ca7b7f49e18cf6a1eb4acd6c0a9c191e8b33c964de9007de8e3627b84e61a",
+    "size":  21565824,
+    "notes":  "Bun Browser 2.0.5 - Linux x64 (GTK 3, WebKitGTK 4.1)"
+}
