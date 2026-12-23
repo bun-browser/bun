@@ -8,12 +8,13 @@ use semver::Version;
 use std::{
     fs::OpenOptions,
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 use tokio::io::AsyncWriteExt;
 
 const MAX_PACKAGE: u64 = 512 * 1024 * 1024;
+const PACKAGE_EXT: &str = if cfg!(windows) { "exe" } else { "run" };
 const RELEASES: &str = "https://github.com/bun-browser/bun/releases/latest";
 const API: &str = "https://api.github.com/repos/bun-browser/bun/releases/latest";
 const SITE: &str = "https://bun-browser.bun-browser.workers.dev";
@@ -98,18 +99,21 @@ impl Release {
     async fn save(
         &self,
         client: &NativeClient,
-        path: &Path,
+        stage: &tempfile::TempDir,
         mut progress: impl FnMut(u64),
-    ) -> Result<()> {
-        ensure!(!path.try_exists()?, "choose a new file");
+    ) -> Result<PathBuf> {
         let mut response = client.request(&self.url).await?;
         let expected = response.content_length().unwrap_or(self.size);
         ensure!(
             (1..=MAX_PACKAGE).contains(&expected) && (self.size == 0 || self.size == expected),
             "unexpected package size"
         );
-        let file =
-            tempfile::NamedTempFile::new_in(path.parent().context("missing update folder")?)?;
+        // Reserve a fresh name atomically, even when retrying the same release.
+        // The staging directory owns the verified file after the download.
+        let file = tempfile::Builder::new()
+            .prefix("bun-")
+            .suffix(&format!(".{PACKAGE_EXT}"))
+            .tempfile_in(stage.path())?;
         let (file, part) = file.into_parts();
         let mut out = tokio::fs::File::from_std(file);
         let mut digest = digest::Context::new(&SHA256);
@@ -129,8 +133,7 @@ impl Release {
         self.verify(bytes, digest.finish())?;
         out.flush().await?;
         drop(out);
-        part.persist_noclobber(path)?;
-        Ok(())
+        Ok(part.keep()?)
     }
 
     fn launch(&self, path: &Path, profile: &Path) -> Result<()> {
@@ -321,10 +324,9 @@ fn installer(_: &Path, _: &Path, _: &Path) -> Result<Command> {
 #[cfg(any(windows, target_os = "linux"))]
 fn installer(package: &Path, exe: &Path, profile: &Path) -> Result<Command> {
     let dir = installation(exe)?;
-    let extension = if cfg!(windows) { "exe" } else { "run" };
     ensure!(
-        package.is_absolute() && package.extension().is_some_and(|s| s == extension),
-        "expected a .{extension} installer"
+        package.is_absolute() && package.extension().is_some_and(|s| s == PACKAGE_EXT),
+        "expected a .{PACKAGE_EXT} installer"
     );
     let mut command = Command::new(package);
     let pid = std::process::id().to_string();
@@ -460,12 +462,6 @@ async fn run(state: Signal<State>) -> Result<String> {
     } else {
         item
     };
-    let path = stage.path().join(
-        item.url
-            .rsplit('/')
-            .next()
-            .context("missing package name")?,
-    );
     let progress = |percent: u64| {
         desktop.update.send_replace((
             true,
@@ -474,7 +470,7 @@ async fn run(state: Signal<State>) -> Result<String> {
         ));
     };
     progress(0);
-    item.save(&client, &path, progress).await?;
+    let path = item.save(&client, &stage, progress).await?;
     let message = l.t("Installing update and restarting…").to_owned();
     desktop.update.send_replace((true, message.clone()));
     install(&state.read(), true, || item.launch(&path, &desktop.db.root))?;
@@ -580,6 +576,40 @@ pub(super) fn Updates() -> Element {
 #[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn repeated_updates_leave_existing_files_intact() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = axum::Router::new().route("/", axum::routing::get(|| async { "fixture" }));
+        tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+        let release = Release {
+            version: "2.1.0".into(),
+            url,
+            sha256: "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d".into(),
+            size: 7,
+            notes: String::new(),
+        };
+        let client = NativeClient::direct().unwrap();
+        let stage = tempfile::tempdir().unwrap();
+        let existing = stage.path().join(package_name(&release.version));
+        std::fs::write(&existing, b"keep me").unwrap();
+        let first = release.save(&client, &stage, |_| {}).await.unwrap();
+        let second = release.save(&client, &stage, |_| {}).await.unwrap();
+        assert_ne!(first, second);
+        for path in [first, second] {
+            assert_eq!(path.parent(), Some(stage.path()));
+            assert_eq!(path.extension().unwrap(), PACKAGE_EXT);
+            assert_eq!(std::fs::read(path).unwrap(), b"fixture");
+        }
+        assert_eq!(std::fs::read(&existing).unwrap(), b"keep me");
+
+        let mut bad = release;
+        bad.sha256 = "0".repeat(64);
+        let err = bad.save(&client, &stage, |_| {}).await.unwrap_err();
+        assert_eq!(err.to_string(), "package checksum mismatch");
+        assert_eq!(std::fs::read_dir(stage.path()).unwrap().count(), 3);
+    }
 
     #[test]
     fn github_tag_must_match_asset_and_manifest_wins_conflicts() {
