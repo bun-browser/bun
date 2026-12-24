@@ -1,7 +1,7 @@
 {
-    "version":  "2.0.6",
-    "url":  "https://github.com/bun-browser/bun/releases/download/v2.0.6/BunSetup-2.0.6.exe",
-    "sha256":  "72f2e72f3dae3cd48fcde4ec4b8cd06e7200bc673a13557845fd5805e940b718",
-    "size":  9026962,
-    "notes":  "Bun Browser 2.0.6 - Windows x64. Setup requires Microsoft Edge WebView2 Runtime. Finish downloads and save your work before updating."
+    "version":  "2.1.6",
+    "url":  "https://github.com/bun-browser/bun/releases/download/v2.1.6/BunSetup-2.1.6.exe",
+    "sha256":  "fd09d6f99d614a4ade5d8b660d2f4abe12238842b445619f433b0f6c8b15d00f",
+    "size":  9031171,
+    "notes":  "Bun Browser 2.1.6 - Windows x64. Fullscreen video now hides the toolbar and sidebar. Page corners stay smooth after resizing the sidebar. Setup requires Microsoft Edge WebView2 Runtime. Finish downloads and save your work before updating."
 }
