@@ -423,8 +423,99 @@ async fn resize_pointer(
     until(window, &format!("(q('{target}').dispatchEvent(new PointerEvent('pointer{phase}',{{bubbles:true,cancelable:true,pointerId:{id},clientX:{x},button:{button}}})),true)")).await;
 }
 
+#[cfg(windows)]
+fn check_page_corners(state: Signal<State>) {
+    use ::windows::Win32::{
+        Foundation::{HWND, POINT, RECT},
+        Graphics::Gdi::{CreateRectRgn, DeleteObject, GetWindowRgn, PtInRegion, RGN_ERROR},
+        UI::WindowsAndMessaging::{ChildWindowFromPointEx, GetClientRect, CWP_SKIPINVISIBLE},
+    };
+    use dioxus_desktop::tao::platform::windows::WindowExtWindows;
+
+    let ui = state.read();
+    let page = ui.page_viewport().bounds;
+    let split = ui.tabs.split.is_some();
+    let rounded = !ui.is_fullscreen() && ui.settings.ui.sidebar_side != SidebarSide::Top;
+    for right in [false, true] {
+        let edge = POINT {
+            x: page.x + if right { page.w - 1 } else { 0 },
+            y: page.y + page.h / 2,
+        };
+        // SAFETY: query the live child on the window thread and free our region copy.
+        let corners = unsafe {
+            let child =
+                ChildWindowFromPointEx(HWND(ui.window.hwnd() as _), edge, CWP_SKIPINVISIBLE);
+            let mut client = RECT::default();
+            GetClientRect(child, &mut client).unwrap();
+            assert_eq!(client.bottom, page.h);
+            let clip = CreateRectRgn(0, 0, 0, 0);
+            assert!(!clip.is_invalid());
+            let clipped = GetWindowRgn(child, clip) != RGN_ERROR;
+            let corners = [0, client.right - 1].map(|x| {
+                [0, client.bottom - 1].map(|y| clipped && !PtInRegion(clip, x, y).as_bool())
+            });
+            let _ = DeleteObject(clip.into());
+            corners
+        };
+        let outer = [rounded && ui.panel != Panel::Find, rounded];
+        assert_eq!(corners[usize::from(right)], outer, "outer page corners");
+        if split {
+            assert_eq!(corners[usize::from(!right)], [false; 2], "split divider");
+        }
+    }
+}
+
+#[cfg(windows)]
+async fn page_fullscreen(mut state: Signal<State>, window: &DesktopContext) {
+    let view = state.read().tabs.active_view().unwrap();
+    let original = state.read().page_viewport();
+    let mut notify = move |entered| {
+        state
+            .write()
+            .event(Event::PageFullscreen(view, entered))
+            .unwrap();
+    };
+    notify(true);
+    until(
+        window,
+        "q('.shell.fullscreen') && getComputedStyle(q('.toolbar')).display==='none'",
+    )
+    .await;
+    let size = window.current_monitor().unwrap().size();
+    assert_eq!(
+        state.read().page_viewport(),
+        Viewport {
+            bounds: Rect::new(0, 0, size.width as i32, size.height as i32),
+            clip: None,
+        }
+    );
+    check_page_corners(state);
+    state.write().shortcut(Shortcut::Escape);
+    until(window, "!q('.shell.fullscreen')").await;
+    assert_eq!(state.read().page_viewport(), original);
+    check_page_corners(state);
+
+    // A maximized window normally reserves space for the taskbar.
+    let maximized = window.is_maximized();
+    window.set_maximized(true);
+    let work_area = window.inner_size();
+    state.write().shortcut(Shortcut::Fullscreen);
+    assert_eq!(window.inner_size(), size);
+    // Exiting the player must preserve a preceding browser F11.
+    notify(true);
+    notify(false);
+    assert!(window.fullscreen().is_some());
+    state.write().shortcut(Shortcut::Fullscreen);
+    assert!(!state.read().is_fullscreen());
+    assert!(window.is_maximized());
+    assert_eq!(window.inner_size(), work_area);
+    window.set_maximized(maximized);
+}
+
 async fn sidebar_controls(state: Signal<State>, window: &DesktopContext) {
     let handle = ".sidebar-resizer";
+    #[cfg(windows)]
+    check_page_corners(state);
     until(window, "q('.shell.side-right:not([inert]) .sidebar-resizer') && (q('.sidebar-resizer').focus(),true)").await;
     key(window, "ArrowLeft", handle).await;
     assert_eq!(state.read().settings.ui.sidebar_width, 268);
@@ -433,11 +524,17 @@ async fn sidebar_controls(state: Signal<State>, window: &DesktopContext) {
     resize_pointer(window, handle, "down", 7, 620, 2).await;
     assert!(state.read().grip.is_none(), "right button started a resize");
     resize_pointer(window, handle, "down", 7, 620, 0).await;
-    until(window, "q('.sidebar-resizer.active')").await;
+    until(
+        window,
+        "q('.sidebar-resizer.active') && getComputedStyle(q('.viewport')).borderRadius==='16px'",
+    )
+    .await;
     resize_pointer(window, handle, "up", 8, 620, 0).await;
     resize_pointer(window, handle, "move", 7, 590, 0).await;
     resize_pointer(window, handle, "up", 7, 590, 0).await;
     until(window, "q('.sidebar-resizer:not(.active)')").await;
+    #[cfg(windows)]
+    check_page_corners(state);
     assert_eq!(
         state.read().desktop.db.settings().unwrap().ui.sidebar_width,
         286
@@ -508,6 +605,8 @@ async fn find_controls(mut state: Signal<State>, win: &DesktopContext) {
     until(win, "document.activeElement.matches('.find-input')").await;
     until(win,"(q('.find-input').value='Bun',q('.find-input').dispatchEvent(new Event('input',{bubbles:true})))").await;
     until(win, "q('.find-count')?.textContent==='1/2'").await;
+    #[cfg(windows)]
+    check_page_corners(state);
     key(win, "Enter", ".find-input").await;
     until(win, "q('.find-count')?.textContent==='2/2'").await;
     assert_eq!(evaluate(state, "getSelection().toString()").await, "bun");
@@ -573,10 +672,23 @@ async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: 
         .act(Action::NewTab(Some(format!("{url}?second"))));
     until(window,"all('.tab').length===2 && !q('.tab-glyph.spinning') && q('.tab.active .tab-title')?.textContent==='Fixture'").await;
     let second = state.read().tabs.active().id;
+    #[cfg(windows)]
+    let second_view = state.read().tabs.active_view().unwrap();
     assert_ne!(first, second);
     cancel_page_download(state, window).await;
     until(window,"(q('.tab:first-child').dispatchEvent(new KeyboardEvent('keydown',{key:' ',code:'Space',bubbles:true,cancelable:true})),true)").await;
     until(window, "q('.tab:first-child.active')").await;
+    #[cfg(windows)]
+    {
+        state
+            .write()
+            .event(Event::PageFullscreen(second_view, true))
+            .unwrap();
+        assert!(
+            !state.read().is_fullscreen(),
+            "a hidden tab took over the window"
+        );
+    }
     until(window,"(q('.tab:last-child').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true})),true)").await;
     click(window, ".tab-menu-item:first-child").await;
     until(
@@ -585,6 +697,28 @@ async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: 
     )
     .await;
     menu_over_page(state, window).await;
+    #[cfg(windows)]
+    {
+        state
+            .write()
+            .event(Event::PageFullscreen(second_view, true))
+            .unwrap();
+        assert_eq!(
+            state
+                .read()
+                .tabs
+                .visible_pages()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>(),
+            [second]
+        );
+        state
+            .write()
+            .event(Event::PageFullscreen(second_view, false))
+            .unwrap();
+        assert_eq!(state.read().tabs.visible_pages().count(), 2);
+        assert_eq!(state.read().tabs.split, Some(second));
+    }
     click(window, ".tab.split-second").await;
     until(window, "q('.tab:last-child.active')").await;
     assert_eq!(
@@ -592,10 +726,7 @@ async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: 
         Some(first),
         "selecting the right pane swaps both tabs"
     );
-    let bounds = {
-        let ui = state.read();
-        area(window, &ui.settings.ui, ui.lang)
-    };
+    let bounds = state.read().page_viewport().bounds;
     let handle = ".split-handle";
     let x = ((f64::from(bounds.x) + 0.08 * f64::from(bounds.w)) / window.scale_factor()) as i32;
     resize_pointer(window, handle, "down", 9, 400, 0).await;
@@ -605,6 +736,8 @@ async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: 
     until(window, "q('.split-handle:not(.dragging)')").await;
     assert_eq!(state.read().tabs.split, Some(first));
     assert_eq!(state.read().tabs.ratio, 15);
+    #[cfg(windows)]
+    check_page_corners(state);
     until(window,"(q('.tab.active').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true})),true)").await;
     click(window, ".tab-menu-item:first-child").await;
     until(window, "!q('.split-handle') && !q('.tab-menu')").await;
@@ -636,6 +769,8 @@ async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: 
         "q('.shell.top .shield-card .shield-sub')?.textContent==='Blocked requests: 1' && q('.new-tab:not(.new-tab-bottom)') && !q('[aria-label=\"Menu\"] .tool-badge')",
     )
     .await;
+    #[cfg(windows)]
+    check_page_corners(state);
     until(window, "(q('.new-tab').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true})),true)").await;
     until(window, "all('.tab-menu-item').length===1").await;
     click(window, ".popup-layer").await;
@@ -970,7 +1105,6 @@ pub(super) async fn exercise(mut state: Signal<State>) {
         until(&win, "!q('.about-actions')").await;
         assert_eq!(clipboard.wait_for_text().unwrap().as_str(), report);
     }
-    sidebar_controls(state, &win).await;
     extension_popup(state, &win).await;
     install_messenger(state);
     click(&win, ".support-corner-btn").await;
@@ -1012,6 +1146,9 @@ pub(super) async fn exercise(mut state: Signal<State>) {
         "q('.tab-title')?.textContent==='Fixture' && !q('.tab-glyph.spinning')",
     )
     .await;
+    sidebar_controls(state, &win).await;
+    #[cfg(windows)]
+    page_fullscreen(state, &win).await;
     menu_over_page(state, &win).await;
     let visible = "document.querySelector('p').getClientRects().length > 0";
     state

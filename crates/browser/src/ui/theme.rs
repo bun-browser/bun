@@ -49,17 +49,37 @@ pub fn surface(style: SurfaceStyle) -> &'static str {
     }
 }
 
-pub fn properties(ui: &UiState) -> String {
+fn accent(ui: &UiState) -> Color {
     let color = normalize_accent_color(&ui.accent_color);
     let accent =
         [1, 3, 5].map(|i| u8::from_str_radix(&color[i..i + 2], 16).unwrap_or_default() as f64);
-    let pastel = ui.surface_style == SurfaceStyle::Pastel;
-    let light = pastel && ui.pastel_mode == PastelMode::Light;
-    let fill = if light {
+    if ui.surface_style == SurfaceStyle::Pastel && ui.pastel_mode == PastelMode::Light {
         mix(accent, DARK, 0.72)
     } else {
         accent
+    }
+}
+
+// Approximate the --chrome-panel gradient at the two ends of the page.
+// Only the narrow antialiased edge needs a color; the shell paints the rest.
+pub fn corner_colors(ui: &UiState) -> [[u8; 3]; 2] {
+    let fill = accent(ui);
+    let stops = match ui.surface_style {
+        SurfaceStyle::Matte => [([23., 26., 39.], 0.075), ([18., 20., 29.], 0.03)],
+        SurfaceStyle::Glass => [([22., 28., 44.], 0.17), ([13., 16., 27.], 0.04)],
+        SurfaceStyle::Ribbed => [([34., 36., 48.], 0.075), ([25., 27., 35.], 0.03)],
+        SurfaceStyle::Pastel if ui.pastel_mode == PastelMode::Light => {
+            [([251., 242., 238.], 0.125), ([242., 228., 228.], 0.07)]
+        }
+        SurfaceStyle::Pastel => [([49., 41., 63.], 0.09), ([34., 28., 44.], 0.05)],
     };
+    stops.map(|(base, weight)| mix(fill, base, weight).map(|v| v.round() as u8))
+}
+
+pub fn properties(ui: &UiState) -> String {
+    let pastel = ui.surface_style == SurfaceStyle::Pastel;
+    let light = pastel && ui.pastel_mode == PastelMode::Light;
+    let fill = accent(ui);
     let ink = if contrast(fill, [16., 18., 26.]) >= contrast(fill, WHITE) {
         "#10121a"
     } else {

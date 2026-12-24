@@ -106,7 +106,6 @@ impl Parent {
         let first = self.first.take()?;
         first.target.set((view, events.clone())).ok()?;
         first.web.set_bounds(bounds(area)).ok()?;
-        first.web.set_visible(true).ok()?;
         Some((first.web, first.blocked))
     }
 }

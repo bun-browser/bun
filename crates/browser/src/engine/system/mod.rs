@@ -1,4 +1,4 @@
-use super::{Event, Events, Navigation, Page, Rect, Renderer, Reply, ViewId};
+use super::{Event, Events, Navigation, Page, Rect, Renderer, Reply, ViewId, Viewport};
 use crate::{profile::SiteData, shield::Policy};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use bun_automation::{web_url, Output};
@@ -454,7 +454,8 @@ impl PageProfile {
 }
 
 impl Renderer for SystemRenderer {
-    fn create(&mut self, view: ViewId, url: &str, area: Rect) -> Result<Rc<dyn Page>> {
+    fn create(&mut self, view: ViewId, url: &str, viewport: Viewport) -> Result<Rc<dyn Page>> {
+        let area = viewport.bounds;
         let url = web_url(url)?;
         let profile = &self.profile;
         let mut context = profile
@@ -522,12 +523,18 @@ impl Renderer for SystemRenderer {
             blocked.clone(),
         )?;
         #[cfg(windows)]
-        platform::handle_popups(
-            &web,
-            self.opened.clone(),
-            profile.policy.clone(),
-            blocked.clone(),
-        )?;
+        let corners = platform::Corners::default();
+        #[cfg(windows)]
+        {
+            corners.place(&web, viewport);
+            web.set_visible(true)?;
+            platform::handle_popups(
+                &web,
+                self.opened.clone(),
+                profile.policy.clone(),
+                blocked.clone(),
+            )?;
+        }
         (self.setup)(&web, view);
         let accepted = profile.apply_cookies(|item| {
             use wry::cookie::{Cookie, SameSite};
@@ -558,7 +565,12 @@ impl Renderer for SystemRenderer {
         }
         // Install platform permission and resource handlers before navigation.
         web.load_url(&url)?;
-        let page = Rc::new(SystemPage { web, blocked });
+        let page = Rc::new(SystemPage {
+            #[cfg(windows)]
+            corners,
+            web,
+            blocked,
+        });
         let mut pages = profile.live.borrow_mut();
         pages.retain(|entry| entry.strong_count() > 0);
         pages.push(Rc::downgrade(&page));
@@ -567,6 +579,8 @@ impl Renderer for SystemRenderer {
 }
 
 struct SystemPage {
+    #[cfg(windows)]
+    corners: platform::Corners,
     web: WebView,
     blocked: Arc<AtomicUsize>,
 }
@@ -619,7 +633,7 @@ impl Page for SystemPage {
         }
     }
 
-    fn place(&self, viewport: Option<Rect>) -> Result<()> {
+    fn place(&self, viewport: Option<Viewport>) -> Result<()> {
         #[cfg(windows)]
         {
             use wry::{MemoryUsageLevel, WebViewExtWindows};
@@ -630,11 +644,15 @@ impl Page for SystemPage {
             };
             let _ = self.web.set_memory_usage_level(level);
         }
-        if let Some(r) = viewport.filter(|r| !r.is_empty()) {
-            platform::place(&self.web, r)?;
+        if let Some(viewport) = viewport.filter(|v| !v.bounds.is_empty()) {
+            platform::place(&self.web, viewport.bounds)?;
+            #[cfg(windows)]
+            self.corners.place(&self.web, viewport);
             self.web.set_visible(true)?;
         } else {
             self.web.set_visible(false)?;
+            #[cfg(windows)]
+            self.corners.clear();
         }
         Ok(())
     }

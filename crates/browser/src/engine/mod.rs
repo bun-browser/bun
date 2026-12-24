@@ -30,6 +30,8 @@ pub enum Event {
     Favicon(ViewId, String, Vec<u8>),
     Location(ViewId, String),
     Shortcut(ViewId, crate::shortcuts::Shortcut),
+    #[cfg(windows)]
+    PageFullscreen(ViewId, bool),
     Picked(ViewId, String),
     CheckPicker(ViewId, std::time::Instant),
     Found(u64, usize, usize),
@@ -109,14 +111,34 @@ impl PopupBundle {
 
 pub type Events = UnboundedSender<Event>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Viewport {
+    pub bounds: Rect,
+    pub clip: Option<RoundedFrame>,
+}
+
+/// Outer frame in physical pixels, shared by both split panes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoundedFrame {
+    pub bounds: Rect,
+    pub radius: i32,
+    /// Shell colors behind the top and bottom arcs, in RGB.
+    pub colors: [[u8; 3]; 2],
+}
+
 pub trait Renderer {
-    fn create(&mut self, view: ViewId, url: &str, bounds: Rect) -> Result<std::rc::Rc<dyn Page>>;
+    fn create(
+        &mut self,
+        view: ViewId,
+        url: &str,
+        viewport: Viewport,
+    ) -> Result<std::rc::Rc<dyn Page>>;
 }
 
 pub trait Page {
     fn load(&self, url: &str) -> Result<()>;
     fn navigate(&self, direction: Navigation) -> Result<()>;
-    fn place(&self, viewport: Option<Rect>) -> Result<()>;
+    fn place(&self, viewport: Option<Viewport>) -> Result<()>;
     fn focus(&self) -> Result<()>;
     fn zoom(&self, scale: f64) -> Result<()>;
     fn print(&self) -> Result<()>;

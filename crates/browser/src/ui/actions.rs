@@ -138,6 +138,9 @@ impl State {
     }
 
     pub fn show(&mut self, panel: Panel) {
+        if panel != Panel::None {
+            self.exit_page_fullscreen();
+        }
         if matches!(self.panel, Panel::Popup(_)) {
             self.popup.close();
         }
@@ -282,11 +285,7 @@ impl State {
             }
             Grip::Split => {
                 let scale = self.window.scale_factor();
-                let area = if self.fullscreen {
-                    bun_shell::Rect::new(0, 0, self.window.inner_size().width as i32, 0)
-                } else {
-                    super::area(&self.window, &self.settings.ui, self.lang)
-                };
+                let area = self.page_viewport().bounds;
                 let percent =
                     ((x * scale - area.x as f64) * 100. / area.w.max(1) as f64).clamp(0., 100.);
                 self.tabs.ratio = if percent < 6. {
@@ -337,7 +336,10 @@ impl State {
         if self.panel == Panel::Welcome && key != Escape {
             return;
         }
-        let id = self.tabs.active().id;
+        let id = self
+            .tabs
+            .fullscreen_page
+            .map_or(self.tabs.active().id, |view| view.tab);
         match key {
             NewTab => self.act(Action::NewTab(None)),
             Reopen => {
@@ -386,17 +388,22 @@ impl State {
             Find => self.show(Panel::Find),
             FindNext(forward) => self.search(forward, true),
             Picker => self.pick_element(),
+            Fullscreen if self.tabs.fullscreen_page.is_some() => {
+                self.browser_fullscreen = false;
+                self.exit_page_fullscreen();
+            }
             Fullscreen => {
-                self.fullscreen = !self.fullscreen;
-                self.window.set_fullscreen(self.fullscreen);
-                self.resize();
+                self.browser_fullscreen = !self.browser_fullscreen;
+                self.sync_fullscreen();
             }
             Escape => {
                 if self.grip.is_some() {
                     self.end_resize();
                 } else if self.panel != Panel::None {
                     self.show(Panel::None);
-                } else if self.fullscreen {
+                } else if self.tabs.fullscreen_page.is_some() {
+                    self.exit_page_fullscreen();
+                } else if self.browser_fullscreen {
                     self.shortcut(Fullscreen);
                 } else if self.tabs.split.is_some() {
                     self.unsplit(None);

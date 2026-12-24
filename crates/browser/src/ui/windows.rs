@@ -152,6 +152,50 @@ impl Desktop {
     }
 }
 
+// Tao fits maximized, undecorated windows to the Windows work area even
+// in borderless fullscreen. Only then should the entire monitor be client area.
+#[cfg(windows)]
+pub(super) fn fullscreen_frame(window: &DesktopContext, enabled: bool) {
+    use ::windows::Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        UI::{
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+            WindowsAndMessaging::{WM_NCCALCSIZE, WM_NCDESTROY},
+        },
+    };
+    use dioxus_desktop::tao::platform::windows::WindowExtWindows;
+
+    unsafe extern "system" fn frame(
+        hwnd: HWND,
+        msg: u32,
+        w: WPARAM,
+        l: LPARAM,
+        id: usize,
+        _: usize,
+    ) -> LRESULT {
+        if msg == WM_NCCALCSIZE && w.0 != 0 {
+            return LRESULT(0);
+        }
+        // SAFETY: forward the original message along the window's subclass chain.
+        unsafe {
+            if msg == WM_NCDESTROY {
+                let _ = RemoveWindowSubclass(hwnd, Some(frame), id);
+            }
+            DefSubclassProc(hwnd, msg, w, l)
+        }
+    }
+
+    let hwnd = HWND(window.hwnd() as _);
+    // SAFETY: the window and stateless callback belong to the same UI thread.
+    unsafe {
+        if enabled {
+            let _ = SetWindowSubclass(hwnd, Some(frame), 0, 0);
+        } else {
+            let _ = RemoveWindowSubclass(hwnd, Some(frame), 0);
+        }
+    }
+}
+
 impl State {
     pub(super) fn save_window(&self) -> Result<()> {
         if self.desktop.quitting.get() {

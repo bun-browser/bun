@@ -95,7 +95,7 @@ pub(super) fn Shell() -> Element {
             onpointercancel:finish,
             div {class:"shell {side}",class:if prefs.always_show_tab_close {"always-close"},
                 class:if prefs.sidebar_side!=SidebarSide::Top && prefs.sidebar_width<240 {"narrow"},
-                class:if ui.fullscreen {"fullscreen"},class:if grip.is_some() {"resizing"},
+                class:if ui.is_fullscreen() {"fullscreen"},class:if grip.is_some() {"resizing"},
                 // Inert is a presence attribute. Dioxus 0.7 otherwise leaves
                 // inert="false" on the shell and the browser ignores all input.
                 inert:modal.then_some(true),

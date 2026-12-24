@@ -1,6 +1,6 @@
 //! A single window owns the tab order, native pages, split and navigation waiters.
 //! All changes, including commands from MCP, run on the GUI thread.
-use crate::engine::{Page, Renderer, ViewId};
+use crate::engine::{Page, Renderer, ViewId, Viewport};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use bun_automation::{web_url, Action, Navigation, Output, Reply, Request, Tab, TabId};
 use bun_core::{
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 struct Live {
     view: ViewId,
     page: std::rc::Rc<dyn Page>,
-    last_bounds: Option<Rect>,
+    last_viewport: Option<Viewport>,
 }
 
 struct Entry {
@@ -91,15 +91,16 @@ pub struct Tabs {
     active: TabId,
     next: TabId,
     generation: u64,
-    area: Rect,
+    viewport: Viewport,
     divider_width: i32,
     hidden: bool,
+    pub fullscreen_page: Option<ViewId>,
     pub split: Option<TabId>,
     pub ratio: u8,
 }
 
 impl Tabs {
-    pub fn new(renderer: Box<dyn Renderer>, area: Rect) -> Self {
+    pub fn new(renderer: Box<dyn Renderer>, viewport: Viewport) -> Self {
         let mut first = Entry::new(1, NEWTAB_URL.into(), "New tab".into());
         first.info.active = true;
         Self {
@@ -108,8 +109,9 @@ impl Tabs {
             active: 1,
             next: 2,
             generation: 1,
-            area,
+            viewport,
             hidden: false,
+            fullscreen_page: None,
             divider_width: 6,
             split: None,
             ratio: 50,
@@ -136,7 +138,7 @@ impl Tabs {
     pub(crate) fn visible_pages(&self) -> impl Iterator<Item = (TabId, &dyn Page)> {
         self.entries.iter().filter_map(|entry| {
             let live = entry.live.as_ref()?;
-            live.last_bounds?;
+            live.last_viewport?;
             Some((entry.info.id, live.page.as_ref()))
         })
     }
@@ -187,7 +189,8 @@ impl Tabs {
     }
 
     pub fn visible(&self, view: ViewId) -> bool {
-        (self.active == view.tab || self.split == Some(view.tab))
+        self.fullscreen_page.is_none_or(|owner| owner == view)
+            && (self.active == view.tab || self.split == Some(view.tab))
             && self
                 .entries
                 .iter()
@@ -311,11 +314,11 @@ impl Tabs {
                     generation: self.generation,
                 };
                 self.generation += 1;
-                let page = self.renderer.create(view, &url, self.area)?;
+                let page = self.renderer.create(view, &url, self.viewport)?;
                 entry.live = Some(Live {
                     view,
                     page,
-                    last_bounds: Some(self.area),
+                    last_viewport: Some(self.viewport),
                 });
             }
             entry.info.title.clone_from(&url);
@@ -331,15 +334,15 @@ impl Tabs {
         self.layout()
     }
 
-    pub fn set_viewport(&mut self, area: Rect, scale: f64, hidden: bool) -> Result<()> {
-        self.area = area;
+    pub fn set_viewport(&mut self, viewport: Viewport, scale: f64, hidden: bool) -> Result<()> {
+        self.viewport = viewport;
         self.divider_width = (6. * scale).round() as i32;
         self.hidden = hidden;
         self.layout()
     }
 
     fn layout(&mut self) -> Result<()> {
-        let area = self.area;
+        let area = self.viewport.bounds;
         let split = self.split;
         // The Dioxus separator is six CSS pixels wide. Leave the entire
         // hit area uncovered by either native child even on HiDPI screens.
@@ -351,6 +354,9 @@ impl Tabs {
             };
             let bounds = if self.hidden || area.is_empty() {
                 None
+            } else if let Some(owner) = self.fullscreen_page {
+                // Preserve both panes and their ratio while the player is open.
+                (owner == live.view).then_some(area)
             } else if split == Some(entry.info.id) {
                 Some(Rect::new(
                     area.x + divider + self.divider_width,
@@ -366,9 +372,13 @@ impl Tabs {
             } else {
                 None
             };
-            if live.last_bounds != bounds {
-                live.page.place(bounds)?;
-                live.last_bounds = bounds;
+            let viewport = bounds.map(|bounds| Viewport {
+                bounds,
+                ..self.viewport
+            });
+            if live.last_viewport != viewport {
+                live.page.place(viewport)?;
+                live.last_viewport = viewport;
             }
         }
         Ok(())
@@ -523,7 +533,7 @@ impl Tabs {
                     Ok(page) => {
                         if let Action::Evaluate(expression) = action {
                             page.evaluate(&expression, reply);
-                        } else if !self.hidden && (self.active == id || self.split == Some(id)) {
+                        } else if self.visible_pages().any(|(tab, _)| tab == id) {
                             page.screenshot(reply);
                         } else {
                             let _ = reply.send(Err(anyhow!(

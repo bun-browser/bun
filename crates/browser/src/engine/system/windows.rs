@@ -6,7 +6,8 @@ use dioxus_desktop::{
 };
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, CapturePreviewCompletedHandler,
-    FaviconChangedEventHandler, GetFaviconCompletedHandler, Microsoft::Web::WebView2::Win32::*,
+    ContainsFullScreenElementChangedEventHandler, FaviconChangedEventHandler,
+    GetFaviconCompletedHandler, Microsoft::Web::WebView2::Win32::*,
     NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler, SourceChangedEventHandler,
     WebResourceRequestedEventHandler,
@@ -17,10 +18,13 @@ use windows::{
     Win32::UI::Shell::{IStream_Read, IStream_Reset, IStream_Size, SHCreateMemStream},
 };
 
+#[path = "windows/corners.rs"]
+mod corners;
 #[path = "windows/downloads.rs"]
 mod downloads;
 #[path = "windows/startup.rs"]
 mod startup;
+pub(super) use corners::Corners;
 
 pub(super) struct Parent {
     window: Arc<Window>,
@@ -52,6 +56,7 @@ pub(super) fn build<'a>(
     let web = match first {
         Some(web) => web,
         None => builder
+            .with_visible(false)
             .with_browser_accelerator_keys(false)
             .build_as_child(parent.window.as_ref())?,
     };
@@ -68,6 +73,20 @@ pub(super) fn build<'a>(
         }
         let mut token = 0;
         downloads::install(&core, view, events.clone())?;
+        // WebView2 expands the element inside its own bounds. The host must
+        // separately expand the window, including for players inside frames.
+        let fullscreen = events.clone();
+        core.add_ContainsFullScreenElementChanged(
+            &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |source, _| {
+                if let Some(source) = source {
+                    let mut active = BOOL::default();
+                    source.ContainsFullScreenElement(&mut active)?;
+                    let _ = fullscreen.send(Event::PageFullscreen(view, active.as_bool()));
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
         // Request the already decoded site icon from WebView2. Bun does not
         // contact an icon provider or revisit bookmarked URLs on startup.
         if let Ok(icons) = core.cast::<ICoreWebView2_15>() {

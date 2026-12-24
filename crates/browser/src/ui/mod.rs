@@ -1,7 +1,7 @@
 //! Dioxus owns only the trusted browser chrome. External documents have separate
 //! WebViews, independent navigation policies and no route to this virtual DOM.
 use crate::{
-    engine::{Event, SystemRenderer},
+    engine::{Event, RoundedFrame, SystemRenderer, Viewport},
     profile::Profile,
     service::LocalService,
     tabs::Tabs,
@@ -13,7 +13,7 @@ use bun_core::{
     library::{Bookmarks, Downloads, HistoryEntry},
     session::{SessionWindow, WindowState},
 };
-use bun_shell::{Layout, Rect, SidebarPlacement, CONTENT_GAP};
+use bun_shell::{Layout, Rect, SidebarPlacement, CONTENT_GAP, CONTENT_RADIUS};
 use dioxus::prelude::*;
 use dioxus_desktop::{
     tao::dpi::{PhysicalPosition, PhysicalSize},
@@ -254,7 +254,7 @@ fn physical_side(side: SidebarSide, lang: Language) -> SidebarSide {
     }
 }
 
-fn area(window: &DesktopContext, ui: &UiState, lang: Language) -> Rect {
+fn page_frame(window: &DesktopContext, ui: &UiState, lang: Language) -> Viewport {
     let size = window.inner_size();
     let scale = window.scale_factor() as f32;
     let side = match physical_side(ui.sidebar_side, lang) {
@@ -272,11 +272,21 @@ fn area(window: &DesktopContext, ui: &UiState, lang: Language) -> Rect {
         side,
     );
     if side == SidebarPlacement::Top {
-        layout.content
+        Viewport {
+            bounds: layout.content,
+            clip: None,
+        }
     } else {
-        layout
-            .inset_content((CONTENT_GAP as f32 * scale).round() as i32)
-            .content
+        let px = |logical: i32| (logical as f32 * scale).round() as i32;
+        let bounds = layout.inset_content(px(CONTENT_GAP)).content;
+        Viewport {
+            bounds,
+            clip: Some(RoundedFrame {
+                bounds,
+                radius: px(CONTENT_RADIUS),
+                colors: theme::corner_colors(ui),
+            }),
+        }
     }
 }
 
@@ -301,7 +311,7 @@ struct State {
     lang: Language,
     panel: Panel,
     grip: Option<actions::Resize>,
-    fullscreen: bool,
+    browser_fullscreen: bool,
     frame_id: u64,
     previews: std::collections::HashMap<TabId, PagePreview>,
     omnibox: Option<Rc<MountedData>>,
@@ -331,7 +341,7 @@ impl State {
             setup,
         )?;
         let popup = renderer.popup_host();
-        let mut tabs = Tabs::new(Box::new(renderer), area(&window, &settings.ui, lang));
+        let mut tabs = Tabs::new(Box::new(renderer), page_frame(&window, &settings.ui, lang));
         tabs.restore(&ctx.saved, true, false)?;
         // Even a prebuilt page must not navigate before its extensions are read.
         let extensions = desktop.db.get("extensions")?.unwrap_or_default();
@@ -368,7 +378,7 @@ impl State {
                 Panel::None
             },
             grip: None,
-            fullscreen: false,
+            browser_fullscreen: false,
             frame_id: 0,
             previews: Default::default(),
             omnibox: None,
@@ -383,25 +393,58 @@ impl State {
         Ok(state)
     }
 
+    fn is_fullscreen(&self) -> bool {
+        self.browser_fullscreen || self.tabs.fullscreen_page.is_some()
+    }
+
+    fn sync_fullscreen(&mut self) {
+        let enabled = self.is_fullscreen();
+        if self.window.fullscreen().is_some() != enabled {
+            #[cfg(windows)]
+            windows::fullscreen_frame(&self.window, enabled);
+            self.window.set_fullscreen(enabled);
+        }
+        self.resize();
+    }
+
+    fn exit_page_fullscreen(&mut self) {
+        if let Some(owner) = self.tabs.fullscreen_page.take() {
+            // Esc and F11 can be consumed by our native shortcut handler.
+            self.tabs.inject(
+                owner,
+                "document.fullscreenElement && void document.exitFullscreen()",
+            );
+            self.sync_fullscreen();
+        }
+    }
+
+    fn page_viewport(&self) -> Viewport {
+        let mut viewport = if self.is_fullscreen() {
+            let size = self.window.inner_size();
+            Viewport {
+                bounds: Rect::new(0, 0, size.width as i32, size.height as i32),
+                clip: None,
+            }
+        } else {
+            page_frame(&self.window, &self.settings.ui, self.lang)
+        };
+        if self.panel == Panel::Find {
+            let reserved = (self.window.scale_factor() * 50.).round() as i32;
+            viewport.bounds.y += reserved;
+            viewport.bounds.h = (viewport.bounds.h - reserved).max(0);
+        }
+        viewport
+    }
+
     fn resize(&mut self) {
         if let Panel::Popup(index) = self.panel {
             let result = self.popup.place(self.popup_area(index));
             self.record(result);
         }
-        let mut area = area(&self.window, &self.settings.ui, self.lang);
-        if self.fullscreen {
-            let size = self.window.inner_size();
-            area = Rect::new(0, 0, size.width as i32, size.height as i32);
-        }
-        if self.panel == Panel::Find {
-            let reserved = (self.window.scale_factor() * 50.).round() as i32;
-            area.y += reserved;
-            area.h = (area.h - reserved).max(0);
-        }
         // A hidden WebView2 can defer CapturePreview until it becomes visible again.
         let covered = self.panel.hides_page() && self.previews.values().all(|p| p.loaded);
         if let Err(e) = self.tabs.set_viewport(
-            area,
+            self.page_viewport(),
             self.window.scale_factor(),
             covered || self.grip.is_some(),
         ) {
@@ -422,6 +465,7 @@ impl State {
 
     fn perform(&mut self, action: Action) {
         self.error.clear();
+        self.exit_page_fullscreen();
         if self.panel != Panel::None {
             self.show(Panel::None);
         }
@@ -464,6 +508,23 @@ impl State {
                     self.shortcut(key);
                 }
             }
+            #[cfg(windows)]
+            Event::PageFullscreen(id, entered) => {
+                if entered {
+                    if !self.tabs.visible(id) || self.panel.hides_page() || self.grip.is_some() {
+                        return Ok(());
+                    }
+                    if self.panel == Panel::Find {
+                        self.show(Panel::None);
+                    }
+                    self.tabs.fullscreen_page = Some(id);
+                } else if self.tabs.fullscreen_page == Some(id) {
+                    self.tabs.fullscreen_page = None;
+                } else {
+                    return Ok(());
+                }
+                self.sync_fullscreen();
+            }
             Event::Preview(frame, tab, bytes) => {
                 if frame == self.frame_id {
                     if let (Some(preview), Some(bytes)) = (self.previews.get_mut(&tab), bytes) {
@@ -488,6 +549,9 @@ impl State {
                 }
             }
             Event::Started(id, url) => {
+                if self.tabs.fullscreen_page == Some(id) {
+                    self.exit_page_fullscreen();
+                }
                 let script = self.desktop.pages.policy.read().cosmetic_script(&url);
                 self.tabs.inject(id, &script);
                 self.tabs.started(id, url);
@@ -552,6 +616,7 @@ impl State {
             }
             Event::Command(action) => self.perform(action),
             Event::Split(left, right) => {
+                self.exit_page_fullscreen();
                 self.show(Panel::None);
                 self.tabs.split_with(left, right)?;
                 self.save_window()?;
@@ -687,6 +752,9 @@ fn app() -> Element {
                         Action::List | Action::Evaluate(_) | Action::Screenshot
                     );
                     let mut ui = state.write();
+                    if changed {
+                        ui.exit_page_fullscreen();
+                    }
                     ui.tabs.handle(request);
                     if changed {
                         if let Err(e) = ui.save_window() {
