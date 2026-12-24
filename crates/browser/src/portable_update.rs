@@ -2,16 +2,20 @@
 use anyhow::{ensure, Context, Result};
 use std::{
     ffi::OsString,
-    fs::File,
+    fs::{File, Metadata},
     io::{self, Write},
     os::windows::ffi::OsStringExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
+    time::Duration,
 };
 use windows::{
     core::{w, Owned, PCWSTR, PWSTR},
     Win32::{
-        Foundation::WAIT_OBJECT_0,
+        Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, WAIT_OBJECT_0,
+            WIN32_ERROR,
+        },
         System::{
             LibraryLoader::{FindResourceW, LoadLibraryExW, LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE},
             Threading::{
@@ -61,10 +65,8 @@ pub fn apply() -> Result<()> {
         process
     };
     let target = PathBuf::from(OsString::from_wide(&path[..len as usize]));
-    ensure!(
-        !target.is_symlink() && target.is_file(),
-        "invalid Bun executable"
-    );
+    let original = target.symlink_metadata()?;
+    ensure!(original.is_file(), "invalid Bun executable");
     let mut source = File::open(std::env::current_exe()?)?;
     // Copy before signalling readiness. A full drive or a read-only folder
     // must not close the current browser. Persist on the destination volume.
@@ -84,7 +86,7 @@ pub fn apply() -> Result<()> {
     );
     // A second profile can keep the original locked. Starting that version
     // again would immediately retry the same automatic update.
-    let restart = next.persist(&target).map_err(|e| e.error).and_then(|()| {
+    let restart = replace(next, &target, &original).and_then(|()| {
         Command::new(&target)
             .arg("--profile-dir")
             .arg(profile)
@@ -102,4 +104,77 @@ pub fn apply() -> Result<()> {
         return Err(error.into());
     }
     Ok(())
+}
+
+fn replace(mut next: tempfile::TempPath, target: &Path, original: &Metadata) -> io::Result<()> {
+    // Windows can keep the image mapped briefly after the process is signalled.
+    // Retry just the atomic move, never the download or the relaunch.
+    let mut retries = 50;
+    loop {
+        let current = target.symlink_metadata()?;
+        if !current.is_file()
+            || current.len() != original.len()
+            || current.modified()? != original.modified()?
+            || current.created()? != original.created()?
+        {
+            return Err(io::Error::other("Bun executable changed during update"));
+        }
+        let Err(e) = next.persist(target) else {
+            return Ok(());
+        };
+        let code = e.error.raw_os_error().map(|n| WIN32_ERROR(n as u32));
+        if retries == 0
+            || !matches!(
+                code,
+                Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+            )
+        {
+            return Err(e.error);
+        }
+        retries -= 1;
+        next = e.path;
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, os::windows::fs::OpenOptionsExt, thread};
+
+    #[test]
+    fn portable_update_survives_a_brief_lock_after_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("My Bun.exe");
+        fs::write(&app, b"old").unwrap();
+        let next = tempfile::NamedTempFile::new_in(dir.path())
+            .unwrap()
+            .into_temp_path();
+        fs::write(&next, b"new").unwrap();
+        let lock = File::options().read(true).share_mode(1).open(&app).unwrap();
+        thread::scope(|s| {
+            s.spawn(move || {
+                thread::sleep(Duration::from_millis(150));
+                drop(lock);
+            });
+            replace(next, &app, &app.metadata().unwrap()).unwrap();
+        });
+        assert_eq!(fs::read(&app).unwrap(), b"new");
+    }
+
+    #[test]
+    fn portable_update_keeps_a_file_changed_during_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("My Bun.exe");
+        fs::write(&app, b"old").unwrap();
+        let next = tempfile::NamedTempFile::new_in(dir.path())
+            .unwrap()
+            .into_temp_path();
+        let staged = next.to_path_buf();
+        let original = app.metadata().unwrap();
+        fs::write(&app, b"old changed").unwrap();
+        replace(next, &app, &original).unwrap_err();
+        assert_eq!(fs::read(&app).unwrap(), b"old changed");
+        assert!(!staged.exists());
+    }
 }
