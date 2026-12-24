@@ -29,6 +29,7 @@
   <a href="#get-bun"><b>All downloads</b></a> ·
   <a href="https://bun-browser.bun-browser.workers.dev/"><b>Bun Browser website</b></a> ·
   <a href="docs/INSTALL.ru.md"><b>Установка на русском</b></a> ·
+  <a href="#performance">Benchmarks</a> ·
   <a href="https://github.com/bun-browser/bun/releases/tag/v2.1.6">Release notes</a> ·
   <a href="#support-bun">Support Bun</a>
 </p>
@@ -98,6 +99,23 @@ or right. In **Widgets**, pin Shield to see how many requests it blocked.
 <div align="center">
   <img src="docs/assets/personalize.png" alt="Appearance settings for color, finish and tab layout alongside the Shield widget settings" width="100%">
 </div>
+
+## Performance
+
+<div align="center">
+  <img src="docs/assets/bench/memory-ten-sites.svg" alt="Memory with ten sites after 1 and 4 minutes: Bun 1,377 and 522 MB, Chrome 1,441 and 1,432 MB, Firefox 2,261 and 2,195 MB, Zen 3,127 and 3,019 MB" width="100%">
+</div>
+
+Bun unloads background tabs that have been idle for two minutes. Selecting
+such a tab reloads the page.
+
+| Windows 10, one laptop | Bun | Chrome | Firefox | Zen |
+| --- | --- | --- | --- | --- |
+| Memory with one tab | 162 MB | 154 MB | 513 MB | 599 MB |
+| Memory with ten sites after 4 minutes | 522 MB | 1,432 MB | 2,195 MB | 3,019 MB |
+| Speedometer 3.1 score | 15.6 | 15.1 | 11.5 | 11.6 |
+
+See [benchmarks](docs/BENCHMARKS.md) for the method, startup times and limits.
 
 ## Get Bun
 
@@ -305,5 +323,5 @@ bc1qa3m59rqdjmp9h9tqs0x9xvllm496qlmmkdqf6q
 
 </details>
 
-[Development](docs/DEVELOPMENT.md) · [Release build](docs/RELEASING.md) ·
+[Development](docs/DEVELOPMENT.md) · [Benchmarks](docs/BENCHMARKS.md) · [Release build](docs/RELEASING.md) ·
 [Third-party notices](LICENSES.txt) · [Report a security issue](SECURITY.md)

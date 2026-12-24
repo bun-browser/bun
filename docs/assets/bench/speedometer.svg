@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="332" viewBox="0 0 880 332" role="img" aria-label="Speedometer 3.1" font-family="'Rubik', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif">
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#131622"/><stop offset="0.55" stop-color="#11131c"/><stop offset="1" stop-color="#10121a"/></linearGradient>
+<radialGradient id="glow" cx="0.5" cy="0" r="0.9"><stop offset="0" stop-color="#9db8ff" stop-opacity="0.13"/><stop offset="1" stop-color="#9db8ff" stop-opacity="0"/></radialGradient>
+<linearGradient id="bun" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#7f9ff5"/><stop offset="1" stop-color="#9db8ff"/></linearGradient>
+</defs>
+<rect x="0.5" y="0.5" width="879" height="331" rx="18" fill="url(#bg)" stroke="#343b56"/>
+<rect x="0.5" y="0.5" width="879" height="331" rx="18" fill="url(#glow)"/>
+<text x="40" y="50" font-size="22" font-weight="600" fill="#e8eaf2">Speedometer 3.1</text>
+<text x="40" y="74" font-size="14" fill="#858ca3">Score. Higher is better.</text>
+<text x="40" y="115.0" font-size="16" font-weight="600" fill="#e8eaf2">Bun</text>
+<rect x="160" y="96" width="570" height="28" rx="14.0" fill="#1d2030"/>
+<rect x="160" y="96" width="570.0" height="28" rx="14.0" fill="url(#bun)" opacity="1"/>
+<text x="744" y="115.0" font-size="15" font-weight="600" fill="#9db8ff">15.6</text>
+<text x="40" y="163.0" font-size="16" font-weight="500" fill="#b9bfd2">Chrome</text>
+<rect x="160" y="144" width="570" height="28" rx="14.0" fill="#1d2030"/>
+<rect x="160" y="144" width="551.7" height="28" rx="14.0" fill="#4a5273" opacity="1"/>
+<text x="744" y="163.0" font-size="15" font-weight="500" fill="#b9bfd2">15.1</text>
+<text x="40" y="211.0" font-size="16" font-weight="500" fill="#b9bfd2">Firefox</text>
+<rect x="160" y="192" width="570" height="28" rx="14.0" fill="#1d2030"/>
+<rect x="160" y="192" width="420.2" height="28" rx="14.0" fill="#4a5273" opacity="1"/>
+<text x="744" y="211.0" font-size="15" font-weight="500" fill="#b9bfd2">11.5</text>
+<text x="40" y="259.0" font-size="16" font-weight="500" fill="#b9bfd2">Zen</text>
+<rect x="160" y="240" width="570" height="28" rx="14.0" fill="#1d2030"/>
+<rect x="160" y="240" width="423.8" height="28" rx="14.0" fill="#4a5273" opacity="1"/>
+<text x="744" y="259.0" font-size="15" font-weight="500" fill="#b9bfd2">11.6</text>
+<text x="40" y="306" font-size="12.5" fill="#858ca3">One run, ±1.0 to ±1.5 points. Bun on Windows and Chrome share the Chromium engine.</text>
+</svg>
