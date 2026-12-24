@@ -404,8 +404,7 @@ async fn refresh_lists(state: Signal<State>) -> Result<()> {
     }
     desktop
         .pages
-        .policy
-        .update(&ui.settings, desktop.db.extra_lists(&ui.settings)?, true);
+        .update_policy(&ui.settings, desktop.db.extra_lists(&ui.settings)?, true);
     Ok(())
 }
 

@@ -44,7 +44,7 @@
 <td width="33%" align="center" valign="top">
   <img src="docs/assets/icons/shield.svg" width="48" alt=""><br>
   <b>Built-in Shield</b><br><br>
-  <sub>Block ads and trackers with six filter lists or pick individual elements to hide.</sub>
+  <sub>Block ads and trackers with seven filter lists or pick individual elements to hide.</sub>
 </td>
 <td width="33%" align="center" valign="top">
   <img src="docs/assets/icons/tor.svg" width="48" alt=""><br>
@@ -204,9 +204,11 @@ read pages and execute JavaScript.** Prefer stdio on shared machines.
 - `Ctrl+,` opens settings. Choose the search engine, language, accent, surface,
   top tabs or a left/right sidebar. Search across sections by setting, hint or
   keyword. Escape clears a search before closing the panel.
-- Shield includes six filter lists built into the browser. In **Privacy &
+- Shield includes seven filter lists built into the browser. In **Privacy &
   Security**, you can add HTTPS lists. Refresh updates only the lists you
   added and enabled. `Ctrl+Shift+E` selects an element to hide.
+  On Windows, Shield also blocks automatic pop-ups. If a site needs one,
+  pause Shield for that site and try again.
   Pin Shield in **Widgets** to move the blocked request count from the menu
   to the tab bar or sidebar.
 - **Help & Guide** opens a single page with links to all 15 topics, including

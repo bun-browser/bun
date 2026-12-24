@@ -5,22 +5,21 @@ mod lists;
 fn compile_filters() {
     // Keep expensive parsing off the end user's device. A separate packed
     // engine per list makes changing the active lists immediate.
-    use adblock::{lists::ParseOptions, Engine, FilterSet};
     println!("cargo:rerun-if-changed=lists.rs");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let mut index = String::from("&[");
     for (name, _) in lists::LISTS {
         let path = format!("../../lists/{name}");
         println!("cargo:rerun-if-changed={path}");
-        let mut rules = FilterSet::new(false);
-        rules.add_filter_list(
-            std::fs::read_to_string(path).unwrap(),
-            ParseOptions::default(),
-        );
-        let data = Engine::new_with_filter_set(rules).serialize();
+        let text = std::fs::read_to_string(path).unwrap();
+        let (engine, generic) = lists::compile([text.as_str()]);
+        let data = engine.serialize();
         let packed = miniz_oxide::deflate::compress_to_vec(&data, 6);
         std::fs::write(out.join(format!("{name}.deflate")), packed).unwrap();
-        index.push_str(&format!("include_bytes!(\"{name}.deflate\"),"));
+        std::fs::write(out.join(format!("{name}.css")), generic).unwrap();
+        index.push_str(&format!(
+            "(include_bytes!(\"{name}.deflate\"),include_str!(\"{name}.css\")),"
+        ));
     }
     index.push(']');
     std::fs::write(out.join("filters.rs"), index).unwrap();

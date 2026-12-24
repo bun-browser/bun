@@ -228,6 +228,11 @@ fn shield_filters_per_site_and_keeps_custom_rules_out_of_chrome() {
     assert!(shield.selectors("bun://newtab").is_empty());
     let script = "https://example.org/ads/cbr.js";
     assert!(shield.blocks(script, page, "script"));
+    assert!(shield.blocks(
+        "http://127.0.0.1:8080/topad.html",
+        "http://127.0.0.1:8080/page",
+        "subdocument"
+    ));
     let allow = Shield::new(&settings, &["@@/ads/cbr.js$script"]);
     assert!(!allow.blocks(script, page, "script"));
     let disabled = Shield::new(
@@ -238,4 +243,111 @@ fn shield_filters_per_site_and_keeps_custom_rules_out_of_chrome() {
         &[],
     );
     assert!(!disabled.blocks(script, page, "script"));
+}
+
+#[test]
+fn shield_respects_site_and_list_exceptions_for_generic_ads() {
+    let settings = Settings {
+        custom_filters: "##.custom-slot\n##.custom-wrap > a\n~except.test##.other-slot\n\
+                         ~except.test,~also.test##div[data-custom-ad]\n\
+                         ~except.test,only.test##.scoped-slot\n\
+                         except.test#@#.ad-slot\nexcept.test#@##ad_banner\n\
+                         @@||specific.test^$generichide\nspecific.test##.only-here"
+            .into(),
+        disabled_sites: vec!["paused.test".into()],
+        ..Default::default()
+    };
+    let shield = Shield::new(&settings, &[]);
+    let hidden = shield.selectors("https://news.test/");
+    for selector in [
+        ".ad-slot",
+        "#ad_banner",
+        ".custom-slot",
+        ".custom-wrap > a",
+        ".other-slot",
+        "div[data-custom-ad]",
+        "[data-ad-name]",
+    ] {
+        assert!(hidden.iter().any(|s| s == selector), "missing {selector}");
+    }
+    assert!(!hidden.iter().any(|s| s == ".scoped-slot"));
+    let excepted = shield.selectors("https://except.test/");
+    assert!(!excepted.iter().any(|s| matches!(
+        s.as_str(),
+        ".ad-slot" | "#ad_banner" | ".other-slot" | "div[data-custom-ad]"
+    )));
+    assert!(!shield
+        .selectors("https://also.test/")
+        .iter()
+        .any(|s| s == "div[data-custom-ad]"));
+    let specific = shield.selectors("https://specific.test/");
+    assert_eq!(specific, [".only-here"]);
+    assert!(shield.selectors("https://paused.test/").is_empty());
+    let disabled = Shield::new(
+        &Settings {
+            disabled_lists: vec!["easylist.txt".into()],
+            ..settings
+        },
+        &[],
+    );
+    let hidden = disabled.selectors("https://news.test/");
+    assert!(!hidden.iter().any(|s| s == ".ad-slot"));
+    assert!(hidden.iter().any(|s| s == ".custom-slot"));
+}
+
+#[test]
+fn shield_filters_ad_scripts_without_blocking_the_rest_of_the_host() {
+    let page = "https://news.test/";
+    let shield = Shield::new(&Settings::default(), &[]);
+    for url in [
+        "https://yandex.ru/ads/system/context.js",
+        "https://yastatic.net/pcode/adfox/loader.js",
+        "https://ad.adriver.ru/cgi-bin/erle.cgi?sid=123",
+        "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+    ] {
+        assert!(shield.blocks(url, page, "script"), "missed {url}");
+    }
+    assert!(!shield.blocks("https://yandex.ru/maps/api.js", page, "script"));
+    assert!(!shield.blocks("https://yastatic.net/jquery.js", page, "script"));
+    let auction = "https://yandex.ru/an/rtb/123";
+    assert!(shield.blocks(auction, page, "xmlhttprequest"));
+    let disabled = Shield::new(
+        &Settings {
+            disabled_lists: vec!["bun-filters.txt".into()],
+            ..Default::default()
+        },
+        &[],
+    );
+    assert!(!disabled.blocks(auction, page, "xmlhttprequest"));
+    // EasyList disables generic hiding on www.youtube.com. Domain-specific
+    // video filters must still work, while the plain AdSense rule stays off.
+    let general = shield.selectors(page);
+    let adsense = "ins.adsbygoogle:not([data-ad-client]):not([data-ad-slot])";
+    assert!(general.iter().any(|s| s == adsense));
+    let video = shield.selectors("https://www.youtube.com/watch?v=example");
+    assert!(!video.iter().any(|s| s == adsense));
+    for selector in [
+        "ytd-ad-slot-renderer",
+        "ytd-promoted-video-renderer",
+        ".ytp-ad-overlay-container",
+        "#masthead-ad",
+    ] {
+        assert!(video.iter().any(|s| s == selector), "missing {selector}");
+    }
+    assert!(!general.iter().any(|s| s == ".ytp-ad-overlay-container"));
+}
+
+#[test]
+fn shield_checks_popup_rules_only_for_new_windows() {
+    let page = "https://news.test/";
+    let popup = "https://example.test/ad/window.php?slot=1";
+    let shield = Shield::new(&Settings::default(), &["/promo$popup,domain=news.test"]);
+    assert!(shield.blocks(popup, page, "popup"));
+    assert!(!shield.blocks(popup, page, "document"));
+    assert!(shield.blocks("https://example.test/promo", page, "popup"));
+    assert!(!shield.blocks("https://example.test/promo", "https://other.test/", "popup"));
+    assert!(!shield.blocks("https://example.test/promo", page, "script"));
+    assert!(!shield.blocks("https://example.test/article", page, "popup"));
+    let allowed = Shield::new(&Settings::default(), &["@@/ad/window.php?$popup"]);
+    assert!(!allowed.blocks(popup, page, "popup"));
 }

@@ -1,0 +1,34 @@
+! Title: Bun filters
+! Yandex Advertising Network and AdFox
+||yandex.ru/an/rtb/
+||yandex.ru/an/context.js$script
+||yandex.net/ads/system/$script
+||yandex.ru/ads/system/$xmlhttprequest
+||yastatic.net/pcode/adfox/$script
+||an.yandex.ru^$popup
+||adfox.ru^$popup,third-party
+||ad.adriver.ru^$popup
+##[id^="yandex_rtb_"]
+##[id^="yandex_ad_"]
+##[id^="adfox_"]
+##[data-adfox-id]
+##[data-ya-ad-type]
+! Inline banner and video companion slots
+##.ad-banner
+###ad-banner
+##.ad-container
+##.advertisement
+! EasyList handles data-ad-client and data-ad-slot with site exceptions.
+##ins.adsbygoogle:not([data-ad-client]):not([data-ad-slot])
+youtube.com###masthead-ad
+youtube.com###player-ads
+youtube.com##.ytp-ad-overlay-container
+youtube.com##ytd-ad-slot-renderer
+youtube.com##ytd-in-feed-ad-layout-renderer
+youtube.com##ytd-promoted-video-renderer
+youtube.com##ytd-promoted-sparkles-web-renderer
+youtube.com##ytd-display-ad-renderer
+youtube.com##ytd-companion-slot-renderer
+youtube.com##ytd-action-companion-ad-renderer
+youtube.com##ytm-promoted-sparkles-web-renderer
+youtube.com##ytm-companion-ad-renderer

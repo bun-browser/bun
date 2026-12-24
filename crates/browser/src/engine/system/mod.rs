@@ -15,7 +15,7 @@ use std::{
     rc::Rc,
     sync::{Arc, Mutex},
 };
-use wry::{NewWindowResponse, PageLoadEvent, WebContext, WebView, WebViewBuilder};
+use wry::{PageLoadEvent, WebContext, WebView, WebViewBuilder};
 
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
@@ -137,6 +137,26 @@ impl PageProfile {
             policy,
             proxy,
         })
+    }
+
+    pub fn update_policy(
+        &self,
+        settings: &bun_core::settings::Settings,
+        extra: Vec<String>,
+        force: bool,
+    ) {
+        if !self.policy.update(settings, extra, force) {
+            return;
+        }
+        // Change just Shield's stylesheet, without reloading pages, replaying
+        // extension scripts or waking suspended tabs in other windows.
+        for page in self.live.borrow().iter().filter_map(std::rc::Weak::upgrade) {
+            let Ok(url) = page.web.url() else { continue };
+            if let Ok(url) = web_url(&url) {
+                let script = self.policy.read().cosmetic_script(&url);
+                let _ = page.web.evaluate_script(&script);
+            }
+        }
     }
 
     /// Ask one live document per origin, across all windows. Do not visit
@@ -337,7 +357,7 @@ impl PageProfile {
         context: &'a mut Option<WebContext>,
         area: Rect,
         target: impl Fn() -> Option<(ViewId, Events)> + Clone + 'static,
-        opened: impl Fn(String) + Send + Sync + 'static,
+        #[cfg(not(windows))] opened: tokio::sync::mpsc::Sender<String>,
         count: Arc<AtomicUsize>,
     ) -> WebViewBuilder<'a> {
         let context = context.get_or_insert_with(|| {
@@ -380,6 +400,26 @@ impl PageProfile {
             builder.with_additional_browser_args(&args)
         };
         let titles = target.clone();
+        // WebView2 supplies the user gesture and opener in its native handler.
+        #[cfg(not(windows))]
+        let (builder, committed) = {
+            let opener = Arc::new(Mutex::new(String::new()));
+            let committed = opener.clone();
+            let policy = self.policy.clone();
+            let blocked = count.clone();
+            let builder = builder.with_new_window_req_handler(move |url, _| {
+                if let Ok(url) = web_url(&url) {
+                    let page = opener.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    if policy.read().blocks(&url, &page, "popup") {
+                        blocked.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        let _ = opened.try_send(url);
+                    }
+                }
+                wry::NewWindowResponse::Deny
+            });
+            (builder, committed)
+        };
         builder
             .with_document_title_changed_handler(move |title| {
                 if let Some((view, events)) = titles() {
@@ -395,6 +435,10 @@ impl PageProfile {
                 };
                 let _ = events.send(match event {
                     PageLoadEvent::Started => {
+                        #[cfg(not(windows))]
+                        {
+                            *committed.lock().unwrap_or_else(|e| e.into_inner()) = url.clone();
+                        }
                         count.store(0, Ordering::Relaxed);
                         Event::Started(view, url)
                     }
@@ -405,12 +449,6 @@ impl PageProfile {
                     #[cfg(target_os = "macos")]
                     PageLoadEvent::Finished => Event::Loaded(view, url),
                 });
-            })
-            .with_new_window_req_handler(move |url, _| {
-                if let Ok(url) = web_url(&url) {
-                    opened(url);
-                }
-                NewWindowResponse::Deny
             })
     }
 }
@@ -424,9 +462,7 @@ impl Renderer for SystemRenderer {
             .try_borrow_mut()
             .context("another page is opening")?;
         #[cfg(windows)]
-        let first = self
-            .parent
-            .take_first(view, &self.events, &self.opened, area);
+        let first = self.parent.take_first(view, &self.events, area);
         #[cfg(windows)]
         let (first, blocked) = match first {
             Some((web, count)) => (Some(web), count),
@@ -435,14 +471,12 @@ impl Renderer for SystemRenderer {
         #[cfg(not(windows))]
         let blocked = Arc::new(AtomicUsize::new(0));
         let events = self.events.clone();
-        let opened = self.opened.clone();
         let builder = profile.page_builder(
             &mut context,
             area,
             move || Some((view, events.clone())),
-            move |url| {
-                let _ = opened.try_send(url);
-            },
+            #[cfg(not(windows))]
+            self.opened.clone(),
             blocked.clone(),
         );
         #[cfg(target_os = "macos")]
@@ -485,6 +519,13 @@ impl Renderer for SystemRenderer {
             profile.policy.clone(),
             #[cfg(target_os = "linux")]
             &profile.linux,
+            blocked.clone(),
+        )?;
+        #[cfg(windows)]
+        platform::handle_popups(
+            &web,
+            self.opened.clone(),
+            profile.policy.clone(),
             blocked.clone(),
         )?;
         (self.setup)(&web, view);

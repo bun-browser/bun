@@ -17,6 +17,7 @@ extern "C" {
     fn webkit_web_page_get_uri(page: Object) -> *const c_char;
     fn webkit_web_page_get_id(page: Object) -> u64;
     fn webkit_uri_request_get_uri(request: Object) -> *const c_char;
+    fn webkit_uri_request_get_http_method(request: Object) -> *const c_char;
     fn webkit_uri_request_get_http_headers(request: Object) -> Object;
 }
 
@@ -111,7 +112,13 @@ unsafe extern "C" fn request(page: Object, req: Object, _: Object, _: Object) ->
             dest = CStr::from_ptr(value).to_bytes();
         }
     }
-    let Ok([deny, dnt]) = decide(webkit_web_page_get_id(page), [url, site, dest]) else {
+    let method = webkit_uri_request_get_http_method(req);
+    let method = if method.is_null() {
+        b"GET".as_slice()
+    } else {
+        CStr::from_ptr(method).to_bytes()
+    };
+    let Ok([deny, dnt]) = decide(webkit_web_page_get_id(page), [url, site, dest, method]) else {
         return 1;
     };
     if dnt == 1 && !headers.is_null() {
@@ -122,7 +129,7 @@ unsafe extern "C" fn request(page: Object, req: Object, _: Object, _: Object) ->
     c_int::from(deny != 0)
 }
 
-fn decide(page: u64, fields: [&[u8]; 3]) -> io::Result<[u8; 2]> {
+fn decide(page: u64, fields: [&[u8]; 4]) -> io::Result<[u8; 2]> {
     let path = SOCKET.get().ok_or(io::ErrorKind::NotConnected)?;
     let mut packet = page.to_be_bytes().to_vec();
     for field in fields {

@@ -79,10 +79,12 @@ async fn decide(mut socket: UnixStream, policy: &Policy, counts: &Counters) -> R
     let url = field(&mut socket).await?;
     let source = field(&mut socket).await?;
     let dest = field(&mut socket).await?;
+    let method = field(&mut socket).await?;
     let kind = match dest.as_str() {
         "document" => "document",
         "iframe" | "frame" => "subdocument",
-        "script" | "worker" | "sharedworker" => "script",
+        "script" | "worker" | "sharedworker" | "serviceworker" => "script",
+        "object" | "embed" => "object",
         "image" => "image",
         "font" => "font",
         "style" => "stylesheet",
@@ -105,7 +107,7 @@ async fn decide(mut socket: UnixStream, policy: &Policy, counts: &Counters) -> R
     let (deny, dnt) = {
         let rules = policy.read();
         (
-            kind != "document" && rules.blocks(&url, &source, kind),
+            rules.blocks_request(&url, &source, kind, &method),
             rules.dnt(),
         )
     };

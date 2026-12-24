@@ -74,7 +74,7 @@ impl State {
         #[cfg(target_os = "linux")]
         self.tabs
             .restrict_cookies(self.settings.block_third_party_cookies);
-        self.desktop.pages.policy.update(
+        self.desktop.pages.update_policy(
             &self.settings,
             self.desktop
                 .db

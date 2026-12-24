@@ -7,7 +7,8 @@ use dioxus_desktop::{
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, CapturePreviewCompletedHandler,
     FaviconChangedEventHandler, GetFaviconCompletedHandler, Microsoft::Web::WebView2::Win32::*,
-    NavigationCompletedEventHandler, PermissionRequestedEventHandler, SourceChangedEventHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, SourceChangedEventHandler,
     WebResourceRequestedEventHandler,
 };
 use windows::{
@@ -101,7 +102,29 @@ pub(super) fn build<'a>(
         }
         use windows::core::w;
         let environment = web.environment();
-        core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
+        // WebView2 labels frames and top-level loads alike as DOCUMENT. Remember
+        // the top-level target (including redirects) before its request arrives.
+        let main_url = Rc::new(RefCell::new(String::new()));
+        let navigating = main_url.clone();
+        core.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut raw = PWSTR::null();
+                args.Uri(&mut raw)?;
+                navigating.replace(take_pwstr(raw));
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        if let Ok(core) = core.cast::<ICoreWebView2_22>() {
+            core.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                w!("*"),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT,
+            )?;
+        } else {
+            core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
+        }
         core.add_WebResourceRequested(
             &WebResourceRequestedEventHandler::create(Box::new(move |source, args| {
                 let (Some(source), Some(args)) = (source, args) else {
@@ -111,7 +134,11 @@ pub(super) fn build<'a>(
                 let mut raw = PWSTR::null();
                 request.Uri(&mut raw)?;
                 let url = take_pwstr(raw);
-                if !(url.starts_with("https://") || url.starts_with("http://")) {
+                if !(url.starts_with("https://")
+                    || url.starts_with("http://")
+                    || url.starts_with("wss://")
+                    || url.starts_with("ws://"))
+                {
                     return Ok(());
                 }
                 let mut raw = PWSTR::null();
@@ -120,6 +147,11 @@ pub(super) fn build<'a>(
                 let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
                 args.ResourceContext(&mut context)?;
                 let kind = match context {
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
+                        if url.split('#').next() != main_url.borrow().split('#').next() =>
+                    {
+                        "subdocument"
+                    }
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT => "document",
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT => "script",
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE => "image",
@@ -127,13 +159,17 @@ pub(super) fn build<'a>(
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT => "font",
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA => "media",
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST
+                    | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_EVENT_SOURCE
                     | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH => "xmlhttprequest",
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET => "websocket",
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING => "ping",
                     _ => "other",
                 };
+                let mut raw = PWSTR::null();
+                request.Method(&mut raw)?;
+                let method = take_pwstr(raw);
                 let rules = policy.read();
-                if kind != "document" && rules.blocks(&url, &page, kind) {
+                if rules.blocks_request(&url, &page, kind, &method) {
                     let denied = environment.CreateWebResourceResponse(
                         None,
                         403,
@@ -227,6 +263,46 @@ pub(super) fn build<'a>(
     }
     deny_permissions(&web)?;
     Ok(web)
+}
+
+// Wry's new-window callback omits IsUserInitiated. Handle the request on
+// the WebView thread, sending allowed destinations to the normal tab queue.
+pub(super) fn handle_popups(
+    web: &WebView,
+    opened: tokio::sync::mpsc::Sender<String>,
+    policy: Policy,
+    blocked: Arc<AtomicUsize>,
+) -> Result<()> {
+    // SAFETY: the WebView and event arguments stay on their creating STA.
+    unsafe {
+        let mut token = 0;
+        web.webview().add_NewWindowRequested(
+            &NewWindowRequestedEventHandler::create(Box::new(move |source, args| {
+                let (Some(source), Some(args)) = (source, args) else {
+                    return Ok(());
+                };
+                args.SetHandled(true)?;
+                let mut raw = PWSTR::null();
+                args.Uri(&mut raw)?;
+                let Ok(url) = web_url(&take_pwstr(raw)) else {
+                    return Ok(());
+                };
+                let mut raw = PWSTR::null();
+                source.Source(&mut raw)?;
+                let page = take_pwstr(raw);
+                let mut user = BOOL::default();
+                args.IsUserInitiated(&mut user)?;
+                if policy.read().blocks_popup(&url, &page, user.as_bool()) {
+                    blocked.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    let _ = opened.try_send(url);
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn popup<'a>(parent: &'a Parent, builder: WebViewBuilder<'a>) -> Result<WebView> {

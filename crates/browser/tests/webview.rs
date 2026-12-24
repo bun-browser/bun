@@ -432,21 +432,49 @@ async fn request_policy_is_enforced_on_the_first_navigation() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = Router::new()
-        .route("/page", get(|| async { Html(
-            "<!doctype html><title>Policy</title><script src=\"/ads/cbr.js\"></script><script src=\"/bun-deny.js\"></script><script src=\"/bun-allow.js\"></script><p id=\"loaded\">Ready</p>"
-        )}))
-        .fallback(get(move |uri:axum::http::Uri, headers:HeaderMap| {
-            let requests=requests.clone();
-            async move {
-                requests.lock().unwrap().push((uri.path().to_owned(),headers));
-                ([("content-type","text/javascript")],"window.fromServer = true;")
-            }
-        }));
+        .route(
+            "/page",
+            get(|| async {
+                Html(
+                    r#"<!doctype html><title>Policy</title>
+            <script src="/ads/cbr.js"></script><script src="/bun-deny.js"></script>
+            <script src="/bun-allow.js"></script><iframe src="/topad.html"></iframe>
+            <iframe src="/article"></iframe><p>Ready</p>
+            <script>
+            Promise.allSettled([fetch('/offer?read'), fetch('/offer?submit',{method:'POST'})])
+              .then(()=>document.querySelector('p').id='loaded');
+            </script>"#,
+                )
+            }),
+        )
+        .route(
+            "/article",
+            get(|| async {
+                Html(
+                    r#"<!doctype html><script src="/bun-deny.js?frame"></script>
+            <script src="/frame-allow.js"></script>"#,
+                )
+            }),
+        )
+        .fallback(axum::routing::any(
+            move |uri: axum::http::Uri, headers: HeaderMap| {
+                let requests = requests.clone();
+                async move {
+                    requests.lock().unwrap().push((uri.to_string(), headers));
+                    let mime = if uri.path().ends_with(".html") {
+                        "text/html"
+                    } else {
+                        "text/javascript"
+                    };
+                    ([("content-type", mime)], "window.fromServer = true;")
+                }
+            },
+        ));
     tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
     let dir = tempfile::tempdir().unwrap();
     let db = Profile::open(dir.path()).unwrap();
     db.save_settings(&Settings {
-        custom_filters: "/bun-deny.js$script".into(),
+        custom_filters: "/bun-deny.js$script\n/offer?$xhr,method=post".into(),
         send_dnt: true,
         ..Default::default()
     })
@@ -456,6 +484,12 @@ async fn request_policy_is_enforced_on_the_first_navigation() {
         .text("open_url", json!({"url":format!("{base}/page")}))
         .await;
     client.text("wait_for", json!({"selector":"#loaded"})).await;
+    client
+        .text(
+            "open_url",
+            json!({"url":format!("{base}/topad.html?direct#content")}),
+        )
+        .await;
     client.finish().await;
     let requests = seen.lock().unwrap();
     assert!(
@@ -463,15 +497,141 @@ async fn request_policy_is_enforced_on_the_first_navigation() {
         "EasyList was not active when the first document loaded"
     );
     assert!(
-        !requests.iter().any(|(path, _)| path == "/bun-deny.js"),
+        !requests
+            .iter()
+            .any(|(path, _)| path.starts_with("/bun-deny.js")),
         "blocked script reached origin"
     );
+    assert!(
+        !requests.iter().any(|(path, _)| path == "/topad.html"),
+        "EasyList subdocument rule missed an advertising frame"
+    );
+    assert!(requests
+        .iter()
+        .any(|(path, _)| path == "/topad.html?direct"));
+    assert!(requests.iter().any(|(path, _)| path == "/frame-allow.js"));
+    assert!(requests.iter().any(|(path, _)| path == "/offer?read"));
+    assert!(!requests.iter().any(|(path, _)| path == "/offer?submit"));
     let (_, headers) = requests
         .iter()
         .find(|(path, _)| path == "/bun-allow.js")
         .expect("allowed script was lost");
     assert_eq!(headers.get("DNT").unwrap(), "1");
     assert_eq!(headers.get("Sec-GPC").unwrap(), "1");
+}
+
+#[tokio::test]
+async fn shield_hides_inline_and_late_ads_in_pages_and_frames() {
+    // EasyList disables generic hiding on 127.0.0.1 and localhost.
+    let listener = TcpListener::bind("127.0.0.2:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let server = Router::new()
+        .route("/", get(|| async { Html(
+            r#"<!doctype html><meta http-equiv="Content-Security-Policy" content="style-src 'none'">
+            <script>history.replaceState(null, '', '/feed')</script>
+            <main>Article</main><div class="ad-slot">Banner</div><div id="ad_banner">Banner</div>
+            <div class="ad-wrapper">Allowed</div><div data-ad-name="side">Sidebar</div>
+            <ins class="adsbygoogle">AdSense</ins><ins class="adsbygoogle" data-ad-slot="123">Allowed slot</ins>
+            <div id="yandex_rtb_R-A-1234-1">RTB</div><div id="adfox_12345">AdFox</div>
+            <iframe src="/article"></iframe>"#
+        )}))
+        .route("/article", get(|| async { Html(
+            r#"<!doctype html><p>Text</p><div class="ad-unit">Frame ad</div>"#
+        )}));
+    tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    bun_browser::profile::Profile::open(dir.path())
+        .unwrap()
+        .save_settings(&bun_core::settings::Settings {
+            custom_filters:
+                "127.0.0.2#@#.ad-wrapper\n127.0.0.2#@#ins.adsbygoogle[data-ad-slot]\n##.custom-slot"
+                    .into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut client = Client::with_profile(Some(dir.path())).await;
+    client.text("open_url", json!({"url":url})).await;
+    let visible = client
+        .text("execute_js", json!({"expression":r#"(()=>{
+            const late=document.createElement('div');
+            late.className='ad-leaderboard'; late.textContent='Late'; document.body.append(late);
+            const custom=document.createElement('div');
+            custom.className='custom-slot'; custom.textContent='Custom'; document.body.append(custom);
+            const frame=document.querySelector('iframe').contentDocument;
+            return [...document.querySelectorAll('main,div,ins'), ...frame.querySelectorAll('p,div')]
+                .filter(el=>el.getClientRects().length).map(el=>el.textContent).join(',');
+        })()"#}))
+        .await;
+    client.finish().await;
+    assert_eq!(visible, "Article,Allowed,Allowed slot,Text");
+}
+
+#[tokio::test]
+#[cfg(windows)]
+async fn shield_drops_ad_popups_and_keeps_regular_links() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (sent, mut reached) = tokio::sync::mpsc::channel(4);
+    let server = Router::new()
+        .route(
+            "/",
+            get(|| async {
+                Html(
+                    r#"<!doctype html><script>
+                        window.open('/ad/window.php?slot=1');
+                        window.open('/pop');
+                    </script>
+            <a id="link" href="/article" target="_blank">Article</a>"#,
+                )
+            }),
+        )
+        .fallback(get(move |uri: axum::http::Uri| {
+            let sent = sent.clone();
+            async move {
+                if uri.path() != "/favicon.ico" {
+                    let _ = sent.send(uri.path().to_owned()).await;
+                }
+                Html("<!doctype html><p>Article</p>")
+            }
+        }));
+    tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+    let mut client = Client::start().await;
+    let tab = client.tabs().await[0]["id"].clone();
+    client
+        .text("open_url", json!({"url":format!("{base}/")}))
+        .await;
+    client
+        .text("click", json!({"tab_id":tab,"selector":"#link"}))
+        .await;
+    let destination = timeout(Duration::from_secs(10), reached.recv())
+        .await
+        .unwrap();
+    let tabs = client.tabs().await;
+    client.finish().await;
+    assert_eq!(destination.as_deref(), Some("/article"));
+    assert_eq!(tabs.len(), 2, "{tabs:?}");
+
+    // Pausing Shield for the opener must also allow its automatic windows.
+    let dir = tempfile::tempdir().unwrap();
+    bun_browser::profile::Profile::open(dir.path())
+        .unwrap()
+        .save_settings(&bun_core::settings::Settings {
+            disabled_sites: vec!["127.0.0.1".into()],
+            ..Default::default()
+        })
+        .unwrap();
+    let mut client = Client::with_profile(Some(dir.path())).await;
+    client
+        .text("open_url", json!({"url":format!("{base}/")}))
+        .await;
+    let destination = timeout(Duration::from_secs(10), reached.recv())
+        .await
+        .unwrap();
+    client.finish().await;
+    assert!(matches!(
+        destination.as_deref(),
+        Some("/ad/window.php" | "/pop")
+    ));
 }
 
 #[tokio::test]

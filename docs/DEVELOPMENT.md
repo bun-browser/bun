@@ -176,7 +176,8 @@ The desktop process uses two Tokio workers for asynchronous I/O. The WebView
 runtime manages its own processes. A restored session initially keeps just
 the tab metadata. Opening a page creates the first content WebView and
 starts unpacking the enabled Shield lists. The [build script](../crates/browser/build.rs)
-compiles and compresses the six [bundled lists](../lists) separately. Updating
+compiles the seven [bundled lists](../lists) separately, packing network rules
+and keeping validated generic selectors for the page stylesheet. Updating
 these copies requires a new build. The [refresh action](../crates/browser/src/ui/settings.rs)
 fetches only enabled, user-added HTTPS lists. Tabs and windows reuse the
 in-memory filtering engine. Only the selected language catalogues are parsed.
@@ -294,9 +295,13 @@ to create an independent profile on the same machine.
 
 ## Feature boundaries
 
-- Windows and Linux use different native request hooks. Shield implements
-  network blocking, exceptions and cosmetic selectors. It does not implement
-  the entire uBlock scripting, redirect or procedural filtering model. See
+- Windows and Linux use different native request hooks. Shield checks frame
+  loads and ad popups separately from direct navigation. WebView2 also reports
+  whether the user initiated a popup. Shield blocks automatic windows on
+  Windows unless an exception applies. Cosmetic selectors cover the page and
+  same-origin frames, including elements added later. Changes to Shield update
+  the styles of open pages. Reload to retry blocked requests. Support for
+  uBlock scripts, redirects and procedural filters is limited. See
   [network and privacy details](../SECURITY.md).
 - DoH and [Tor routing](#tor-routing) take effect when Bun restarts. They
   are mutually exclusive. Both are off by default.

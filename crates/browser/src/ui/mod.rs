@@ -487,7 +487,11 @@ impl State {
                     self.check_picker(id, deadline);
                 }
             }
-            Event::Started(id, url) => self.tabs.started(id, url),
+            Event::Started(id, url) => {
+                let script = self.desktop.pages.policy.read().cosmetic_script(&url);
+                self.tabs.inject(id, &script);
+                self.tabs.started(id, url);
+            }
             Event::Favicon(id, url, png) => {
                 if let Some(icon) = self.tabs.favicon(id, &url, &png) {
                     if let Some(mark) = self.bookmarks.items.iter_mut().find(|m| m.url == url) {
@@ -520,7 +524,7 @@ impl State {
                             }
                         });
                     }
-                    self.apply_page_rules(id, &url);
+                    self.apply_extensions(id, &url);
                     self.notify(Change::History);
                     self.save_window()?;
                 }

@@ -1,6 +1,5 @@
 use super::*;
 use std::cell::{Cell, OnceCell};
-use std::sync::OnceLock;
 use windows::Win32::{
     Foundation::HWND,
     UI::WindowsAndMessaging::{KillTimer, SetTimer},
@@ -56,12 +55,11 @@ pub(super) fn take(window: &Arc<Window>) -> Option<FirstPage> {
     Arc::ptr_eq(&parent, window).then_some(page)
 }
 
-// Wry needs the callbacks at construction. The tab identity and senders
-// arrive after session restore. Only window.open runs off the GUI thread.
+// Wry needs the callbacks at construction. The tab identity and event
+// sender arrive after session restore.
 pub(super) struct FirstPage {
     web: WebView,
     target: Rc<OnceCell<(ViewId, Events)>>,
-    opened: Arc<OnceLock<tokio::sync::mpsc::Sender<String>>>,
     blocked: Arc<AtomicUsize>,
 }
 
@@ -77,9 +75,7 @@ impl PageProfile {
 
     fn first_page(&self, window: &Window) -> Result<FirstPage> {
         let target = Rc::new(OnceCell::new());
-        let opened = Arc::new(OnceLock::<tokio::sync::mpsc::Sender<String>>::new());
         let events = target.clone();
-        let urls = opened.clone();
         let blocked = Arc::new(AtomicUsize::new(0));
         let mut context = self.context.try_borrow_mut()?;
         let web = self
@@ -87,11 +83,6 @@ impl PageProfile {
                 &mut context,
                 Rect::new(0, 0, 1, 1),
                 move || events.get().cloned(),
-                move |url| {
-                    if let Some(sender) = urls.get() {
-                        let _ = sender.try_send(url);
-                    }
-                },
                 blocked.clone(),
             )
             .with_visible(false)
@@ -100,7 +91,6 @@ impl PageProfile {
         Ok(FirstPage {
             web,
             target,
-            opened,
             blocked,
         })
     }
@@ -111,12 +101,10 @@ impl Parent {
         &self,
         view: ViewId,
         events: &Events,
-        opened: &tokio::sync::mpsc::Sender<String>,
         area: Rect,
     ) -> Option<(WebView, Arc<AtomicUsize>)> {
         let first = self.first.take()?;
         first.target.set((view, events.clone())).ok()?;
-        first.opened.set(opened.clone()).ok()?;
         first.web.set_bounds(bounds(area)).ok()?;
         first.web.set_visible(true).ok()?;
         Some((first.web, first.blocked))

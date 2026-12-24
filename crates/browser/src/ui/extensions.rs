@@ -631,13 +631,9 @@ impl State {
         }
     }
 
-    pub fn apply_page_rules(&self, id: ViewId, url: &str) {
+    pub fn apply_extensions(&self, id: ViewId, url: &str) {
         let Ok(page) = Url::parse(url) else { return };
-        let selectors = self.desktop.pages.policy.read().selectors(url);
-        let mut css = selectors
-            .into_iter()
-            .map(|s| format!("{s}{{display:none!important}}\n"))
-            .collect::<String>();
+        let mut css = String::new();
         let mut code = String::new();
         for ext in self.extensions.iter().filter(|e| {
             e.enabled && self.extension_revision == self.desktop.extension_revision.get()

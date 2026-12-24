@@ -946,7 +946,7 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     }));
     assert!(report.contains("Language: en (en)"));
     assert!(report.contains("Ephemeral: no"));
-    assert!(report.contains("Shield: on · 6/6 lists · 0 custom lists"));
+    assert!(report.contains("Shield: on · 7/7 lists · 0 custom lists"));
     assert!(report.contains("Extensions: 0"));
     assert!(report.contains("User agent: Mozilla/"));
     assert!(!report.contains(state.read().desktop.db.root.to_str().unwrap()));
@@ -1013,6 +1013,17 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     )
     .await;
     menu_over_page(state, &win).await;
+    let visible = "document.querySelector('p').getClientRects().length > 0";
+    state
+        .write()
+        .save_preferences(|p| p.custom_filters = "127.0.0.1##p".into());
+    assert_eq!(evaluate(state, visible).await, false);
+    state.write().toggle_shield();
+    assert_eq!(evaluate(state, visible).await, true);
+    state.write().toggle_shield();
+    assert_eq!(evaluate(state, visible).await, false);
+    state.write().save_preferences(|p| p.custom_filters.clear());
+    assert_eq!(evaluate(state, visible).await, true);
     let report = settings::diagnostics(state).await.unwrap();
     assert!(report.contains("Extensions: 2 (Counter, Messenger)"));
     assert!(!report.contains(&url));
