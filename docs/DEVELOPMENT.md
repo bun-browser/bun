@@ -183,9 +183,11 @@ fetches only enabled, user-added HTTPS lists. Tabs and windows reuse the
 in-memory filtering engine. Only the selected language catalogues are parsed.
 
 Once a minute Bun checks for inactive pages that have been idle for at least
-120 seconds. It keeps both sides of a split, loading pages and pages playing
-audio. Returning to a discarded tab reloads its URL. The page's back/forward
-history, unsaved forms and JavaScript state can be lost.
+120 seconds. It keeps both sides of a split, loading or audible pages,
+disposable tabs and tabs marked **Keep tab awake**. It checks for edits and
+filled fields before discarding; an inaccessible frame, error or timeout
+keeps the page alive. A discarded tab reloads its URL. Use the exception
+for custom editors and other unsaved JavaScript state.
 
 The release profile uses size optimization, thin LTO, a single codegen unit
 and stripped symbols. [Local file sizes](../tasks/todo.md) exclude the system
@@ -206,8 +208,11 @@ version 2). `settings.json`, `session.json`, `bookmarks.json`, `downloads.json`,
 Original files remain on disk. Subsequent edits use SQLite. Site data belongs
 to the runtime and is separate from the shell documents. Close Bun before
 backing up the entire profile; keep the original until restore is verified.
-On Linux, pages share one WebKit context across windows within the profile.
-Temporary sessions use their own data and cache paths. Bun requests WebKit's
+On Linux, ordinary pages share one WebKit context across windows within the
+profile. Temporary MCP sessions have their own shared context and a temporary
+directory. Private and disposable pages use independent ephemeral contexts.
+`--ephemeral` requires Tor, uses SQLite in memory and rejects MCP. See the
+[privacy audit and setup guide](PRIVACY.ru.md). Bun requests WebKit's
 `DocumentViewer` cache policy for temporary pages and the local UI to avoid
 leaving HTTP cache writes pending when the window closes. On normal shutdown
 it gives WebKit up to five seconds to clear the data stores under the temporary
@@ -233,6 +238,10 @@ to create an independent profile on the same machine.
    the copy stay separate.
 
 ### Keys and snapshots
+
+Neither `.bun` format contains `vault.sqlite3`, password keys or disposable
+tabs. A filesystem copy of the complete profile does include the encrypted
+vault. Restoring it may require the original OS account and keyring.
 
 - A **settings key** is unencrypted. The preview shows its filename, creation
   time, version, layout, tab count, paused sites and bookmark availability.
@@ -304,11 +313,14 @@ to create an independent profile on the same machine.
   uBlock scripts, redirects and procedural filters is limited. See
   [network and privacy details](../SECURITY.md).
 - DoH and [Tor routing](#tor-routing) take effect when Bun restarts. They
-  are mutually exclusive. Both are off by default.
+  are mutually exclusive. Both are off by default in ordinary profiles.
+  Maximum privacy requires Tor. Disposable tabs use the window's route.
 - [Page downloads](#downloads) use the native transfer on Windows and Linux.
   The controls available during a transfer depend on the engine.
-- Windows and Linux check GitHub Releases and the website's `latest-windows.json`
-  or `latest-linux.json` at startup and on demand. A valid website manifest
+- Update checks use GitHub Releases and the website's `latest-windows.json`
+  or `latest-linux.json`. Only the Windows portable build checks at startup,
+  in an ordinary session. Maximum privacy disables the update checker.
+  A valid website manifest
   wins a conflict. The `updates` branch remains a recovery source. Bun compares
   stable versions, caps each file at 512 MiB and checks SHA-256 before saving.
   On Windows the portable build downloads `Bun-VERSION.exe` using the matching
@@ -334,7 +346,7 @@ documents. Browser controls receive a suggested name and progress events.
 The WebView writes to a temporary directory next to the destination. When a
 name is already taken, Bun suggests a numbered copy, such as `report (1).pdf`.
 It publishes the finished file only if the destination is still free. Downloads
-from pages are disabled in MCP sessions. Keep Wry's default download handler
+from pages are disabled in MCP sessions and disposable tabs. Keep Wry's default download handler
 disabled when constructing page views: on WebKitGTK it can accept a destination
 before Bun has a chance to approve or cancel the transfer.
 
@@ -373,7 +385,8 @@ For local files, Bun accepts CRX3 and the previous Bun version's CRX2 variant
 with an RSA/SHA-256 signature. Older SHA-1 packages are unsupported. The
 Chrome Web Store button requests a package only when clicked and requires a
 valid CRX3 publisher signature matching the requested ID. The live store flow
-has not been tested. Extensions are disabled in temporary profiles.
+has not been tested. Extensions are disabled in temporary profiles and
+disposable tabs.
 
 Manifest V2/V3 content scripts run after loading a matching top-level page.
 The store keeps a local copy of the selected scripts and resources. A popup

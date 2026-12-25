@@ -51,6 +51,49 @@ enum Source {
     Request(NativeClient),
 }
 
+#[tokio::test]
+async fn private_download_does_not_open_a_persistent_profile() {
+    #[derive(Debug)]
+    struct Fixture;
+    impl PageDownload for Fixture {
+        fn start(&mut self, path: &Path, progress: watch::Sender<Progress>) -> Result<()> {
+            std::fs::write(path, b"selected file")?;
+            progress.send_replace(Progress::Complete);
+            Ok(())
+        }
+        fn control(&self, _: Control) -> Result<()> {
+            Ok(())
+        }
+        fn can_pause(&self) -> bool {
+            false
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let db = Profile::isolated(root.path()).unwrap();
+    let manager = Manager::new(Downloads::default());
+    let mut changes = manager.subscribe();
+    let file = root.path().join("chosen.txt");
+    manager
+        .start(
+            &db,
+            "https://private.example/download".into(),
+            file.clone(),
+            Some(9050),
+            Some(Box::new(Fixture)),
+        )
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        changes.wait_for(|list| list.items[0].finished_at.is_some()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(std::fs::read(file).unwrap(), b"selected file");
+    assert!(!db.path().exists());
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+}
+
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 #[tokio::test]
 async fn cancelled_download_cleans_up_after_the_writer_releases_its_handle() {
@@ -106,7 +149,7 @@ impl NativeFile {
         // WebView2's terminal callback may race the close of its .crdownload
         // file. TempDir's implicit cleanup ignores a sharing violation.
         #[cfg(windows)]
-        if result.is_err() {
+        {
             let deadline = Instant::now() + Duration::from_secs(3);
             while let Err(e) = std::fs::remove_dir_all(self.directory.path()) {
                 if e.kind() == std::io::ErrorKind::NotFound {
@@ -356,7 +399,11 @@ impl Manager {
             started_at: bun_transfer::unix_now(),
             finished_at: None,
         };
-        let store = Profile::open(&db.root)?;
+        // Private jobs publish progress only to the in-memory watch channel.
+        // Reopening their root with Profile::open would create bun.sqlite3.
+        let store = (!db.is_isolated())
+            .then(|| Profile::open(&db.root))
+            .transpose()?;
         let source = if let Some(native) = &mut transfer {
             Source::WebView(NativeFile::start(native.as_mut(), &path)?)
         } else {
@@ -364,7 +411,11 @@ impl Manager {
             Source::Request(NativeClient::routed(proxy)?)
         };
         items.send_modify(|items| items.items.insert(0, record));
-        let saved = db.save_downloads(&items.borrow());
+        let saved = if db.is_isolated() {
+            Ok(())
+        } else {
+            db.save_downloads(&items.borrow())
+        };
         if let Err(error) = saved {
             items.send_modify(|items| items.items.retain(|d| d.id != id));
             if let Some(native) = &transfer {
@@ -408,8 +459,10 @@ impl Manager {
                         Err(_) => {}
                     }
                 }
-                if let Err(e) = store.save_downloads(items) {
-                    eprintln!("Bun download history: {e}");
+                if let Some(store) = store {
+                    if let Err(e) = store.save_downloads(items) {
+                        eprintln!("Bun download history: {e}");
+                    }
                 }
                 drop(rx);
             });

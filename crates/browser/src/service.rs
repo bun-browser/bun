@@ -19,7 +19,7 @@ use tokio::{net::TcpListener, sync::Semaphore, task::JoinHandle};
 
 pub struct LocalService {
     origin: String,
-    task: JoinHandle<()>,
+    task: Option<JoinHandle<()>>,
 }
 
 #[derive(Clone)]
@@ -30,6 +30,12 @@ struct Counter {
 
 impl LocalService {
     pub async fn start(profile: &Profile) -> Result<Self> {
+        if profile.is_isolated() {
+            return Ok(Self {
+                origin: "Disabled".into(),
+                task: None,
+            });
+        }
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let endpoint = listener.local_addr()?.to_string();
         let origin = format!("http://{endpoint}");
@@ -113,7 +119,10 @@ impl LocalService {
                 eprintln!("Bun local service: {e}");
             }
         });
-        Ok(Self { origin, task })
+        Ok(Self {
+            origin,
+            task: Some(task),
+        })
     }
 
     pub fn origin(&self) -> &str {
@@ -123,7 +132,9 @@ impl LocalService {
 
 impl Drop for LocalService {
     fn drop(&mut self) {
-        self.task.abort();
+        if let Some(task) = &self.task {
+            task.abort();
+        }
     }
 }
 
@@ -175,6 +186,7 @@ impl NativeClient {
     fn build(proxy: Option<u16>, updates: bool) -> Result<Self> {
         let client = Client::builder()
             .no_proxy()
+            .referer(false)
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(30))
             .pool_idle_timeout(Duration::from_secs(30))

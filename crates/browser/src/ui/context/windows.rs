@@ -85,7 +85,7 @@ impl Menus {
                 None
             };
             let Some((lang, extra)) = self.items(view, link.as_deref()) else {
-                return Ok(());
+                return args.SetHandled(true);
             };
             let Some(state) = self.0.get() else {
                 return Ok(());

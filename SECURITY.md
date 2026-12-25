@@ -18,8 +18,10 @@ denial-of-service or volumetric attacks against the website or its infrastructur
 
 ## Browser trust boundaries
 
-Bun has no analytics sender, automatic filter refresh
-or remote counter. The desktop process starts a local service on an ephemeral
+Bun has no analytics sender or remote counter. The phishing database uses
+a daily PhishTank download. An explicit Safe Browsing lookup, when configured,
+sends a four-byte domain hash prefix. In ordinary mode the desktop process
+starts a local service on an ephemeral
 IPv4 loopback port. It serves a local count, two image assets and security.txt.
 The counter is independent of browsing history. Requests are checked against
 the bound host and same-origin rules. There is no arbitrary URL fetch API.
@@ -81,13 +83,29 @@ archives with owner-only permissions. If you supply
 an existing directory, Bun respects its permissions. Choose a directory
 accessible only to your account.
 
-`--ephemeral` uses a temporary directory, including SQLite and runtime data.
-Bun attempts to remove this directory after normal shutdown. Crashes, locked
+`--ephemeral` starts a separate process, uses SQLite in memory and keeps
+runtime data in a new temporary directory. It requires a Tor SOCKS route,
+rejects MCP, disables extensions, profile transfer and the password vault.
+Bun tries to remove these files on shutdown and retries abandoned, leased
+directories on the next launch. Crashes, locked
 files, filesystem snapshots and OS caches can leave traces. Files deliberately
 saved elsewhere remain. This is not a secure erase mechanism.
 
-Regular Windows and Linux sessions check GitHub's latest release API and the
-Bun website over HTTPS. A valid site manifest has priority. The GitHub
+The password manager uses a dedicated `vault.sqlite3` outside `.bun`
+transfers. The system-backed mode depends on DPAPI or Secret Service;
+processes running as the same user may also access these facilities.
+Enhanced mode additionally needs the master password. Browser pages,
+extensions and MCP have no vault commands. Explicit Chrome/Firefox CSV
+imports remain local and are excluded from encrypted exports and sync.
+The source CSV is plaintext: protect it and remove it after import.
+Sync servers can observe IPs, object IDs, timing and sizes, deny service or
+replay older ciphertext. Keep the device pairing code secret. See the
+[audit, limitations and server setup](docs/PRIVACY.ru.md).
+
+The Windows portable build checks for updates at startup in ordinary sessions.
+The manual update check is also available on Windows and Linux. Checks use
+GitHub's latest release API and the Bun website over HTTPS. A valid site
+manifest has priority. The GitHub
 `updates` branch provides a fallback when both fail. The checker accepts
 stable releases from `bun-browser/bun` only. The Windows portable updater
 checks the installer entry in `SHA256SUMS` against the selected manifest,
@@ -101,6 +119,11 @@ a compromised publishing account could distribute executable code. See
 
 ## Networking
 
+- Interactive sessions download the PhishTank list in the background and
+  refresh it daily. The check runs locally. Each maximum privacy process
+  requests its own copy over SOCKS and keeps it in memory. An optional manual
+  Google Safe Browsing lookup in an ordinary tab sends a four-byte hash prefix
+  for the host, plus the application key. A prefix can narrow down the site.
 - No tab is visited merely to restore it or obtain a bookmark icon. A URL
   supplied at launch, selecting a suspended tab, site content, an extension or
   a manual action can trigger requests. The installed OS and WebView may run
@@ -112,7 +135,7 @@ a compromised publishing account could distribute executable code. See
   exempt `127.0.0.1` for the local event socket. These flags do not change the
   system proxy or the routing policy for web pages. Bun cannot guarantee
   system-wide network silence.
-- DoH and Tor routing are off by default. Restart after changing routes. DoH
+- In ordinary profiles DoH and Tor routing are off by default. Restart after changing routes. DoH
   runs a process-local SOCKS5 listener on a random loopback port. In strict
   mode it rejects a target hostname if there are no usable HTTPS DNS answers.
   With strict mode off it can fall back to system DNS. A named DoH endpoint

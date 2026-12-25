@@ -27,6 +27,7 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -422,7 +423,7 @@ fn derive_key(
     m_cost: u32,
     t_cost: u32,
     p_cost: u32,
-) -> Res<[u8; KEY_LEN]> {
+) -> Res<Zeroizing<[u8; KEY_LEN]>> {
     if !(8192..=262_144).contains(&m_cost)
         || !(1..=10).contains(&t_cost)
         || !(1..=4).contains(&p_cost)
@@ -433,9 +434,9 @@ fn derive_key(
     let params = Params::new(m_cost, t_cost, p_cost, Some(KEY_LEN))
         .map_err(|err| format!("password hashing parameters: {err}"))?;
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-    let mut key = [0u8; KEY_LEN];
+    let mut key = Zeroizing::new([0u8; KEY_LEN]);
     argon
-        .hash_password_into(password.as_bytes(), salt, &mut key)
+        .hash_password_into(password.as_bytes(), salt, key.as_mut())
         .map_err(|err| format!("password hashing failed: {err}"))?;
     Ok(key)
 }
@@ -444,6 +445,33 @@ fn random_bytes(len: usize) -> Res<Vec<u8>> {
     let mut buf = vec![0u8; len];
     getrandom::getrandom(&mut buf).map_err(|err| format!("random generator failed: {err}"))?;
     Ok(buf)
+}
+
+/// Shared with the password vault. Callers must supply distinct authenticated
+/// contexts; the snapshot format remains nonce || ciphertext || tag.
+pub fn password_key(password: &str, salt: &[u8; SALT_LEN]) -> Res<Zeroizing<[u8; KEY_LEN]>> {
+    derive_key(password, salt, KDF_M_COST_KIB, KDF_T_COST, KDF_P_COST)
+}
+
+pub fn seal(key: &[u8; KEY_LEN], aad: &[u8], msg: &[u8]) -> Res<Vec<u8>> {
+    let mut blob = random_bytes(NONCE_LEN)?;
+    let cipher = XChaCha20Poly1305::new(Key::from_slice(key));
+    let ciphertext = cipher
+        .encrypt(XNonce::from_slice(&blob), Payload { msg, aad })
+        .map_err(|_| "encryption failed".to_string())?;
+    blob.extend_from_slice(&ciphertext);
+    Ok(blob)
+}
+
+pub fn unseal(key: &[u8; KEY_LEN], aad: &[u8], blob: &[u8]) -> Res<Zeroizing<Vec<u8>>> {
+    if blob.len() < NONCE_LEN + 16 {
+        return Err("invalid encrypted payload".into());
+    }
+    let (nonce, msg) = blob.split_at(NONCE_LEN);
+    XChaCha20Poly1305::new(Key::from_slice(key))
+        .decrypt(XNonce::from_slice(nonce), Payload { msg, aad })
+        .map(Zeroizing::new)
+        .map_err(|_| "authentication failed".to_string())
 }
 
 // ── Settings key ────────────────────────────────────────────────────────
@@ -606,23 +634,10 @@ pub fn export_snapshot(
     let Some(password) = password.filter(|p| !p.is_empty()) else {
         return Err("a password is required to export a full snapshot".into());
     };
-    let inner = build_zip(&payload_entries, true)?;
+    let inner = Zeroizing::new(build_zip(&payload_entries, true)?);
     let salt = random_bytes(SALT_LEN)?;
-    let nonce = random_bytes(NONCE_LEN)?;
     let key = derive_key(password, &salt, KDF_M_COST_KIB, KDF_T_COST, KDF_P_COST)?;
-    let cipher = XChaCha20Poly1305::new(Key::from_slice(&key));
-    let ciphertext = cipher
-        .encrypt(
-            XNonce::from_slice(&nonce),
-            Payload {
-                msg: &inner,
-                aad: AEAD_AAD,
-            },
-        )
-        .map_err(|_| "encryption failed".to_string())?;
-    let mut blob = Vec::with_capacity(NONCE_LEN + ciphertext.len());
-    blob.extend_from_slice(&nonce);
-    blob.extend_from_slice(&ciphertext);
+    let blob = seal(&key, AEAD_AAD, &inner)?;
 
     manifest.encrypted = true;
     manifest.cipher = Some(CipherInfo {
@@ -660,7 +675,6 @@ pub fn read_snapshot(archive_bytes: &[u8], password: Option<&str>) -> Res<Snapsh
         if blob.len() < NONCE_LEN + 16 {
             return Err("corrupted encrypted payload".into());
         }
-        let (nonce, ciphertext) = blob.split_at(NONCE_LEN);
         let salt = from_hex(&cipher_info.salt).ok_or("bad salt in manifest")?;
         let key = derive_key(
             password,
@@ -669,15 +683,7 @@ pub fn read_snapshot(archive_bytes: &[u8], password: Option<&str>) -> Res<Snapsh
             cipher_info.t_cost,
             cipher_info.p_cost,
         )?;
-        let cipher = XChaCha20Poly1305::new(Key::from_slice(&key));
-        let inner = cipher
-            .decrypt(
-                XNonce::from_slice(nonce),
-                Payload {
-                    msg: ciphertext,
-                    aad: AEAD_AAD,
-                },
-            )
+        let inner = unseal(&key, AEAD_AAD, blob)
             .map_err(|_| "wrong password or corrupted snapshot".to_string())?;
         read_entries(&inner)?
     } else {

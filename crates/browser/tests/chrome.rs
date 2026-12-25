@@ -95,6 +95,11 @@ fn language_selection_resolves_local_catalogues_and_searches_translated_settings
     );
     assert!(Section::Appearance.matches(ru, "внеш"));
     assert!(Section::Privacy.matches(ru, "easylist"));
+    for query in ["пароли", "фишинг", "PhishTank", "Firefox", "синхронизация"]
+    {
+        assert!(Section::Privacy.matches(ru, query), "{query}");
+    }
+    assert_eq!(ru.t("Maximum privacy"), "Максимальная приватность");
     assert!(!Section::General.matches(ru, "easylist"));
     assert!(Section::Appearance.matches(ru, "  hover "));
     assert!(Section::Appearance.matches(

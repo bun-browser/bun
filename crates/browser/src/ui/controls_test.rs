@@ -31,6 +31,9 @@ fn desktop_controls_change_a_real_profile() {
             .unwrap();
         let status = Command::new(std::env::current_exe().unwrap())
             .env(ROOT, dir.path())
+            .env("TMP", dir.path())
+            .env("TEMP", dir.path())
+            .env("TMPDIR", dir.path())
             .env_remove(RESUMED)
             .env(FIXTURE, runtime.block_on(serve_fixture()))
             .args([
@@ -41,6 +44,14 @@ fn desktop_controls_change_a_real_profile() {
             .status()
             .unwrap();
         assert!(status.success(), "desktop test exited with {status}");
+        assert!(
+            !dir.path()
+                .read_dir()
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with("bun-private-")),
+            "a disposable profile survived browser shutdown"
+        );
         let db = Profile::open(dir.path()).unwrap();
         assert_eq!(db.get::<bool>("controls_verified").unwrap(), Some(true));
         assert_ne!(
@@ -88,7 +99,8 @@ fn desktop_controls_change_a_real_profile() {
             .icon
             .as_deref()
             .is_some_and(|s| s.starts_with("data:image/png;base64,iVBOR")));
-        assert_eq!(db.history(5).unwrap().len(), 4);
+        // Includes one reload after discarding an empty, inactive page.
+        assert_eq!(db.history(100).unwrap().len(), 5);
         assert_eq!(db.session().unwrap().unwrap().windows.len(), 2);
         assert_eq!(stored_counter(&db), 2);
         let backups = dir
@@ -116,16 +128,17 @@ fn desktop_controls_change_a_real_profile() {
         eprintln!("{err}");
         std::process::exit(1);
     }));
-    // The full flow creates several WebKit processes, imports an encrypted
-    // snapshot and opens two windows. Keep the individual control deadlines.
+    // Each restarted desktop has its own watchdog. The previous process
+    // waits for its successor after the event loop has already stopped.
     std::thread::spawn(|| {
-        // QEMU with software rendering also runs several password derivations.
-        // Give the whole scenario its own deadline, independent of each step.
         std::thread::sleep(Duration::from_secs(if cfg!(target_os = "linux") {
             600
         } else {
             300
         }));
+        if RESTARTED.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
         eprintln!(
             "desktop controls stopped responding at {}",
             *STEP.lock().unwrap()
@@ -173,11 +186,17 @@ pub(super) fn test_loop(cfg: Config) -> Config {
 }
 
 static STEP: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+pub(super) static RESTARTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 async fn until(window: &DesktopContext, predicate: &str) {
+    wait_control(window, predicate, Duration::from_secs(30)).await;
+}
+
+async fn wait_control(window: &DesktopContext, predicate: &str, limit: Duration) {
     *STEP.lock().unwrap() = predicate.into();
     let script=format!("(()=>{{const q=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)]; return !!({predicate})}})()");
-    let result = tokio::time::timeout(Duration::from_secs(30), async {
+    let result = tokio::time::timeout(limit, async {
         loop {
             let (send, mut recv) = tokio::sync::mpsc::channel(1);
             window
@@ -545,6 +564,81 @@ async fn sidebar_controls(state: Signal<State>, window: &DesktopContext) {
     )
     .await;
     until(window, "q('.sidebar-resizer[aria-valuenow=\"256\"][aria-valuemin=\"180\"][aria-valuemax=\"480\"]')").await;
+}
+
+async fn password_controls(state: Signal<State>, window: &DesktopContext) {
+    async fn press(window: &DesktopContext, label: &str) {
+        let predicate=format!("all('.password-manager button').some(b=>b.textContent==='{label}' && !b.disabled && (b.click(),true))");
+        wait_control(window, &predicate, Duration::from_secs(90)).await;
+    }
+    async fn fill(window: &DesktopContext, label: &str, value: &str) {
+        until(window,&format!("all('.password-manager input').some(i=>i.getAttribute('aria-label')==='{label}' && (i.value='{value}',i.dispatchEvent(new Event('input',{{bubbles:true}})),true))")).await;
+    }
+    let master = "isolated fixture master";
+    press(window, "Separate master-password vault").await;
+    fill(window, "Master password", master).await;
+    press(window, "Apply protection").await;
+    wait_control(
+        window,
+        "all('.password-manager button').some(b=>b.textContent==='Unlock' && !b.disabled)",
+        Duration::from_secs(90),
+    )
+    .await;
+    fill(window, "Master password", master).await;
+    press(window, "Unlock").await;
+    wait_control(
+        window,
+        "q('.password-manager input[aria-label=Website]')",
+        Duration::from_secs(90),
+    )
+    .await;
+    fill(window, "Website", "https://local.example/").await;
+    fill(window, "Username", "fixture").await;
+    fill(window, "Password", "visible-only-after-confirmation").await;
+    press(window, "Save").await;
+    until(window,"q('.password-manager').textContent.includes('local.example') && !q('.password-manager output') && all('.password-manager input').every(i=>!i.value)").await;
+    press(window, "Reveal").await;
+    until(window,"q('.password-manager [role=status]').textContent.includes('Master password required') && !q('.password-manager output')").await;
+    fill(window, "Master password", master).await;
+    press(window, "Reveal").await;
+    wait_control(
+        window,
+        "q('.password-manager output')?.textContent==='visible-only-after-confirmation'",
+        Duration::from_secs(90),
+    )
+    .await;
+    #[cfg(windows)]
+    {
+        use dioxus_desktop::tao::platform::windows::WindowExtWindows;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_WTSSESSION_CHANGE};
+        // SAFETY: exercise the window subclass on the owning UI thread,
+        // without changing the state of the user's Windows session.
+        unsafe {
+            SendMessageW(window.hwnd() as _, WM_WTSSESSION_CHANGE, 7, 0);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::{gio, glib::variant::ToVariant};
+        let bus = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).unwrap();
+        let own = bus.unique_name().unwrap();
+        // Address only this connection. Do not broadcast a desktop lock event.
+        bus.emit_signal(
+            Some(&own),
+            "/org/freedesktop/ScreenSaver",
+            "org.freedesktop.ScreenSaver",
+            "ActiveChanged",
+            Some(&(true,).to_variant()),
+        )
+        .unwrap();
+    }
+    until(window,"!q('.password-manager output') && !q('.password-manager').textContent.includes('local.example')").await;
+    assert!(state
+        .peek()
+        .vault
+        .get()
+        .unwrap()
+        .expire(std::time::Instant::now()));
 }
 
 async fn network_controls(mut state: Signal<State>, window: &DesktopContext) {
@@ -919,6 +1013,13 @@ async fn page_download(mut state: Signal<State>, win: &DesktopContext, generated
     assert_eq!(evaluate(state, action).await, true);
     until(win, &format!("q('.download-row .lib-title')?.textContent==='{name}' && q('.download-row')?.querySelector('.download-state.ok,.download-state.bad')")).await;
     let record = &desktop.db.downloads().unwrap().items[0];
+    assert!(
+        !desktop.db.root.read_dir().unwrap().flatten().any(|e| e
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".bun-download-")),
+        "staging directory after {name}"
+    );
     assert_eq!(record.state, "completed", "{record:?}");
     assert_eq!(record.filename, name);
     assert_eq!(record.received_bytes, expected.len() as i64);
@@ -957,6 +1058,228 @@ async fn page_download(mut state: Signal<State>, win: &DesktopContext, generated
     }
 }
 
+async fn phishing_redirect(mut state: Signal<State>, window: &DesktopContext) {
+    use axum::{response::Redirect, routing::get, Router};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", server.local_addr().unwrap());
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        file.path(),
+        format!("url,verified,online\n{origin}/trap,yes,yes\n"),
+    )
+    .unwrap();
+    let db = state.peek().desktop.pages.policy.phishing().clone();
+    assert_eq!(db.import(None, file.path()).unwrap(), 1);
+    let reached = Arc::new(AtomicBool::new(false));
+    let trap = reached.clone();
+    let routes = Router::new()
+        .route("/go", get(|| async { Redirect::temporary("/trap") }))
+        .route(
+            "/trap",
+            get(move || async move {
+                trap.store(true, Ordering::Release);
+                "unexpected request"
+            }),
+        );
+    let task = tokio::spawn(async move { axum::serve(server, routes).await.unwrap() });
+    let before = state.peek().tabs.active().url.clone();
+    state.write().perform(Action::Open(format!("{origin}/go")));
+    until(window, "q('.alert')?.title.includes('phishing list')").await;
+    assert!(!state.read().tabs.active().loading);
+    assert_eq!(state.read().tabs.active().url, before);
+    assert_eq!(evaluate(state, "location.href").await, before);
+    until(
+        window,
+        &format!("q('.omni-input').value==={}", serde_json::json!(before)),
+    )
+    .await;
+    assert!(!reached.load(Ordering::Acquire));
+    task.abort();
+}
+
+async fn isolated_tabs(mut state: Signal<State>, url: &str) {
+    *STEP.lock().unwrap() = "disposable website storage and form protection".into();
+    let desktop = state.read().desktop.clone();
+    let saved = desktop.session();
+    let original = state.read().tabs.active().id;
+    let history = desktop.db.history(100).unwrap().len();
+    let private = format!("{url}?disposable-marker");
+    let window = state.read().window.clone();
+    let mut ids = Vec::new();
+    for label in ["first", "second"] {
+        state.write().disposable_tab();
+        until(&window, "document.activeElement===q('.omni-input')").await;
+        state.write().perform(Action::Open(private.clone()));
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while state.read().tabs.active().loading {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+        })
+        .await
+        .unwrap();
+        ids.push(state.read().tabs.active().id);
+        assert_eq!(
+            evaluate(
+                state,
+                "[document.cookie,localStorage.getItem('account'),typeof RTCPeerConnection]"
+            )
+            .await,
+            serde_json::json!(["", null, "undefined"])
+        );
+        assert_eq!(
+            evaluate(state, "typeof document.body.dataset.extension").await,
+            "undefined"
+        );
+        assert_eq!(
+            evaluate(
+                state,
+                r#"(()=>{
+            const db=indexedDB.open('disposable-test',1);
+            let fresh=false;
+            db.onupgradeneeded=()=>{fresh=true; db.result.createObjectStore('records')};
+            db.onsuccess=async()=>{
+                db.result.close();
+                try {
+                    if ('caches' in self) {
+                        fresh = fresh && !(await caches.has('disposable-test'));
+                        await caches.open('disposable-test');
+                    }
+                    self.testStores=fresh;
+                } catch { self.testStores=false }
+            };
+            db.onerror=()=>{self.testStores=false};
+            return true;
+        })()"#
+            )
+            .await,
+            true
+        );
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let ready = evaluate(state, "self.testStores ?? null").await;
+                if !ready.is_null() {
+                    assert_eq!(ready, true);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(evaluate(state, &format!("(document.cookie='account={label}; Path=/',localStorage.setItem('account','{label}'),typeof window.__bunCanSleep)")).await, "undefined");
+    }
+    phishing_redirect(state, &window).await;
+    state.write().perform(Action::Activate(ids[0]));
+    assert_eq!(
+        evaluate(state, "[document.cookie,localStorage.account]").await,
+        serde_json::json!(["account=first", "first"])
+    );
+    assert_eq!(desktop.session(), saved);
+    assert_eq!(desktop.db.history(100).unwrap().len(), history);
+    assert!(!serde_json::to_string(&desktop.db.session().unwrap())
+        .unwrap()
+        .contains("disposable-marker"));
+    let closed = ids[0];
+    for id in ids {
+        state.write().perform(Action::Close(id));
+    }
+    // An address submitted just before the originating tab was closed must
+    // never navigate its ordinary replacement.
+    state
+        .write()
+        .event(Event::OpenInTab(closed, private.clone()))
+        .unwrap();
+    assert_eq!(state.read().tabs.active().id, original);
+    assert_eq!(desktop.session(), saved);
+    assert_ne!(state.read().tabs.active().url, private);
+    assert!(!state.read().closed.contains(&private));
+    assert_eq!(
+        evaluate(
+            state,
+            "[document.cookie.includes('account='),localStorage.getItem('account')]"
+        )
+        .await,
+        serde_json::json!([false, null])
+    );
+    // Test the production discard gate on an ordinary, inactive page.
+    let view = state.read().tabs.active_view().unwrap();
+    assert_eq!(
+        evaluate(
+            state,
+            "(document.body.appendChild(document.createElement('input')).value='autofill',true)"
+        )
+        .await,
+        true
+    );
+    state.write().perform(Action::NewTab(None));
+    let blank = state.read().tabs.active().id;
+    state.write().tabs.toggle_awake(original);
+    assert!(state.read().tabs.check_inactive(Duration::ZERO).is_empty());
+    state.write().tabs.toggle_awake(original);
+    let (id, stamp, rx) = state
+        .read()
+        .tabs
+        .check_inactive(Duration::ZERO)
+        .pop()
+        .unwrap();
+    assert_eq!(view, id);
+    assert!(!crate::tabs::form_allows_discard(rx, Duration::from_secs(3)).await);
+    assert!(state.read().tabs.page_for(view).is_some());
+    state.write().perform(Action::Close(blank));
+    assert_eq!(
+        evaluate(
+            state,
+            "(document.querySelector('input').remove(),typeof window.__bunCanSleep==='undefined')"
+        )
+        .await,
+        true
+    );
+    // A reply from the previous inactive interval cannot discard a refocused tab.
+    state.write().perform(Action::NewTab(None));
+    let blank = state.read().tabs.active().id;
+    state.write().tabs.suspend_checked(id, stamp);
+    assert!(state.read().tabs.page_for(view).is_some());
+    let (id, stamp, rx) = state
+        .read()
+        .tabs
+        .check_inactive(Duration::ZERO)
+        .pop()
+        .unwrap();
+    assert!(crate::tabs::form_allows_discard(rx, Duration::from_secs(3)).await);
+    state.write().tabs.suspend_checked(id, stamp);
+    assert!(state.read().tabs.page_for(view).is_none());
+    assert!(state
+        .read()
+        .tabs
+        .all()
+        .any(|t| t.id == original && t.suspended));
+    state.write().perform(Action::Close(blank));
+    until(&window,"all('.tab').length===1 && q('.tab-title')?.textContent==='Fixture' && !q('.tab-glyph.spinning')").await;
+    assert_ne!(state.read().tabs.active_view(), Some(view));
+    assert_eq!(
+        evaluate(
+            state,
+            "(document.body.dispatchEvent(new Event('input',{bubbles:true})),true)"
+        )
+        .await,
+        true
+    );
+    state.write().perform(Action::NewTab(None));
+    let blank = state.read().tabs.active().id;
+    let (_, _, rx) = state
+        .peek()
+        .tabs
+        .check_inactive(Duration::ZERO)
+        .pop()
+        .unwrap();
+    assert!(!crate::tabs::form_allows_discard(rx, Duration::from_secs(3)).await);
+    state.write().perform(Action::Close(blank));
+}
+
 async fn serve_fixture() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
@@ -992,6 +1315,7 @@ pub(super) async fn exercise(mut state: Signal<State>) {
         return restored_controls(state, url).await;
     }
     let win = state.read().window.clone();
+    click(&win, ".vault-choice [data-mode=Disabled]").await;
     click(&win, ".welcome-actions .primary").await;
     click(&win, ".new-tab").await;
     until(&win, "all('.tab').length===2").await;
@@ -1060,6 +1384,7 @@ pub(super) async fn exercise(mut state: Signal<State>) {
             )
             .await;
             network_controls(state, &win).await;
+            password_controls(state, &win).await;
         }
         if *section == Section::Help {
             until(&win, "all('.help-chip').length===15 && all('.help-section').length===15 && all('.help-chip').every((b,i)=>b.textContent===all('.help-section h3')[i]?.textContent) && !q('.set-scroll').textContent.includes('docs.')").await;
@@ -1149,6 +1474,7 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     sidebar_controls(state, &win).await;
     #[cfg(windows)]
     page_fullscreen(state, &win).await;
+    isolated_tabs(state, &url).await;
     menu_over_page(state, &win).await;
     let visible = "document.querySelector('p').getClientRects().length > 0";
     state
@@ -1408,7 +1734,7 @@ async fn export_restored_session(mut state: Signal<State>) {
     panic!("export did not restart Bun");
 }
 
-async fn restored_controls(state: Signal<State>, url: String) {
+async fn restored_controls(mut state: Signal<State>, url: String) {
     let desktop = state.read().desktop.clone();
     desktop.db.put("after_export", &std::process::id()).unwrap();
     let win = state.read().window.clone();
@@ -1507,6 +1833,17 @@ async fn restored_controls(state: Signal<State>, url: String) {
     );
     assert!(writing().is_none());
     split_controls(state, &win, &url).await;
+    // Leave a real disposable view open until the native loop exits. There
+    // may be no next event in which to finish a background deletion.
+    state.write().disposable_tab();
+    state
+        .write()
+        .perform(Action::Open(format!("{url}?exit-marker")));
+    assert!(state.read().tabs.active_view().is_some());
+    assert!(state
+        .peek()
+        .tabs
+        .is_disposable(state.peek().tabs.active().id));
     let ui = state.read();
     assert!(ui.error.is_empty(), "{}", ui.error);
     // The last desktop has two real windows. An update must preserve both.

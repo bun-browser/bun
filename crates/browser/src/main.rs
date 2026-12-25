@@ -10,7 +10,23 @@ mod fixed;
 #[cfg(all(windows, not(bun_setup)))]
 mod portable_update;
 
-const HELP: &str = "bun-browser [--ephemeral | --profile-dir DIR] [--mcp stdio | --mcp http [--port PORT]] [--] [URL]\nbun-browser --register | --set-default";
+const HELP: &str = "bun-browser --ephemeral [--] [URL]  (requires Tor)\nbun-browser [--profile-dir DIR] [--mcp stdio | --mcp http [--port PORT]] [--] [URL]\nbun-browser --register | --set-default";
+
+#[test]
+fn private_launch_rejects_external_access() {
+    for pair in [
+        ["--mcp", "stdio"],
+        ["--mcp", "http"],
+        ["--profile-dir", "."],
+    ] {
+        assert!(parse(
+            ["--ephemeral", pair[0], pair[1]]
+                .map(String::from)
+                .into_iter()
+        )
+        .is_err());
+    }
+}
 
 #[derive(Default)]
 struct Options {
@@ -23,7 +39,10 @@ struct Options {
 }
 
 fn options() -> Result<Options> {
-    let mut args = std::env::args().skip(1);
+    parse(std::env::args().skip(1))
+}
+
+fn parse(mut args: impl Iterator<Item = String>) -> Result<Options> {
     let mut options = Options::default();
     let mut positional = false;
     while let Some(arg) = args.next() {
@@ -74,11 +93,11 @@ fn options() -> Result<Options> {
         );
     }
     if options.transport.is_some() {
+        ensure!(!options.ephemeral, "MCP is disabled in private sessions");
         ensure!(
             cfg!(feature = "MCP-server"),
             "rebuild with --features MCP-server"
         );
-        options.ephemeral = options.profile.is_none();
     }
     Ok(options)
 }
@@ -111,15 +130,9 @@ fn run() -> Result<()> {
         }
         bail!("{message}");
     }
-    let temp = if options.ephemeral {
-        let mut builder = tempfile::Builder::new();
-        builder.prefix("bun-private-");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(std::fs::Permissions::from_mode(0o700));
-        }
-        Some(builder.tempdir()?)
+    // Implicit temporary MCP workspaces are distinct from --ephemeral.
+    let temp = if options.ephemeral || (options.transport.is_some() && options.profile.is_none()) {
+        Some(bun_browser::isolation::PrivateDir::create()?)
     } else {
         None
     };
@@ -144,10 +157,30 @@ fn run() -> Result<()> {
             .join("Bun/profiles/default"),
     };
     #[cfg(target_os = "linux")]
-    if options.ephemeral {
+    if temp.is_some() {
         // Do this before starting GTK, WebKit or any worker threads. Wry
         // configures the WebKit data path, but leaves its cache path to XDG.
         std::env::set_var("XDG_CACHE_HOME", root.join("cache"));
+        std::env::set_var("XDG_DATA_HOME", root.join("data"));
+        if options.ephemeral {
+            std::env::remove_var("WEBKIT_INSPECTOR_SERVER");
+            std::env::remove_var("WEBKIT_INSPECTOR_HTTP_SERVER");
+        }
+    }
+    if temp.is_some() {
+        // Debug builds of Dioxus persist window geometry on close.
+        std::env::set_var("DIOXUS_SESSION_CACHE_DIR", &root);
+    }
+    #[cfg(windows)]
+    if options.ephemeral {
+        for key in [
+            "WEBVIEW2_USER_DATA_FOLDER",
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER",
+            "WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER",
+        ] {
+            std::env::remove_var(key);
+        }
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -155,7 +188,12 @@ fn run() -> Result<()> {
         .thread_name("bun-io")
         .build()?;
     let _guard = runtime.enter();
-    let profile = Profile::open(&root)?;
+    runtime.spawn_blocking(bun_browser::isolation::cleanup_abandoned);
+    let profile = if options.ephemeral {
+        Profile::isolated(&root)?
+    } else {
+        Profile::open(&root)?
+    };
     let service = runtime.block_on(LocalService::start(&profile))?;
     let (commands, inbox) = channel();
     let automation = options.transport.is_some();
@@ -195,7 +233,19 @@ fn run() -> Result<()> {
 
 fn main() -> std::process::ExitCode {
     if let Err(e) = run() {
-        eprintln!("Bun Browser: {e:#}");
+        if std::env::args_os().any(|a| a == "--ephemeral" || a == "--private") {
+            let message = "Private session unavailable. Check engine isolation, temporary storage and Tor. MCP and persistent profiles are disabled.";
+            if !std::env::args_os().any(|a| a == "--mcp") {
+                rfd::MessageDialog::new()
+                    .set_title("Bun Browser")
+                    .set_description(message)
+                    .set_level(rfd::MessageLevel::Error)
+                    .show();
+            }
+            eprintln!("{message}");
+        } else {
+            eprintln!("Bun Browser: {e:#}");
+        }
         return std::process::ExitCode::FAILURE;
     }
     std::process::ExitCode::SUCCESS

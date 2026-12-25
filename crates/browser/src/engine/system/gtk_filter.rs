@@ -21,14 +21,19 @@ impl Drop for Filter {
 }
 
 impl Filter {
-    pub fn new(policy: Policy) -> Result<Self> {
+    pub fn new(policy: Policy, private_root: Option<&std::path::Path>) -> Result<Self> {
         use std::os::unix::fs::PermissionsExt;
         // WebKit loads every .so in this directory. Give it only the embedded
         // module, in a new private directory, never a user extension folder.
-        let directory = tempfile::Builder::new()
+        let private = private_root.is_some();
+        let mut builder = tempfile::Builder::new();
+        builder
             .prefix("bun-webkit-")
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir()?;
+            .permissions(std::fs::Permissions::from_mode(0o700));
+        let directory = match private_root {
+            Some(root) => builder.tempdir_in(root)?,
+            None => builder.tempdir()?,
+        };
         std::fs::write(
             directory.path().join("bun_filter.so"),
             include_bytes!(concat!(env!("OUT_DIR"), "/bun_filter.so")),
@@ -48,7 +53,7 @@ impl Filter {
                     let _permit = permit;
                     let _ = tokio::time::timeout(
                         Duration::from_secs(5),
-                        decide(socket, &policy, &counts),
+                        decide(socket, &policy, &counts, private),
                     )
                     .await;
                 });
@@ -74,7 +79,12 @@ async fn field(stream: &mut UnixStream) -> Result<String> {
     Ok(String::from_utf8(bytes)?)
 }
 
-async fn decide(mut socket: UnixStream, policy: &Policy, counts: &Counters) -> Result<()> {
+async fn decide(
+    mut socket: UnixStream,
+    policy: &Policy,
+    counts: &Counters,
+    private: bool,
+) -> Result<()> {
     let id = socket.read_u64().await?;
     let url = field(&mut socket).await?;
     let source = field(&mut socket).await?;
@@ -107,7 +117,8 @@ async fn decide(mut socket: UnixStream, policy: &Policy, counts: &Counters) -> R
     let (deny, dnt) = {
         let rules = policy.read();
         (
-            rules.blocks_request(&url, &source, kind, &method),
+            (matches!(kind, "document" | "subdocument") && policy.phishing().blocked(&url))
+                || rules.blocks_request(&url, &source, kind, &method),
             rules.dnt(),
         )
     };
@@ -121,6 +132,8 @@ async fn decide(mut socket: UnixStream, policy: &Policy, counts: &Counters) -> R
             counter.fetch_add(1, Ordering::Relaxed);
         }
     }
-    socket.write_all(&[deny.into(), dnt.into()]).await?;
+    socket
+        .write_all(&[deny.into(), u8::from(dnt) | (u8::from(private) << 1)])
+        .await?;
     Ok(())
 }

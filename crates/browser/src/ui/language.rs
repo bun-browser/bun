@@ -71,6 +71,13 @@ impl Language {
         catalog(self.0)
             .get(key)
             .filter(|v| !v.is_empty())
+            .or_else(|| {
+                static PRIVACY_RU: LazyLock<Catalog> = LazyLock::new(|| {
+                    serde_json::from_str(include_str!("../../../../assets/privacy.ru.json"))
+                        .expect("privacy translations")
+                });
+                (self.0 == "ru").then(|| PRIVACY_RU.get(key)).flatten()
+            })
             .or_else(|| catalog("en").get(key))
             .map_or(key, String::as_str)
     }

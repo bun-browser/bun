@@ -1248,6 +1248,37 @@ pub(super) const STYLE: &str = sheet! {
         "flex-wrap": "wrap",
         "gap": "10px",
     }
+    ".vault-choice, .vault-row" => {
+        "display": "flex",
+        "flex-wrap": "wrap",
+        "align-items": "center",
+        "gap": "8px",
+        "font-size": "13px",
+    }
+    ".vault-choice" => {
+        "justify-content": "center",
+        "margin-bottom": "14px",
+    }
+    ".vault-choice strong" => {
+        "width": "100%",
+    }
+    ".vault-fields" => {
+        "display": "grid",
+        "gap": "12px",
+        "padding": "14px",
+        "font-size": "13px",
+        "line-height": "1.5",
+        "overflow-wrap": "anywhere",
+    }
+    ".vault-row .transfer-input" => {
+        "flex": "1 1 155px",
+        "min-width": "0",
+    }
+    ".vault-fields output" => {
+        "white-space": "pre-wrap",
+        "user-select": "text",
+        "-webkit-user-select": "text",
+    }
     ".transfer-input" => {
         "width": "210px",
         "height": "30px",
@@ -3406,6 +3437,8 @@ pub(super) const STYLE: &str = sheet! {
         "display": "flex",
         "flex-direction": "column",
         "width": "100%",
+        "max-height": "calc(100vh - 100px)",
+        "overflow-y": "auto",
         "padding": "6px",
         "background": "var(--sidebar)",
         "border": "1px solid var(--border)",
@@ -3443,6 +3476,7 @@ pub(super) const STYLE: &str = sheet! {
     }
     ".menu-item" => {
         "display": "flex",
+        "flex-shrink": "0",
         "align-items": "center",
         "gap": "11px",
         "width": "100%",

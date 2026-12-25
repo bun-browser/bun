@@ -44,8 +44,31 @@ pub(crate) fn local_webview_args() -> String {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PageStorage {
+    Persistent,
+    TemporaryAutomation,
+    Private,
+}
+
+impl PageStorage {
+    fn temporary(self) -> bool {
+        self != Self::Persistent
+    }
+
+    fn incognito(self) -> bool {
+        // Wry ignores the supplied WebContext in GTK incognito mode. MCP
+        // needs a shared jar inside its own temporary directory. Explicit
+        // private and disposable pages always require engine isolation.
+        match self {
+            Self::Persistent => false,
+            Self::TemporaryAutomation => !cfg!(target_os = "linux"),
+            Self::Private => true,
+        }
+    }
+}
+
 /// Shared by the content views of all windows, never the trusted shell.
-/// WebKitGTK requires one WebContext for a coherent cookie and storage jar.
 pub(crate) struct PageProfile {
     data: PathBuf,
     context: RefCell<Option<WebContext>>,
@@ -53,14 +76,17 @@ pub(crate) struct PageProfile {
     import_revision: std::cell::Cell<u64>,
     writes: RefCell<std::collections::HashMap<String, std::rc::Weak<()>>>,
     live: RefCell<Vec<std::rc::Weak<SystemPage>>>,
+    pub(crate) cleanups: Rc<DisposableCleanups>,
     #[cfg(target_os = "linux")]
     linux: platform::Shared,
     #[cfg(target_os = "macos")]
     store_id: Option<[u8; 16]>,
-    ephemeral: bool,
+    storage: PageStorage,
     pub policy: Policy,
     #[cfg(windows)]
     pub restrict_cookies: bool,
+    #[cfg(windows)]
+    processes: Rc<RefCell<platform::BrowserProcesses>>,
     proxy: Option<u16>,
 }
 
@@ -69,7 +95,7 @@ pub(crate) struct PageProfile {
 async fn only_rejected_cookies_wait_for_another_view() {
     let profile = PageProfile::new(
         PathBuf::new(),
-        true,
+        PageStorage::Private,
         Policy::new(&Default::default(), vec![]),
         None,
     );
@@ -113,7 +139,7 @@ async fn only_rejected_cookies_wait_for_another_view() {
 impl PageProfile {
     pub fn new(
         data: PathBuf,
-        ephemeral: bool,
+        storage: PageStorage,
         policy: Policy,
         proxy: Option<u16>,
         #[cfg(target_os = "macos")] store_id: Option<[u8; 16]>,
@@ -123,17 +149,20 @@ impl PageProfile {
         Rc::new(Self {
             #[cfg(windows)]
             restrict_cookies,
+            #[cfg(windows)]
+            processes: Rc::default(),
             data,
             context: RefCell::default(),
             pending: RefCell::default(),
             import_revision: std::cell::Cell::new(0),
             writes: RefCell::default(),
             live: RefCell::default(),
+            cleanups: Rc::default(),
             #[cfg(target_os = "linux")]
-            linux: platform::Shared::new(ephemeral),
+            linux: platform::Shared::default(),
             #[cfg(target_os = "macos")]
             store_id,
-            ephemeral,
+            storage,
             policy,
             proxy,
         })
@@ -333,8 +362,8 @@ impl SystemRenderer {
         Ok(Self {
             parent: Rc::new(platform::parent(
                 window,
-                #[cfg(target_os = "linux")]
-                &profile.linux,
+                #[cfg(any(windows, target_os = "linux"))]
+                &profile,
             )?),
             profile,
             events,
@@ -351,39 +380,155 @@ pub(super) fn bounds(r: Rect) -> wry::Rect {
     }
 }
 
+impl Renderer for SystemRenderer {
+    fn create(&mut self, view: ViewId, url: &str, viewport: Viewport) -> Result<Rc<dyn Page>> {
+        self.create_in(view, url, viewport, None)
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    fn create_disposable(
+        &mut self,
+        view: ViewId,
+        url: &str,
+        viewport: Viewport,
+    ) -> Result<Rc<dyn Page>> {
+        let dir = crate::isolation::PrivateDir::create()?;
+        let profile = PageProfile::new(
+            dir.path().join("web"),
+            PageStorage::Private,
+            self.profile.policy.clone(),
+            self.profile.proxy,
+        );
+        self.create_in(
+            view,
+            url,
+            viewport,
+            Some(Disposable {
+                profile,
+                dir: Some(dir),
+                cleanups: self.profile.cleanups.clone(),
+            }),
+        )
+    }
+}
+
+struct Disposable {
+    profile: Rc<PageProfile>,
+    dir: Option<crate::isolation::PrivateDir>,
+    cleanups: Rc<DisposableCleanups>,
+}
+
+// Tao exits the process when the last window closes, without draining Tokio.
+// Each worker holds a sender until deletion finishes. A single deadline covers
+// all tabs and no channel is allocated unless a disposable view was created.
+#[derive(Default)]
+pub(crate) struct DisposableCleanups {
+    pending: RefCell<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+}
+
+impl DisposableCleanups {
+    fn schedule(&self, cleanup: impl FnOnce() + Send + 'static) {
+        let guard = self
+            .pending
+            .borrow_mut()
+            .get_or_insert_with(std::sync::mpsc::channel)
+            .0
+            .clone();
+        tokio::task::spawn_blocking(move || {
+            cleanup();
+            drop(guard);
+        });
+    }
+
+    pub(crate) fn finish(&self) {
+        if let Some((sender, done)) = self.pending.take() {
+            drop(sender);
+            let limit = std::time::Duration::from_secs(if cfg!(windows) { 23 } else { 4 });
+            if done.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                eprintln!("Bun: disposable cleanup deferred until next launch");
+            }
+        }
+    }
+}
+
+impl Drop for Disposable {
+    fn drop(&mut self) {
+        // A WebView2 process may keep its files open briefly after Close.
+        // Never block the GUI thread while waiting for it.
+        if let Some(dir) = self.dir.take() {
+            #[cfg(windows)]
+            let processes = self.profile.processes.take();
+            self.cleanups.schedule(move || {
+                #[cfg(windows)]
+                platform::wait_for_shutdown(processes);
+                dir.cleanup()
+            });
+        }
+    }
+}
+
 impl PageProfile {
     fn page_builder<'a>(
         &self,
         context: &'a mut Option<WebContext>,
         area: Rect,
+        single: bool,
         target: impl Fn() -> Option<(ViewId, Events)> + Clone + 'static,
         #[cfg(not(windows))] opened: tokio::sync::mpsc::Sender<String>,
         count: Arc<AtomicUsize>,
     ) -> WebViewBuilder<'a> {
-        let context = context.get_or_insert_with(|| {
+        let incognito = self.storage.incognito();
+        if context.is_none() {
             self.policy.prepare();
-            WebContext::new(Some(self.data.clone()))
-        });
+            if !cfg!(target_os = "linux") || !incognito {
+                *context = Some(WebContext::new(Some(self.data.clone())));
+            }
+        }
         // Wry defaults to accepting downloads. On GTK that installs the first
         // decide-destination handler and saves files before Bun can veto them.
         // Leave destination selection to the platform handlers below.
         let builder = WebViewBuilder::new_with_attributes(wry::WebViewAttributes {
-            context: Some(context),
+            context: context.as_mut(),
             download_started_handler: None,
             ..Default::default()
         })
         .with_bounds(bounds(area))
-        // WebKitGTK otherwise creates one private context *per tab*.
-        // On Linux the entire data and cache roots live in our private
-        // directory, with a single context shared between all windows.
-        .with_incognito(self.ephemeral && !cfg!(target_os = "linux"))
+        .with_incognito(incognito)
         .with_autoplay(false)
         .with_clipboard(false)
         .with_devtools(false)
         .with_focused(false);
+        // Never install a page-visible global just to track edits. Pages that
+        // cannot be discarded do not need even these listeners.
+        let builder = if single || (cfg!(target_os = "linux") && incognito) {
+            builder
+        } else {
+            builder.with_initialization_script_for_main_only(
+                r#"(()=>{
+                    const clean = e => e.preventDefault();
+                    const dirty = () => removeEventListener("bun:unedited", clean, true);
+                    addEventListener("bun:unedited", clean, true);
+                    addEventListener("input", dirty, {capture:true,once:true});
+                    addEventListener("change", dirty, {capture:true,once:true});
+                })()"#,
+                false,
+            )
+        };
         // GTK also routes download links through the navigation policy.
         #[cfg(not(target_os = "linux"))]
-        let builder = builder.with_navigation_handler(|url| web_url(&url).is_ok());
+        let builder = {
+            let db = self.policy.phishing().clone();
+            let notify = target.clone();
+            builder.with_navigation_handler(move |url| {
+                if db.blocked(&url) {
+                    if let Some((view, events)) = notify() {
+                        let _ = events.send(Event::Failed(view, crate::phishing::BLOCKED.into()));
+                    }
+                    return false;
+                }
+                web_url(&url).is_ok()
+            })
+        };
         #[cfg(windows)]
         let builder = {
             use wry::WebViewBuilderExtWindows;
@@ -397,6 +542,17 @@ impl PageProfile {
             if self.restrict_cookies {
                 args.push_str(" --test-third-party-cookie-phaseout");
             }
+            let builder = if incognito {
+                args.push_str(" --disable-blink-features=WebRTC --disable-quic --dns-prefetch-disable --no-referrers");
+                // Chromium's IP handling policy alone does not remove ICE.
+                builder.with_initialization_script_for_main_only(r#"(()=>{
+                    for (const name of ['RTCPeerConnection','webkitRTCPeerConnection','RTCIceCandidate','RTCDataChannel','RTCSessionDescription']) {
+                        try { Object.defineProperty(globalThis,name,{value:undefined,writable:false,configurable:false}); } catch {}
+                    }
+                })()"#, false)
+            } else {
+                builder
+            };
             builder.with_additional_browser_args(&args)
         };
         let titles = target.clone();
@@ -408,6 +564,9 @@ impl PageProfile {
             let policy = self.policy.clone();
             let blocked = count.clone();
             let builder = builder.with_new_window_req_handler(move |url, _| {
+                if single {
+                    return wry::NewWindowResponse::Deny;
+                }
                 if let Ok(url) = web_url(&url) {
                     let page = opener.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     if policy.read().blocks(&url, &page, "popup") {
@@ -453,17 +612,28 @@ impl PageProfile {
     }
 }
 
-impl Renderer for SystemRenderer {
-    fn create(&mut self, view: ViewId, url: &str, viewport: Viewport) -> Result<Rc<dyn Page>> {
+impl SystemRenderer {
+    fn create_in(
+        &self,
+        view: ViewId,
+        url: &str,
+        viewport: Viewport,
+        disposable: Option<Disposable>,
+    ) -> Result<Rc<dyn Page>> {
         let area = viewport.bounds;
         let url = web_url(url)?;
-        let profile = &self.profile;
+        let single = disposable.is_some();
+        let profile = disposable.as_ref().map_or(&self.profile, |d| &d.profile);
         let mut context = profile
             .context
             .try_borrow_mut()
             .context("another page is opening")?;
         #[cfg(windows)]
-        let first = self.parent.take_first(view, &self.events, area);
+        let first = if profile.storage.temporary() {
+            None
+        } else {
+            self.parent.take_first(view, &self.events, area)
+        };
         #[cfg(windows)]
         let (first, blocked) = match first {
             Some((web, count)) => (Some(web), count),
@@ -475,6 +645,7 @@ impl Renderer for SystemRenderer {
         let builder = profile.page_builder(
             &mut context,
             area,
+            single,
             move || Some((view, events.clone())),
             #[cfg(not(windows))]
             self.opened.clone(),
@@ -517,20 +688,24 @@ impl Renderer for SystemRenderer {
             first,
             view,
             self.events.clone(),
+            #[cfg(not(windows))]
             profile.policy.clone(),
-            #[cfg(target_os = "linux")]
-            &profile.linux,
+            #[cfg(any(windows, target_os = "linux"))]
+            profile,
             blocked.clone(),
         )?;
         #[cfg(windows)]
         let corners = platform::Corners::default();
         #[cfg(windows)]
         {
+            if profile.storage.temporary() {
+                profile.track_browser(&web)?;
+            }
             corners.place(&web, viewport);
             web.set_visible(true)?;
             platform::handle_popups(
                 &web,
-                self.opened.clone(),
+                (!single).then(|| self.opened.clone()),
                 profile.policy.clone(),
                 blocked.clone(),
             )?;
@@ -565,12 +740,18 @@ impl Renderer for SystemRenderer {
         }
         // Install platform permission and resource handlers before navigation.
         web.load_url(&url)?;
+        drop(context);
         let page = Rc::new(SystemPage {
             #[cfg(windows)]
             corners,
             web,
             blocked,
+            _disposable: disposable,
         });
+        if single {
+            return Ok(page);
+        }
+        let profile = &self.profile;
         let mut pages = profile.live.borrow_mut();
         pages.retain(|entry| entry.strong_count() > 0);
         pages.push(Rc::downgrade(&page));
@@ -583,6 +764,7 @@ struct SystemPage {
     corners: platform::Corners,
     web: WebView,
     blocked: Arc<AtomicUsize>,
+    _disposable: Option<Disposable>,
 }
 
 /// WebView callbacks are asynchronous. A submission error and a completion

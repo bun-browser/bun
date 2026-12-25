@@ -101,7 +101,7 @@ const GROUPS: &[(Section, &str, &[Item])] = &[
         item(WebRtc, "WebRTC IP leaks", "", "webrtc ip leak udp ice"),
         item(Filters, "Ad & tracker filters", "EasyList, EasyPrivacy and uBlock Origin lists", "adblock easylist easyprivacy ublock filters"),
         item(Permissions, "Site permissions", "Camera, microphone, location, notifications", "camera mic geolocation notifications"),
-        item(Ephemeral, "Ephemeral profile", "--ephemeral", "private incognito temporary clean"),
+        item(Ephemeral, "Ephemeral profile", "--ephemeral", "private incognito temporary clean maximum privacy максимальная приватность"),
     ]),
     (Privacy, "Network & DNS", &[item(Network, "Secure DNS (DoH)",
         "Resolve hostnames over HTTPS (DNS-over-HTTPS) through Bun's local router. Protects DNS queries from your network provider; it does not hide your IP address.",
@@ -197,6 +197,24 @@ pub(super) fn groups(selected: Option<Section>, lang: Language, query: &str) -> 
     // Keep password inputs and update/download state in their own panels.
     if !query.is_empty() {
         use Section::{About, Help, Transfer};
+        add(
+            Privacy,
+            Privacy.label(),
+            &[
+                item(
+                    Link(Privacy),
+                    "Passwords",
+                    "Encrypted sync",
+                    "vault login password manager import csv chrome firefox pairing lan пароли импорт логины синхронизация",
+                ),
+                item(
+                    Link(Privacy),
+                    "Phishing protection",
+                    "PhishTank",
+                    "safe browsing phishing антифишинг",
+                ),
+            ],
+        );
         add(
             About,
             "About",

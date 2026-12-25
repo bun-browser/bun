@@ -11,6 +11,92 @@ use bun_shell::Rect;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
+type FormResponse = tokio::sync::oneshot::Receiver<Result<Output>>;
+
+pub(crate) async fn form_allows_discard(response: FormResponse, limit: Duration) -> bool {
+    matches!(
+        tokio::time::timeout(limit, response).await,
+        Ok(Ok(Ok(Output::Json(Value::Bool(true)))))
+    )
+}
+
+#[tokio::test]
+async fn missing_or_late_form_response_keeps_the_page() {
+    let (send, recv) = tokio::sync::oneshot::channel();
+    assert!(!form_allows_discard(recv, Duration::ZERO).await);
+    assert!(send.send(Ok(Output::Json(json!(true)))).is_err());
+    for reply in [Err(anyhow!("unavailable")), Ok(Output::Json(json!("true")))] {
+        let (send, recv) = tokio::sync::oneshot::channel();
+        send.send(reply).unwrap();
+        assert!(!form_allows_discard(recv, Duration::from_secs(3)).await);
+    }
+}
+
+#[test]
+fn disposable_never_serializes_or_falls_back_to_the_default_renderer() {
+    struct Ordinary;
+    impl Renderer for Ordinary {
+        fn create(&mut self, _: ViewId, _: &str, _: Viewport) -> Result<std::rc::Rc<dyn Page>> {
+            panic!("used shared renderer")
+        }
+    }
+    let mut tabs = Tabs::new(
+        Box::new(Ordinary),
+        Viewport {
+            bounds: Rect::new(0, 0, 10, 10),
+            clip: None,
+        },
+    );
+    let before = tabs.session();
+    tabs.disposable().unwrap();
+    let id = tabs.active().id;
+    assert!(tabs
+        .apply(Action::Open("https://secret.test/".into()))
+        .is_err());
+    let i = tabs.index(id).unwrap();
+    tabs.entries[i].info.url = "https://secret.test/".into();
+    assert_eq!(tabs.session(), before);
+    tabs.apply(Action::NewTab(None)).unwrap();
+    assert_eq!(tabs.session().active, 1);
+    // Opening or switching between disposable tabs must not change the
+    // ordinary session, including the tab selected on the next launch.
+    let saved = tabs.session();
+    tabs.disposable().unwrap();
+    let another = tabs.active().id;
+    assert_eq!(tabs.session(), saved);
+    tabs.apply(Action::Activate(id)).unwrap();
+    assert_eq!(tabs.session(), saved);
+    let (reply, mut response) = tokio::sync::oneshot::channel();
+    tabs.handle(Request {
+        tab: None,
+        action: Action::List,
+        reply,
+    });
+    let Output::Json(list) = response.try_recv().unwrap().unwrap() else {
+        panic!("expected tab list")
+    };
+    assert_eq!(list.as_array().unwrap().len(), saved.tabs.len());
+    assert!(!list.to_string().contains("secret.test"));
+    let (reply, mut response) = tokio::sync::oneshot::channel();
+    tabs.handle(Request {
+        tab: None,
+        action: Action::Close(id),
+        reply,
+    });
+    assert!(response.try_recv().unwrap().is_err());
+    assert_eq!(tabs.active().id, id);
+    tabs.apply(Action::Close(id)).unwrap();
+    tabs.apply(Action::Close(another)).unwrap();
+    assert!(!serde_json::to_string(&tabs.session())
+        .unwrap()
+        .contains("secret.test"));
+    // The selected ordinary tab need not be the last one in the strip.
+    tabs.apply(Action::Activate(1)).unwrap();
+    tabs.disposable().unwrap();
+    tabs.apply(Action::Close(tabs.active().id)).unwrap();
+    assert_eq!(tabs.active().id, 1);
+}
+
 struct Live {
     view: ViewId,
     page: std::rc::Rc<dyn Page>,
@@ -19,6 +105,8 @@ struct Live {
 
 struct Entry {
     info: Tab,
+    disposable: bool,
+    keep_awake: bool,
     icon: Option<String>,
     previous: Option<(String, String, Option<String>)>,
     traversing_history: bool,
@@ -30,6 +118,8 @@ struct Entry {
 impl Entry {
     fn new(id: TabId, url: String, title: String) -> Self {
         Self {
+            disposable: false,
+            keep_awake: false,
             info: Tab {
                 id,
                 active: false,
@@ -63,12 +153,16 @@ impl Entry {
         }
     }
 
-    fn interrupted(&mut self) {
+    fn restore_previous(&mut self) {
         if let Some((url, title, icon)) = self.previous.take() {
             self.info.url = url;
             self.info.title = title;
             self.icon = icon;
         }
+    }
+
+    fn interrupted(&mut self) {
+        self.restore_previous();
         self.complete(Err(anyhow!(
             "navigation was interrupted before a document loaded"
         )));
@@ -89,6 +183,8 @@ pub struct Tabs {
     entries: Vec<Entry>,
     renderer: Box<dyn Renderer>,
     active: TabId,
+    // Keep the selected ordinary tab stable while disposable tabs are active.
+    session_active: TabId,
     next: TabId,
     generation: u64,
     viewport: Viewport,
@@ -107,6 +203,7 @@ impl Tabs {
             entries: vec![first],
             renderer,
             active: 1,
+            session_active: 1,
             next: 2,
             generation: 1,
             viewport,
@@ -120,6 +217,30 @@ impl Tabs {
 
     pub fn all(&self) -> impl Iterator<Item = &Tab> {
         self.entries.iter().map(|entry| &entry.info)
+    }
+
+    pub(crate) fn with_privacy(&self) -> impl Iterator<Item = (&Tab, bool)> {
+        self.entries
+            .iter()
+            .map(|entry| (&entry.info, entry.disposable))
+    }
+
+    pub(crate) fn is_disposable(&self, id: TabId) -> bool {
+        self.entries.iter().any(|e| e.info.id == id && e.disposable)
+    }
+
+    pub(crate) fn disposable(&mut self) -> Result<()> {
+        self.new_tab(None, true).map(|_| ())
+    }
+
+    pub(crate) fn keep_awake(&self, id: TabId) -> bool {
+        self.entries.iter().any(|e| e.info.id == id && e.keep_awake)
+    }
+
+    pub(crate) fn toggle_awake(&mut self, id: TabId) {
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.info.id == id) {
+            entry.keep_awake = !entry.keep_awake;
+        }
     }
 
     pub fn active(&self) -> &Tab {
@@ -205,11 +326,15 @@ impl Tabs {
     }
 
     pub fn session(&self) -> SessionWindow {
+        let saved = self.entries.iter().filter(|e| !e.disposable);
         SessionWindow {
             window: None,
-            active: self.index(self.active).unwrap_or_default(),
-            tabs: self
-                .all()
+            active: saved
+                .clone()
+                .position(|e| e.info.id == self.session_active)
+                .unwrap_or_default(),
+            tabs: saved
+                .map(|e| &e.info)
                 .map(|t| SessionTab {
                     title: t.title.clone(),
                     url: t.url.clone(),
@@ -264,6 +389,9 @@ impl Tabs {
             }
             entry.info.active = entry.info.id == id;
             if entry.info.active {
+                if !entry.disposable {
+                    self.session_active = id;
+                }
                 entry.last_used = Instant::now();
             }
         }
@@ -314,7 +442,11 @@ impl Tabs {
                     generation: self.generation,
                 };
                 self.generation += 1;
-                let page = self.renderer.create(view, &url, self.viewport)?;
+                let page = if entry.disposable {
+                    self.renderer.create_disposable(view, &url, self.viewport)?
+                } else {
+                    self.renderer.create(view, &url, self.viewport)?
+                };
                 entry.live = Some(Live {
                     view,
                     page,
@@ -411,12 +543,41 @@ impl Tabs {
         Ok(())
     }
 
-    pub fn suspend_inactive(&mut self, idle: Duration) {
-        for entry in &mut self.entries {
+    pub(crate) fn check_inactive(&self, idle: Duration) -> Vec<(ViewId, Instant, FormResponse)> {
+        self.entries
+            .iter()
+            .filter_map(|entry| {
+                let live = entry.live.as_ref()?;
+                if entry.info.active
+                    || self.split == Some(entry.info.id)
+                    || entry.keep_awake
+                    || entry.disposable
+                    || entry.info.loading
+                    || entry.last_used.elapsed() < idle
+                    || live.page.playing_audio()
+                {
+                    return None;
+                }
+                // Only a boolean leaves the document. An inaccessible frame,
+                // missing script, exception or timeout vetoes the discard.
+                let (send, receive) = tokio::sync::oneshot::channel();
+                live.page
+                    .evaluate(include_str!("engine/system/forms.js"), send);
+                Some((live.view, entry.last_used, receive))
+            })
+            .collect()
+    }
+
+    pub(crate) fn suspend_checked(&mut self, view: ViewId, stamp: Instant) {
+        if self.split == Some(view.tab) {
+            return;
+        }
+        if let Some(entry) = self.source(view) {
             if !entry.info.active
-                && self.split != Some(entry.info.id)
                 && !entry.info.loading
-                && entry.last_used.elapsed() >= idle
+                && !entry.disposable
+                && !entry.keep_awake
+                && entry.last_used == stamp
                 && entry.live.as_ref().is_some_and(|l| !l.page.playing_audio())
             {
                 entry.live = None;
@@ -429,25 +590,32 @@ impl Tabs {
         self.change(self.active, action).map(|_| ())
     }
 
+    fn new_tab(&mut self, location: Option<String>, disposable: bool) -> Result<TabId> {
+        ensure!(self.entries.len() < 500, "tab limit reached");
+        let id = self.next;
+        self.next += 1;
+        let mut entry = Entry::new(id, NEWTAB_URL.into(), String::new());
+        entry.disposable = disposable;
+        self.entries.push(entry);
+        if let Err(e) = self.load(id, location.unwrap_or_else(|| NEWTAB_URL.into())) {
+            self.entries.pop();
+            return Err(e);
+        }
+        self.split = None;
+        self.mark_active(id);
+        self.layout()?;
+        Ok(id)
+    }
+
     fn change(&mut self, id: TabId, action: Action) -> Result<Response> {
         let selected = match action {
-            Action::List => return Ok(Response::Now(json!(self.all().collect::<Vec<_>>()))),
-            Action::NewTab(location) => {
-                ensure!(self.entries.len() < 500, "tab limit reached");
-                let id = self.next;
-                self.next += 1;
-                let url = location.unwrap_or_else(|| NEWTAB_URL.into());
-                self.entries
-                    .push(Entry::new(id, NEWTAB_URL.into(), String::new()));
-                if let Err(e) = self.load(id, url) {
-                    self.entries.pop();
-                    return Err(e);
-                }
-                self.split = None;
-                self.mark_active(id);
-                self.layout()?;
-                id
+            Action::List => {
+                let ordinary = self
+                    .with_privacy()
+                    .filter_map(|(tab, private)| (!private).then_some(tab));
+                return Ok(Response::Now(json!(ordinary.collect::<Vec<_>>())));
             }
+            Action::NewTab(location) => self.new_tab(location, false)?,
             Action::Open(url) => {
                 self.load(id, url)?;
                 id
@@ -474,8 +642,13 @@ impl Tabs {
                     self.next += 1;
                 }
                 if id == self.active {
+                    let previous = (removed.disposable
+                        && self.index(self.session_active).is_ok()
+                        && !self.entries.iter().any(|e| e.disposable))
+                    .then_some(self.session_active);
                     self.mark_active(
                         self.split
+                            .or(previous)
                             .unwrap_or(self.entries[index.min(self.entries.len() - 1)].info.id),
                     );
                     self.split = None;
@@ -521,6 +694,17 @@ impl Tabs {
             return;
         }
         let id = tab.unwrap_or(self.active);
+        // The UI disallows automated disposable tabs. Enforce the boundary
+        // here too for requests from extension popups and queued commands.
+        let target = match action {
+            Action::Activate(target) | Action::Close(target) => Some(target),
+            Action::List | Action::NewTab(_) => None,
+            _ => Some(id),
+        };
+        if target.is_some_and(|target| self.is_disposable(target)) {
+            let _ = reply.send(Err(anyhow!("unknown tab ID")));
+            return;
+        }
         let result = match action {
             Action::Evaluate(_) | Action::Screenshot => {
                 match self.index(id).and_then(|i| {
@@ -570,6 +754,7 @@ impl Tabs {
 
     pub fn started(&mut self, view: ViewId, url: String) {
         if let Some(entry) = self.source(view) {
+            entry.last_used = Instant::now();
             // Both native adapters send Started at document commit.
             entry.previous = None;
             entry.traversing_history = false;
@@ -613,6 +798,11 @@ impl Tabs {
 
     pub fn failed(&mut self, view: ViewId, message: String) {
         if let Some(entry) = self.source(view) {
+            if message == crate::phishing::BLOCKED {
+                // A policy veto keeps the old document. Its address must remain
+                // visible even when the rejected URL came from a redirect.
+                entry.restore_previous();
+            }
             entry.complete(Err(anyhow!(message)));
         }
     }

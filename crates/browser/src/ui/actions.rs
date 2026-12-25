@@ -47,6 +47,36 @@ pub(super) struct Resize {
 }
 
 impl State {
+    pub(super) fn disposable_tab(&mut self) {
+        self.show(Panel::None);
+        if self.desktop.automated {
+            self.error = self
+                .lang
+                .t("Disposable tabs are unavailable during automation")
+                .into();
+            return;
+        }
+        let result = self.tabs.disposable().and_then(|_| self.save_window());
+        self.record(result);
+        self.address();
+    }
+
+    pub(super) fn private_window(&mut self) {
+        self.show(Panel::None);
+        if self.desktop.automated {
+            self.error = self
+                .lang
+                .t("Private windows are unavailable during automation")
+                .into();
+            return;
+        }
+        let result = std::env::current_exe()
+            .and_then(|exe| std::process::Command::new(exe).arg("--ephemeral").spawn());
+        if result.is_err() {
+            self.error = self.lang.t("Unable to start an isolated process").into();
+        }
+    }
+
     pub fn record<T>(&mut self, result: Result<T>) {
         if let Err(e) = result {
             self.error = e.to_string();
@@ -97,6 +127,9 @@ impl State {
     }
 
     pub(super) fn bookmark_tab(&mut self, id: TabId) {
+        if self.tabs.is_disposable(id) {
+            return;
+        }
         let Some(tab) = self.tabs.all().find(|t| t.id == id) else {
             return;
         };
@@ -123,6 +156,9 @@ impl State {
     }
 
     pub fn toggle_shield(&mut self) {
+        if self.desktop.db.is_isolated() || self.tabs.is_disposable(self.tabs.active().id) {
+            return;
+        }
         if let Some(site) = site_key_of(&self.tabs.active().url) {
             self.save_preferences(|settings| {
                 if !settings.adblock_enabled {
@@ -144,7 +180,7 @@ impl State {
         if matches!(self.panel, Panel::Popup(_)) {
             self.popup.close();
         }
-        if self.panel == Panel::Welcome && panel != Panel::Welcome {
+        if self.panel == Panel::Welcome && panel != Panel::Welcome && self.protection.is_some() {
             let result = self.desktop.db.put("welcome", &true);
             self.record(result);
         }
@@ -190,6 +226,9 @@ impl State {
         self.clear_previews();
         let frame_id = self.frame_id;
         for (tab, page) in self.tabs.visible_pages() {
+            if self.tabs.is_disposable(tab) {
+                continue;
+            }
             self.previews.insert(tab, Default::default());
             let (reply, rx) = oneshot::channel();
             page.screenshot(reply);
@@ -333,7 +372,7 @@ impl State {
 
     pub fn shortcut(&mut self, key: Shortcut) {
         use Shortcut::*;
-        if self.panel == Panel::Welcome && key != Escape {
+        if self.panel == Panel::Welcome && (key != Escape || self.protection.is_none()) {
             return;
         }
         let id = self

@@ -11,7 +11,7 @@ impl Menus {
         let menus = self.clone();
         web.webview().connect_context_menu(move |_, menu, _, hit| {
             let Some((lang, items)) = menus.items(view, hit.link_uri().as_deref()) else {
-                return false;
+                return true;
             };
             let original = menu.items();
             let more = webkit2gtk::ContextMenu::new();

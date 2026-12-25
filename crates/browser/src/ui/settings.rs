@@ -63,6 +63,10 @@ pub(super) fn SettingsPanel(section: Section) -> Element {
                         div {class:"set-scroll",key:"{current:?}",
                             div {class:"set-inner",
                                 h2 {class:"set-title","{l.t(title)}"}
+                                if current==Some(Section::Privacy) {
+                                    super::passwords::Passwords {}
+                                    Phishing {}
+                                }
                                 if current==Some(Section::Transfer) {Transfer {}}
                                 else if current==Some(Section::Help) {Help {}}
                                 else if current==Some(Section::About) {About {}}
@@ -146,6 +150,9 @@ fn Setting(item: Item, choose: EventHandler<Section>) -> Element {
         }}
     };
     match control {
+        Shield | Lists | Cookies | Signals if ui.desktop.db.is_isolated() => {
+            rsx! {Row {label, hint:"Required in maximum privacy mode",span {class:"set-status ok","{l.t(\"Enabled\")}"}}}
+        }
         Locale => rsx! {LocalePicker {item}},
         Engine => rsx! {EnginePicker {item}},
         Theme => rsx! {ThemePicker {item}},
@@ -189,17 +196,16 @@ fn Setting(item: Item, choose: EventHandler<Section>) -> Element {
             rsx! {Row {label,hint,span {class:"set-status",if cfg!(target_os="macos") {"WKWebView"}else{"{l.t(\"Deny by default\")}"}}}}
         }
         WebRtc => {
-            rsx! {Row {label,hint,span {class:"set-status",if cfg!(windows) {"UDP · proxy"}else {"WebRTC · {l.t(\"Disabled\")}"}}}}
+            rsx! {Row {label,hint,span {class:"set-status",if cfg!(windows) && !ui.desktop.ephemeral && !ui.tabs.is_disposable(ui.tabs.active().id) {"UDP · proxy"}else {"WebRTC · {l.t(\"Disabled\")}"}}}}
         }
         Filters => rsx! {Row {label,hint,span {class:"set-status",
             if cfg!(target_os="macos") {"{l.t(\"Cosmetic filters only\")}"}
             else if !prefs.adblock_enabled {"{l.t(\"Disabled\")}"}
             else { {format!("{} / {}", enabled_lists(&prefs.disabled_lists), LISTS.len())} }
         }}},
-        Ephemeral => rsx! {Row {label,hint,button {class:"btn",onclick:move |_|{
-            let result=std::env::current_exe().and_then(|exe|std::process::Command::new(exe).arg("--ephemeral").spawn());
-            if let Err(e)=result{state.write().error=e.to_string();}
-        },"{l.t(\"New Window\")}"} }},
+        Ephemeral => {
+            rsx! {Row {label,hint,button {class:"btn",onclick:move |_|state.write().private_window(),"{l.t(\"Maximum privacy\")} · Tor"} }}
+        }
         Shortcut(keys) => rsx! {Keys {label,keys}},
         Link(target) => rsx! {Row {label,hint,
             button {class:"btn",onclick:move |_|choose.call(target),"{l.t(target.label())}"}
@@ -330,6 +336,7 @@ fn ShieldWidget() -> Element {
     let l = ui.lang;
     let enabled = ui.settings.adblock_enabled;
     let active = ui.shield_on();
+    let fixed = ui.desktop.db.is_isolated() || ui.tabs.is_disposable(ui.tabs.active().id);
     rsx! {
             div {class:"shield-widget",class:if !active {"off"},
                 div {class:"shield-widget-head",span {class:"widget-icon",Icon {name:"shield",size:17}}
@@ -341,13 +348,13 @@ fn ShieldWidget() -> Element {
                     }
                 }
                 div {class:"widget-actions",
-                    button {class:"btn",disabled:crate::tabs::internal(&ui.tabs.active().url),onclick:move |_|state.write().toggle_shield(),
+                    button {class:"btn",disabled:fixed||crate::tabs::internal(&ui.tabs.active().url),onclick:move |_|state.write().toggle_shield(),
                         if active {"{l.t(\"Pause on this site\")}"} else {"{l.t(\"Enable on this site\")}"}
                     }
-                    button {class:"btn",onclick:move |_|state.write().save_preferences(|s|s.adblock_enabled = !s.adblock_enabled),
+                    button {class:"btn",disabled:fixed,onclick:move |_|state.write().save_preferences(|s|s.adblock_enabled = !s.adblock_enabled),
                         if enabled {"{l.t(\"Pause everywhere\")}"}else {"{l.t(\"Enable everywhere\")}"}
                     }
-                    button {class:"btn",title:l.t("Pick an element on the page to hide it (adds a rule to My filters)"),
+                    button {class:"btn",disabled:fixed,title:l.t("Pick an element on the page to hide it (adds a rule to My filters)"),
                         onclick:move |_|state.write().pick_element(),"{l.t(\"Block element…\")}"}
                 }
             }
@@ -366,6 +373,10 @@ async fn load_list(client: &NativeClient, url: &str) -> Result<String> {
 }
 
 async fn add_list(mut state: Signal<State>, url: String) -> Result<()> {
+    ensure!(
+        !state.read().desktop.db.is_isolated(),
+        "Custom lists are disabled in maximum privacy mode"
+    );
     let proxy = state.read().desktop.route.port();
     let lists = state.read().settings.custom_lists.clone();
     ensure!(
@@ -388,6 +399,10 @@ async fn add_list(mut state: Signal<State>, url: String) -> Result<()> {
 
 async fn refresh_lists(state: Signal<State>) -> Result<()> {
     let desktop = state.read().desktop.clone();
+    ensure!(
+        !desktop.db.is_isolated(),
+        "Custom lists are disabled in maximum privacy mode"
+    );
     let lists = state.read().settings.custom_lists.clone();
     let client = NativeClient::routed(desktop.route.port())?;
     let mut cached = Vec::new();
@@ -469,6 +484,13 @@ fn NetworkSettings(item: Item) -> Element {
         None => ("", l.t("System DNS (no DoH)").to_owned()),
     };
     let restart = prefs.network != *active;
+    if ui.desktop.db.is_isolated() {
+        return rsx! {div {class:"network-card",
+            Caption {label:"Tor · SOCKS5", hint:tor_hint}
+            div {class:"network-status {status_class}",role:"status","{route}"}
+            span {class:"set-row-hint","{l.t(\"Private pages require Tor. Sites may still identify you.\")}"}
+        }};
+    }
     #[cfg(windows)]
     let restart = restart || ui.desktop.pages.restrict_cookies != prefs.block_third_party_cookies;
     rsx! {div {class:"network-card",
@@ -603,6 +625,58 @@ fn FilterLists(item: Item) -> Element {
 }
 
 #[component]
+fn Phishing() -> Element {
+    let state = use_context::<Signal<State>>();
+    let ui = state.read();
+    let l = ui.lang;
+    let db = ui.desktop.pages.policy.phishing();
+    let mut count = use_signal(|| db.len());
+    let changes = db.changes();
+    use_future(move || {
+        let mut rx = changes.clone();
+        async move {
+            loop {
+                count.set(*rx.borrow_and_update());
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    let mut status = use_signal(String::new);
+    rsx! {
+        h3 {class:"set-group","{l.t(\"Phishing protection\")}"}
+        div {class:"set-card vault-fields",
+            span {"PhishTank · {count} {l.t(\"addresses · daily updates\")}"}
+            if count()==0 {span {role:"alert","{l.t(\"No local list yet. Phishing checks are unavailable.\")}"}}
+            div {class:"vault-row",
+                button {class:"btn",onclick:move |_|async move {
+                    let db=state.peek().desktop.pages.policy.phishing().clone();
+                    let root=(!state.peek().desktop.ephemeral).then(||state.peek().desktop.db.root.clone());
+                    if let Some(file)=rfd::AsyncFileDialog::new().add_filter("PhishTank",&["csv"]).pick_file().await {
+                        let path=file.path().to_owned();
+                        let result=tokio::task::spawn_blocking(move ||db.import(root.as_deref(),&path)).await;
+                        status.set(if matches!(result,Ok(Ok(_))) {"List updated"}else{"Invalid list or read error"}.into());
+                    }
+                },"{l.t(\"Import\")} PhishTank CSV"}
+                if !ui.desktop.ephemeral && !ui.tabs.is_disposable(ui.tabs.active().id) && std::env::var_os("BUN_SAFE_BROWSING_KEY").is_some() {
+                    button {class:"btn",onclick:move |_|async move {
+                        let db=state.peek().desktop.pages.policy.phishing().clone();
+                        let url=state.peek().tabs.active().url.clone();
+                        let proxy=state.peek().desktop.route.port();
+                        let message=match db.check_prefix(&url,proxy).await {
+                            Ok(true)=>crate::phishing::BLOCKED,Ok(false)=>"No domain match",Err(_)=>"Domain lookup failed"
+                        };
+                        status.set(message.into());
+                    },"Google Safe Browsing · {l.t(\"Check domain prefix\")}"}
+                }
+            }
+            span {role:"status","{l.t(&status())}"}
+        }
+    }
+}
+
+#[component]
 fn PrivacySummary() -> Element {
     let state = use_context::<Signal<State>>();
     let ui = state.read();
@@ -623,7 +697,7 @@ fn PrivacySummary() -> Element {
                     }
                 }}
                 div {h4 {"{l.t(\"What Bun does not do\")}"}ul {
-                    li {"{l.t(\"No account, no telemetry, no crash reports and no cloud sync.\")}"}
+                    li {"{l.t(\"No account required. Password sync is off by default.\")}"}
                     li {{l.t("privacy.bookmarkIcons")}}
                     li {"{l.t(\"Bun never uploads your history, bookmarks, downloads or filter rules anywhere.\")}"}
                 }}
@@ -710,8 +784,10 @@ fn HelpCard(section: &'static str, paragraphs: usize) -> Element {
                 p {class:"help-note",{l.t("privacy.bookmarkIcons")}}
             }
             if section=="privacy" {
-                p {{l.t("Bun is a quiet, fast browser with privacy on by default: no account, no telemetry and no cloud sync.")}}
-                p {"{l.t(\"docs.privacy.p2\")}"}
+                p {{l.t("No account required. Password sync is off by default.")}}
+                p {{l.t("Maximum privacy opens a separate process with a temporary profile. It requires Tor and disables extensions, passwords, profile transfers and MCP.")}}
+                p {{l.t("Disposable tabs have separate site data. They use the same network connection as the rest of the window.")}}
+                p {{l.t("Bun downloads the PhishTank list daily and checks addresses locally.")}}
                 p {class:"help-note",{l.t("DNS-over-HTTPS is handled by Bun's local router (Quad9 by default). It protects DNS queries but does not hide your IP address.")}}
                 if std::env::var_os("BUN_TOR_DIR").is_some() {
                     p {"Tor Expert Bundle · BUN_TOR_DIR"}
@@ -834,11 +910,11 @@ fn About() -> Element {
         }
         div {class:"set-card",
             super::updates::Updates {}
-            Row {label:"Local service",span {dir:"ltr","{origin}"}}
+            Row {label:"Local service",span {dir:"ltr",if ui.desktop.db.is_isolated() {"{l.t(\"Disabled\")}"} else {"{origin}"}}}
             Row {label:"MCP",span {class:"set-status",if ui.desktop.automated {"{l.t(\"Enabled\")}"}else{"{l.t(\"Disabled\")}"}}}
         }
         div {class:"about-actions",
-            button {class:"btn",onclick:move |_|{
+            button {class:"btn",disabled:ui.desktop.db.is_isolated(),onclick:move |_|{
                 if confirm(l.t("Default browser"),l.t("Set Bun as your default browser?")){state.write().record(crate::registration::register(true));}
             },"{l.t(\"Default browser\")}"}
             button {class:"btn",onclick:move |_|{
@@ -969,6 +1045,9 @@ fn Transfer() -> Element {
     let mut state = use_context::<Signal<State>>();
     let ui = state.read();
     let l = ui.lang;
+    if ui.desktop.db.is_isolated() {
+        return rsx! {p {class:"privacy-ephemeral","{l.t(\"Profile transfers are disabled in maximum privacy mode.\")}"}};
+    }
     let mut secret = use_signal(String::new);
     let restart = !ui.desktop.automated;
     let mut busy = use_signal(|| false);
@@ -1092,7 +1171,7 @@ fn Transfer() -> Element {
                             (true,true)=>"btn export-snapshot", (true,false)=>"btn export-key",
                             (false,true)=>"btn import-snapshot", (false,false)=>"btn import-key",
                         },
-                            disabled:busy()||current.is_some()||(full&&(ui.desktop.ephemeral||(save&&secret.read().is_empty()))),
+                            disabled:ui.desktop.db.is_isolated()||busy()||current.is_some()||(full&&(ui.desktop.ephemeral||(save&&secret.read().is_empty()))),
                             onclick:move |_|async move{
                                 if busy() {return;}
                                 busy.set(true);
@@ -1254,6 +1333,10 @@ async fn transfer(
     mut preview: Signal<Option<Preview>>,
     mut options: Signal<ImportOptions>,
 ) -> Result<Option<TransferNotice>> {
+    ensure!(
+        !state.read().desktop.db.is_isolated(),
+        "Profile transfers are disabled in maximum privacy mode"
+    );
     ensure!(
         !full || (!state.read().desktop.ephemeral && (!save || !secret.is_empty())),
         "snapshot password and persistent profile required"

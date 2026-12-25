@@ -35,6 +35,7 @@ mod instance;
 mod language;
 mod library;
 mod menu;
+mod passwords;
 mod restart;
 mod settings;
 mod styles;
@@ -130,7 +131,7 @@ fn config(root: &Path, placement: Option<WindowState>) -> Config {
 pub fn launch(
     profile: Profile,
     service: LocalService,
-    mut temp: Option<tempfile::TempDir>,
+    mut temp: Option<crate::isolation::PrivateDir>,
     url: Option<String>,
     inbox: Option<Inbox>,
     resume_transfer: bool,
@@ -171,7 +172,8 @@ pub fn launch(
         desktop.db.put("transfer_notice", &notice)?;
     }
     let restart = desktop.restart.clone();
-    #[cfg(target_os = "linux")]
+    let disposable = desktop.pages.cleanups.clone();
+    #[cfg(any(windows, target_os = "linux"))]
     let cleanup = desktop.pages.private_cleanup();
     let ctx = Rc::new(Launch {
         desktop,
@@ -187,10 +189,11 @@ pub fn launch(
         if matches!(event, WindowEvent::LoopDestroyed) {
             drop(instance.take());
             if let Some(dir) = temp.take() {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(windows, target_os = "linux"))]
                 cleanup(dir.path());
-                remove_private_profile(dir);
+                dir.cleanup();
             }
+            disposable.finish();
             if let Some(next) = restart.take() {
                 if let Err(e) = next.finish() {
                     eprintln!("Bun snapshot restart: {e}");
@@ -218,25 +221,27 @@ fn private_profile_waits_for_delayed_webview_file_release() {
         std::thread::sleep(Duration::from_millis(3500));
         drop(lock);
     });
-    remove_private_profile(dir);
+    remove_private_profile(dir.path());
     release.join().unwrap();
     assert!(!path.try_exists().unwrap());
 }
 
-fn remove_private_profile(dir: tempfile::TempDir) {
+pub(crate) fn remove_private_profile(path: &Path) {
     // WebView2's browser process can outlive Controller::Close briefly. Only
     // retry removal of the directory allocated by this process, after the last
     // window has closed. Nothing here accepts a user-supplied path.
-    let path = dir.keep();
     let limit = Duration::from_secs(if cfg!(windows) { 10 } else { 3 });
     let start = std::time::Instant::now();
     let mut delay = Duration::from_millis(25);
     loop {
-        match std::fs::remove_dir_all(&path) {
+        match std::fs::remove_dir_all(path) {
             Ok(()) => return,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-            Err(e) if start.elapsed() >= limit => {
-                eprintln!("temporary profile cleanup at {}: {e}", path.display());
+            Err(error) if start.elapsed() >= limit => {
+                eprintln!(
+                    "Bun: temporary cleanup deferred until next launch (OS code {:?})",
+                    error.raw_os_error()
+                );
                 return;
             }
             Err(_) => {}
@@ -320,6 +325,8 @@ struct State {
     find: find::Find,
     events: mpsc::UnboundedSender<Event>,
     error: String,
+    vault: std::cell::OnceCell<std::sync::Arc<crate::vault::Vault>>,
+    protection: Option<crate::vault::Mode>,
 }
 
 impl State {
@@ -355,7 +362,6 @@ impl State {
         let welcome = ctx.first
             && !desktop.automated
             && !desktop.ephemeral
-            && ctx.url.is_none()
             && !desktop.db.get::<bool>("welcome")?.unwrap_or_default();
         let mut state = Self {
             desktop: desktop.clone(),
@@ -387,6 +393,9 @@ impl State {
             find: Default::default(),
             events,
             error: String::new(),
+            vault: Default::default(),
+            protection: (!cfg!(any(windows, target_os = "linux")))
+                .then_some(crate::vault::Mode::Disabled),
         };
         state.resize();
         state.save_window()?;
@@ -471,11 +480,9 @@ impl State {
         }
         if let Action::Close(id) = action {
             self.zoom.remove(&id);
-            if let Some(tab) = self
-                .tabs
-                .all()
-                .find(|t| t.id == id && !crate::tabs::internal(&t.url))
-            {
+            if let Some(tab) = self.tabs.all().find(|t| {
+                t.id == id && !self.tabs.is_disposable(id) && !crate::tabs::internal(&t.url)
+            }) {
                 if self.closed.len() >= 25 {
                     self.closed.remove(0);
                 }
@@ -557,6 +564,9 @@ impl State {
                 self.tabs.started(id, url);
             }
             Event::Favicon(id, url, png) => {
+                if self.tabs.is_disposable(id.tab) {
+                    return Ok(());
+                }
                 if let Some(icon) = self.tabs.favicon(id, &url, &png) {
                     if let Some(mark) = self.bookmarks.items.iter_mut().find(|m| m.url == url) {
                         if mark.icon.as_ref() != Some(&icon) {
@@ -568,6 +578,11 @@ impl State {
                 }
             }
             Event::Loaded(id, url) => {
+                if self.tabs.is_disposable(id.tab) {
+                    // Shield already ran at Started. Skip all profile side effects.
+                    self.tabs.loaded(id, url);
+                    return Ok(());
+                }
                 if let Some(tab) = self.tabs.loaded(id, url.clone()) {
                     self.desktop.db.visit(&HistoryEntry {
                         url: tab.url.clone(),
@@ -599,10 +614,27 @@ impl State {
                 self.save_window()?;
             }
             Event::Failed(id, error) => {
-                self.error.clone_from(&error);
+                let blocked = error == crate::phishing::BLOCKED;
+                self.error = if blocked {
+                    self.lang.t(crate::phishing::BLOCKED).to_string()
+                } else if self.desktop.db.is_isolated() {
+                    self.lang
+                        .t("Private page unavailable. Check Tor. Direct connections are disabled.")
+                        .to_string()
+                } else {
+                    error.clone()
+                };
                 self.tabs.failed(id, error);
+                if blocked {
+                    // The provisional address was saved when navigation began.
+                    self.save_window()?;
+                }
             }
             Event::Title(id, title) => {
+                if self.tabs.is_disposable(id.tab) {
+                    self.tabs.title(id, title);
+                    return Ok(());
+                }
                 if let Some(tab) = self.tabs.title(id, title) {
                     if !tab.loading {
                         self.desktop.db.update_title(&tab.url, &tab.title)?;
@@ -615,6 +647,13 @@ impl State {
                 }
             }
             Event::Command(action) => self.perform(action),
+            Event::OpenInTab(id, url) => {
+                // The address bar belongs to the tab that rendered it. It may
+                // have been closed or replaced while its event was queued.
+                if self.tabs.active().id == id {
+                    self.perform(Action::Open(url));
+                }
+            }
             Event::Split(left, right) => {
                 self.exit_page_fullscreen();
                 self.show(Panel::None);
@@ -659,11 +698,18 @@ impl State {
             } => {
                 if self.tabs.page_for(view).is_some() {
                     self.tabs.interrupted(view, Some(&url));
+                    if self.tabs.is_disposable(view.tab) {
+                        self.error = self
+                            .lang
+                            .t("Downloads are disabled in disposable tabs")
+                            .into();
+                        return Ok(());
+                    }
                     self.request_download(url, hint, transfer);
                 }
             }
             Event::Picked(id, rule) => {
-                if self.tabs.visible(id) {
+                if self.tabs.active_view() == Some(id) && !self.tabs.is_disposable(id.tab) {
                     self.apply_picked(rule);
                 }
             }
@@ -781,10 +827,20 @@ fn app() -> Element {
         spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(60)).await;
-                state
-                    .write()
-                    .tabs
-                    .suspend_inactive(Duration::from_secs(120));
+                // A fresh in-memory WebKit context cannot resume a discarded login.
+                if cfg!(target_os = "linux") && state.peek().desktop.db.is_isolated() {
+                    break;
+                }
+                for (id, stamp, response) in
+                    state.peek().tabs.check_inactive(Duration::from_secs(120))
+                {
+                    spawn(async move {
+                        if crate::tabs::form_allows_discard(response, Duration::from_secs(3)).await
+                        {
+                            state.write().tabs.suspend_checked(id, stamp);
+                        }
+                    });
+                }
             }
         });
         Ok(state)

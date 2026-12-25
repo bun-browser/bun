@@ -499,7 +499,10 @@ impl State {
     }
 
     pub(super) fn open_popup(&mut self, index: usize) -> Result<()> {
-        ensure!(!self.desktop.ephemeral, "extensions disabled");
+        ensure!(
+            !self.desktop.ephemeral && !self.tabs.is_disposable(self.tabs.active().id),
+            "extensions disabled"
+        );
         ensure!(
             self.extension_revision == self.desktop.extension_revision.get(),
             "extension list changed"
@@ -565,7 +568,8 @@ impl State {
             PopupRequest::Query { seq, active } => {
                 let tabs = self
                     .tabs
-                    .all()
+                    .with_privacy()
+                    .filter_map(|(tab, disposable)| (!disposable).then_some(tab))
                     .filter(|t| active.is_none_or(|a| a == t.active))
                     .map(|t| ext.tab_info(t))
                     .collect();
@@ -591,7 +595,9 @@ impl State {
                 let url = self
                     .tabs
                     .all()
-                    .find(|t| t.id == tab && !t.loading && !t.suspended)
+                    .find(|t| {
+                        t.id == tab && !t.loading && !t.suspended && !self.tabs.is_disposable(t.id)
+                    })
                     .and_then(|t| Url::parse(&t.url).ok());
                 let Some(url) =
                     url.filter(|u| ext.has("tabs") && ext.scripts.iter().any(|s| s.applies_to(u)))
@@ -635,8 +641,11 @@ impl State {
         let Ok(page) = Url::parse(url) else { return };
         let mut css = String::new();
         let mut code = String::new();
+        let allow_extensions = !self.desktop.ephemeral && !self.tabs.is_disposable(id.tab);
         for ext in self.extensions.iter().filter(|e| {
-            e.enabled && self.extension_revision == self.desktop.extension_revision.get()
+            e.enabled
+                && allow_extensions
+                && self.extension_revision == self.desktop.extension_revision.get()
         }) {
             for scripts in ext.scripts.iter().filter(|s| s.applies_to(&page)) {
                 css.push_str(&scripts.css.join("\n"));
@@ -773,7 +782,7 @@ pub(super) fn StoreInstall() -> Element {
     let Some(id) = store_id(&ui.tabs.active().url) else {
         return rsx! {};
     };
-    if ui.desktop.ephemeral || ui.desktop.automated {
+    if ui.desktop.ephemeral || ui.desktop.automated || ui.tabs.is_disposable(ui.tabs.active().id) {
         return rsx! {};
     }
     rsx! {
@@ -796,6 +805,9 @@ pub(super) fn Extensions() -> Element {
     let l = ui.lang;
     if ui.desktop.ephemeral {
         return rsx! {div {class:"library-empty","{l.t(\"extensions are disabled in ephemeral sessions\")}"}};
+    }
+    if ui.tabs.is_disposable(ui.tabs.active().id) {
+        return rsx! {div {class:"library-empty","{l.t(\"Extensions are disabled in disposable tabs.\")}"}};
     }
     rsx! {
         div {class:"ext-head-actions",

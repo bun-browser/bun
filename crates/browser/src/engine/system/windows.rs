@@ -4,6 +4,7 @@ use dioxus_desktop::{
     tao::window::Window,
     wry::{WebViewBuilderExtWindows, WebViewExtWindows},
 };
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, CapturePreviewCompletedHandler,
     ContainsFullScreenElementChangedEventHandler, FaviconChangedEventHandler,
@@ -12,8 +13,12 @@ use webview2_com::{
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler, SourceChangedEventHandler,
     WebResourceRequestedEventHandler,
 };
+use windows::Win32::{
+    Foundation::{HANDLE, WAIT_OBJECT_0},
+    System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
+};
 use windows::{
-    core::{Interface, BOOL, PWSTR},
+    core::{w, Interface, BOOL, PWSTR},
     Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT},
     Win32::UI::Shell::{IStream_Read, IStream_Reset, IStream_Size, SHCreateMemStream},
 };
@@ -32,7 +37,96 @@ pub(super) struct Parent {
     first: std::cell::Cell<Option<startup::FirstPage>>,
 }
 
-pub(super) fn parent(window: &DesktopContext) -> Result<Parent> {
+pub(super) type BrowserProcesses = std::collections::HashMap<u32, OwnedHandle>;
+
+fn verify_storage(
+    expected: &std::path::Path,
+    actual: &std::path::Path,
+    in_private: bool,
+) -> Result<()> {
+    ensure!(
+        in_private && actual.canonicalize()? == expected.canonicalize()?,
+        "WebView2 did not confirm an isolated InPrivate profile"
+    );
+    Ok(())
+}
+
+#[test]
+fn rejected_storage_cannot_be_used_for_private_navigation() {
+    let standard = tempfile::tempdir().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    assert!(verify_storage(temp.path(), standard.path(), true).is_err());
+    assert!(verify_storage(temp.path(), temp.path(), false).is_err());
+    assert!(verify_storage(temp.path(), &temp.path().join("missing"), true).is_err());
+    verify_storage(temp.path(), temp.path(), true).unwrap();
+}
+
+impl PageProfile {
+    pub(super) fn track_browser(&self, web: &WebView) -> Result<()> {
+        let mut pid = 0;
+        // SAFETY: the WebView2 belongs to this STA. Open only a wait handle to
+        // its browser while the verified temporary controller is alive.
+        unsafe {
+            web.webview().BrowserProcessId(&mut pid)?;
+            let mut list = self.processes.borrow_mut();
+            list.retain(|_, p| WaitForSingleObject(HANDLE(p.as_raw_handle()), 0) != WAIT_OBJECT_0);
+            // Pages in the same private session can share a browser process.
+            if let std::collections::hash_map::Entry::Vacant(slot) = list.entry(pid) {
+                let handle = OpenProcess(PROCESS_SYNCHRONIZE, false, pid)?;
+                slot.insert(OwnedHandle::from_raw_handle(handle.0));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn private_cleanup(&self) -> impl Fn(&std::path::Path) + 'static {
+        let processes = self.processes.clone();
+        move |_| wait_for_shutdown(processes.take())
+    }
+}
+
+pub(super) fn wait_for_shutdown(processes: BrowserProcesses) {
+    // Chromium can still be writing the profile after Controller::Close.
+    // Wait for the browser to exit before touching its files.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+    for process in processes.into_values() {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        // SAFETY: the local OwnedHandle lives through the entire wait.
+        if unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), left.as_millis() as u32) }
+            != WAIT_OBJECT_0
+        {
+            eprintln!("Bun: WebView2 is still shutting down");
+            break;
+        }
+    }
+}
+
+pub(super) fn parent(window: &DesktopContext, profile: &PageProfile) -> Result<Parent> {
+    // The Dioxus shell is a second, local-only WebView. It owns password
+    // inputs, so its native password manager and developer tools must be off.
+    // SAFETY: all WebView2 calls are made on the owner STA.
+    unsafe {
+        let settings = window.webview.webview().Settings()?;
+        settings.SetAreDevToolsEnabled(false)?;
+        let input = settings.cast::<ICoreWebView2Settings4>()?;
+        input.SetIsPasswordAutosaveEnabled(false)?;
+        input.SetIsGeneralAutofillEnabled(false)?;
+        if profile.storage.temporary() {
+            let mut raw = PWSTR::null();
+            window
+                .webview
+                .environment()
+                .cast::<ICoreWebView2Environment7>()?
+                .UserDataFolder(&mut raw)?;
+            let actual = PathBuf::from(take_pwstr(raw));
+            let root = profile.data.parent().context("missing private root")?;
+            ensure!(
+                actual.canonicalize()? == root.join("chrome").canonicalize()?,
+                "WebView2 did not confirm the temporary shell profile"
+            );
+            profile.track_browser(&window.webview)?;
+        }
+    }
     Ok(Parent {
         window: window.window.clone(),
         environment: std::cell::OnceCell::new(),
@@ -46,10 +140,15 @@ pub(super) fn build<'a>(
     first: Option<WebView>,
     view: ViewId,
     events: Events,
-    policy: Policy,
+    profile: &PageProfile,
     blocked: Arc<AtomicUsize>,
 ) -> Result<WebView> {
-    let builder = match parent.environment.get() {
+    let policy = profile.policy.clone();
+    let isolated = profile
+        .storage
+        .incognito()
+        .then_some(profile.data.as_path());
+    let builder = match parent.environment.get().filter(|_| isolated.is_none()) {
         Some(env) => builder.with_environment(env.clone()),
         None => builder,
     };
@@ -60,10 +159,24 @@ pub(super) fn build<'a>(
             .with_browser_accelerator_keys(false)
             .build_as_child(parent.window.as_ref())?,
     };
-    parent.environment.get_or_init(|| web.environment());
+    if isolated.is_none() {
+        parent.environment.get_or_init(|| web.environment());
+    }
     let core = web.webview();
+    let private = isolated.is_some();
     // SAFETY: all interfaces are owned by this WebView on the creating STA.
     unsafe {
+        if let Some(expected) = isolated {
+            let mut raw = PWSTR::null();
+            web.environment()
+                .cast::<ICoreWebView2Environment7>()?
+                .UserDataFolder(&mut raw)?;
+            let actual = PathBuf::from(take_pwstr(raw));
+            let profile = core.cast::<ICoreWebView2_13>()?.Profile()?;
+            let mut enabled = BOOL::default();
+            profile.IsInPrivateModeEnabled(&mut enabled)?;
+            verify_storage(expected, &actual, enabled.as_bool())?;
+        }
         let settings = core.Settings()?;
         settings.SetAreHostObjectsAllowed(false)?;
         settings.SetIsWebMessageEnabled(false)?;
@@ -119,7 +232,6 @@ pub(super) fn build<'a>(
                 &mut token,
             )?;
         }
-        use windows::core::w;
         let environment = web.environment();
         // WebView2 labels frames and top-level loads alike as DOCUMENT. Remember
         // the top-level target (including redirects) before its request arrives.
@@ -135,13 +247,19 @@ pub(super) fn build<'a>(
             })),
             &mut token,
         )?;
-        if let Ok(core) = core.cast::<ICoreWebView2_22>() {
-            core.AddWebResourceRequestedFilterWithRequestSourceKinds(
+        // The legacy filter misses requests made by shared and service workers.
+        // Never start a private navigation with incomplete request coverage.
+        if let Ok(v22) = core.cast::<ICoreWebView2_22>() {
+            v22.AddWebResourceRequestedFilterWithRequestSourceKinds(
                 w!("*"),
                 COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
             )?;
         } else {
+            ensure!(
+                !private,
+                "Private browsing requires a newer WebView2 runtime"
+            );
             core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
         }
         core.add_WebResourceRequested(
@@ -188,7 +306,9 @@ pub(super) fn build<'a>(
                 request.Method(&mut raw)?;
                 let method = take_pwstr(raw);
                 let rules = policy.read();
-                if rules.blocks_request(&url, &page, kind, &method) {
+                if (matches!(kind, "document" | "subdocument") && policy.phishing().blocked(&url))
+                    || rules.blocks_request(&url, &page, kind, &method)
+                {
                     let denied = environment.CreateWebResourceResponse(
                         None,
                         403,
@@ -200,6 +320,9 @@ pub(super) fn build<'a>(
                     return Ok(());
                 }
                 let headers = request.Headers()?;
+                if private {
+                    headers.SetHeader(w!("Referer"), w!(""))?;
+                }
                 if rules.dnt() {
                     headers.SetHeader(w!("DNT"), w!("1"))?;
                     headers.SetHeader(w!("Sec-GPC"), w!("1"))?;
@@ -288,7 +411,7 @@ pub(super) fn build<'a>(
 // the WebView thread, sending allowed destinations to the normal tab queue.
 pub(super) fn handle_popups(
     web: &WebView,
-    opened: tokio::sync::mpsc::Sender<String>,
+    opened: Option<tokio::sync::mpsc::Sender<String>>,
     policy: Policy,
     blocked: Arc<AtomicUsize>,
 ) -> Result<()> {
@@ -301,6 +424,7 @@ pub(super) fn handle_popups(
                     return Ok(());
                 };
                 args.SetHandled(true)?;
+                let Some(opened) = &opened else { return Ok(()) };
                 let mut raw = PWSTR::null();
                 args.Uri(&mut raw)?;
                 let Ok(url) = web_url(&take_pwstr(raw)) else {

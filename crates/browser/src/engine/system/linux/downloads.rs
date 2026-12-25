@@ -8,13 +8,18 @@ use webkit2gtk::{
 
 pub(super) type Owners = Rc<RefCell<HashMap<u64, (ViewId, WeakUnboundedSender<Event>)>>>;
 
-pub(super) fn navigation_policy(page: &webkit2gtk::WebView) {
+pub(super) fn navigation_policy(
+    page: &webkit2gtk::WebView,
+    db: crate::phishing::Database,
+    view: ViewId,
+    events: crate::engine::Events,
+) {
     use gtk::glib::Cast;
     use webkit2gtk::{
         NavigationPolicyDecision, NavigationPolicyDecisionExt, PolicyDecisionExt,
         PolicyDecisionType,
     };
-    page.connect_decide_policy(|_, decision, kind| {
+    page.connect_decide_policy(move |_, decision, kind| {
         if kind != PolicyDecisionType::NavigationAction {
             return false;
         }
@@ -24,6 +29,11 @@ pub(super) fn navigation_policy(page: &webkit2gtk::WebView) {
             .and_then(|a| a.request())
             .and_then(|r| r.uri());
         if let Some(url) = uri {
+            if db.blocked(&url) {
+                let _ = events.send(Event::Failed(view, crate::phishing::BLOCKED.into()));
+                decision.ignore();
+                return true;
+            }
             if bun_automation::web_url(&url).is_ok() {
                 return false;
             }

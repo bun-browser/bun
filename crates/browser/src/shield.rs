@@ -222,19 +222,27 @@ const INSTALL_CSS: &str = r#"(origin,css)=>{
 }"#;
 
 #[derive(Clone)]
-pub(crate) struct Policy(Arc<RwLock<Shield>>);
+pub(crate) struct Policy(
+    Arc<RwLock<Shield>>,
+    crate::phishing::Database,
+    Arc<OnceLock<()>>,
+);
 
 impl Policy {
     pub fn new(settings: &Settings, extra: Vec<String>) -> Self {
         let lists = extra.iter().map(String::as_str).collect::<Vec<_>>();
-        Self(Arc::new(RwLock::new(Shield::new(settings, &lists))))
+        Self(
+            Arc::new(RwLock::new(Shield::new(settings, &lists))),
+            Default::default(),
+            Default::default(),
+        )
     }
 
     /// Begin unpacking active lists alongside creation of the first content
     /// WebView. A request still waits for the same OnceLocks on a cold start.
     pub fn prepare(&self) {
         let state = self.read();
-        if !state.settings.adblock_enabled {
+        if !state.settings.adblock_enabled || self.2.set(()).is_err() {
             return;
         }
         let disabled = state.settings.disabled_lists.clone();
@@ -268,5 +276,9 @@ impl Policy {
 
     pub fn read(&self) -> std::sync::RwLockReadGuard<'_, Shield> {
         self.0.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn phishing(&self) -> &crate::phishing::Database {
+        &self.1
     }
 }

@@ -82,6 +82,7 @@ impl PageProfile {
             .page_builder(
                 &mut context,
                 Rect::new(0, 0, 1, 1),
+                false,
                 move || events.get().cloned(),
                 blocked.clone(),
             )

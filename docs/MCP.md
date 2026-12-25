@@ -21,6 +21,13 @@ desktop session is required; Linux can use Xvfb for unattended functional tests.
 
 ## Stdio
 
+An MCP launch without `--profile-dir` uses a temporary automation workspace.
+Its tabs share cookies and local storage. On Linux this uses one WebKit
+context backed by the workspace directory. Data can be written to disk
+until Bun cleans up that directory on exit or after a crash.
+`--ephemeral` and `--private` explicitly reject both MCP transports. The
+password manager and disposable tabs are unavailable during automation.
+
 Configure the client to run `bun-browser` with the two arguments `--mcp` and
 `stdio`. The client owns the process. JSON-RPC is newline-delimited on stdin
 and stdout. Diagnostics go to stderr. Closing stdin ends the browser session.

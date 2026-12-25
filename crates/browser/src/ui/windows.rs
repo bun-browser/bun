@@ -1,5 +1,5 @@
 use super::{app, config, DesktopContext, Launch, Rc, State, VirtualDom};
-use crate::{profile::Profile, service::LocalService};
+use crate::{engine::PageStorage, profile::Profile, service::LocalService};
 use anyhow::Result;
 use bun_core::session::{Session, SessionWindow, WindowState};
 use dioxus_desktop::tao::window::WindowId;
@@ -23,6 +23,7 @@ pub(super) struct Desktop {
     pub route: crate::network::Route,
     pub ephemeral: bool,
     pub automated: bool,
+    pub active_vault: RefCell<std::sync::Weak<crate::vault::Vault>>,
     pub changes: broadcast::Sender<(WindowId, Change)>,
     pub update: tokio::sync::watch::Sender<(bool, String)>,
     pub extension_revision: Cell<u64>,
@@ -50,13 +51,30 @@ impl Desktop {
             "Bun requires macOS 14 or newer for isolated WebKit profiles"
         );
         let (changes, _) = broadcast::channel(24);
+        anyhow::ensure!(
+            !db.is_isolated() || (ephemeral && !automated),
+            "private session requires isolation"
+        );
         let settings = db.settings()?;
         let route = crate::network::Route::for_profile(&settings.network, &db.root)?;
+        anyhow::ensure!(
+            !db.is_isolated() || (settings.network.tor_enabled && route.port().is_some()),
+            "Tor is required"
+        );
         let policy = crate::shield::Policy::new(&settings, db.extra_lists(&settings)?);
+        if !cfg!(test) && !automated {
+            policy
+                .phishing()
+                .start((!ephemeral).then(|| db.root.clone()), route.port());
+        }
         Ok(Rc::new(Self {
             pages: crate::engine::PageProfile::new(
                 db.root.join("web"),
-                ephemeral,
+                match (ephemeral, automated) {
+                    (false, _) => PageStorage::Persistent,
+                    (true, true) => PageStorage::TemporaryAutomation,
+                    (true, false) => PageStorage::Private,
+                },
                 policy,
                 route.port(),
                 #[cfg(target_os = "macos")]
@@ -72,6 +90,7 @@ impl Desktop {
             service,
             ephemeral,
             automated,
+            active_vault: Default::default(),
             changes,
             update: tokio::sync::watch::channel((false, String::new())).0,
             extension_revision: Cell::new(0),

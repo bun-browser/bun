@@ -83,8 +83,12 @@
   <img src="docs/assets/privacy.png" alt="Privacy and Security settings with Secure DNS and Tor controls" width="100%">
 </div>
 
-Secure DNS and Tor are off by default for new profiles. Choose
+Secure DNS and Tor are off by default for ordinary profiles. Choose
 either option in **Settings → Privacy & Security** and restart Bun to apply it.
+**Maximum privacy** opens a separate process and requires Tor. **Disposable tab**
+keeps site data separate while using the window's existing network route.
+In **Privacy & Security → Passwords**, you can import a Chrome or Firefox CSV.
+Imported logins stay local. Delete the plaintext CSV after import.
 See [profiles and privacy](#profiles-and-privacy) for details.
 
 ## Tabs and themes
@@ -106,8 +110,10 @@ or right. In **Widgets**, pin Shield to see how many requests it blocked.
   <img src="docs/assets/bench/memory-ten-sites.svg" alt="Memory with ten sites after 1 and 4 minutes: Bun 1,377 and 522 MB, Chrome 1,441 and 1,432 MB, Firefox 2,261 and 2,195 MB, Zen 3,127 and 3,019 MB" width="100%">
 </div>
 
-Bun unloads background tabs that have been idle for two minutes. Selecting
-such a tab reloads the page.
+Bun checks background tabs after two minutes of inactivity. It skips disposable
+tabs, pages with detected edits or filled fields, and pages it cannot check.
+For unsaved work in a custom editor, choose **Keep tab awake** from the tab
+menu. Selecting an unloaded tab reloads the page.
 
 | Windows 10, one laptop | Bun | Chrome | Firefox | Zen |
 | --- | --- | --- | --- | --- |
@@ -194,7 +200,7 @@ the engine automatically. See [Windows packaging](docs/WINDOWS.ru.md).
 | --- | --- |
 | Open the regular profile | `target/release/bun-browser` |
 | Open a page | `target/release/bun-browser -- https://example.org/` |
-| Use a temporary profile | `target/release/bun-browser --ephemeral` |
+| Start a separate private process (requires Tor for browsing) | `target/release/bun-browser --ephemeral` |
 | Use a separate persistent profile | `target/release/bun-browser --profile-dir ./my-profile` |
 | Let a local MCP client start Bun | `target/release/bun-browser --mcp stdio` |
 | Start the local HTTP/SSE endpoint | `target/release/bun-browser --mcp http --port 39847` |
@@ -259,10 +265,15 @@ browser and reopen the saved windows. Before restoring, Bun asks you to choose
 a password for a recovery copy of your current data. Keep that password.
 In an MCP session with a persistent profile, Bun performs both actions in
 the running process to keep the connection open.
+Disposable tabs and the password vault are excluded from both `.bun` formats.
+The password manager can export an encrypted `.bunvault` archive of manually
+saved and synced logins. Logins imported from CSV stay in the local profile.
 See [transfer limits](docs/DEVELOPMENT.md#profiles-and-transfer) before relying on a snapshot.
 
-Bun has no analytics sender, account, cloud sync or
-periodic list downloads. Secure DNS and Tor routing are opt-in and take
+Bun has no analytics sender or required account. PhishTank updates run
+daily. Password sync is off until configured and runs on request.
+See the [privacy audit and setup guide (RU)](docs/PRIVACY.ru.md).
+In ordinary profiles, secure DNS and Tor routing are opt-in and take
 effect after restart. Tor mode can use a local SOCKS5 service or a
 [Tor Expert Bundle you supply](docs/DEVELOPMENT.md#tor-routing). The OS,
 WebView engine, visited sites and user extensions have their own

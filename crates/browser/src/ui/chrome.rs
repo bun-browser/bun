@@ -264,7 +264,10 @@ fn Sidebar() -> Element {
                 div {class:"brand",
                     img {class:"brand-icon",src:theme::ICON.as_str(),alt:"",draggable:"false"}
                     span {class:"brand-name","Bun"}
-                    if ui.desktop.ephemeral {span {class:"ephemeral-pill","{l.t(\"Ephemeral\")}"}}
+                    if ui.desktop.ephemeral {span {class:"ephemeral-pill",
+                        title:if ui.desktop.db.is_isolated() {l.t("Private pages require Tor. Sites may still identify you.")} else {""},
+                        "{l.t(\"Ephemeral\")}" if ui.desktop.db.is_isolated() {" · Tor"}
+                    }}
                 }
             }
             if prefs.show_new_tab_button && (top || !prefs.new_tab_button_bottom) {NewTab {bottom:false}}
@@ -283,7 +286,7 @@ fn Sidebar() -> Element {
                     strip_drop.set(false);
                     target.set(None);
                 },
-                for tab in ui.tabs.all() {
+                for (tab,disposable) in ui.tabs.with_privacy() {
                     {
                         let id=tab.id;
                         let label=match tab.url.as_str() {
@@ -341,7 +344,7 @@ fn Sidebar() -> Element {
                                 },
                                 ondragend:move |_|{source.set(None);target.set(None);strip_drop.set(false);},
                                 span {class:"tab-glyph",class:if tab.loading {"spinning"},"{glyph}"}
-                                span {class:"tab-title","{label}"}
+                                span {class:"tab-title",if disposable {"{l.t(\"Disposable\")} · "} "{label}"}
                                 button {class:"tab-close",aria_label:l.t("Close {title}").replace("{title}",label),
                                     onkeydown:move |e|if e.key()==Key::Enter || e.code()==Code::Space {e.stop_propagation();},
                                     onclick:move |e|{e.stop_propagation();state.write().act(Action::Close(id));},
@@ -358,7 +361,7 @@ fn Sidebar() -> Element {
                 div {class:"sidebar-footer",
                     if prefs.sidebar_shield_widget {
                         button {class:"shield-card",class:if !ui.shield_on() {"off"},
-                            disabled:internal(&ui.tabs.active().url),aria_label:l.t("Shield"),aria_pressed:ui.shield_on(),
+                            disabled:internal(&ui.tabs.active().url)||ui.desktop.db.is_isolated()||ui.tabs.is_disposable(ui.tabs.active().id),aria_label:l.t("Shield"),aria_pressed:ui.shield_on(),
                             title:l.t(if internal(&ui.tabs.active().url) {"Shield"}else if ui.shield_on() {"Pause shield on this site"}else{"Enable shield on this site"}),
                             onclick:move |_|state.write().toggle_shield(),
                             span {class:"shield-icon",Icon {name:"shield"}}
@@ -469,7 +472,8 @@ fn Toolbar() -> Element {
         },
         |(_, s)| s.clone(),
     );
-    let saved = ui.bookmarks.contains(&tab.url);
+    let disposable = ui.tabs.is_disposable(id);
+    let saved = !disposable && ui.bookmarks.contains(&tab.url);
     let blocked = ui.blocked();
     rsx! {
         div {class:"toolbar",onmousedown:move |e|mover.start(e),ondoubleclick:move |_|state.read().window.toggle_maximized(),
@@ -491,9 +495,10 @@ fn Toolbar() -> Element {
                     spellcheck:"false",autocomplete:"off",value:"{value}",
                     onmounted:move |e|state.write().omnibox=Some(e.data()),
                     onfocus:move |_|{
-                        let initial=if blank {String::new()}else{state.read().tabs.active().url.clone()};
+                        let Ok(ui)=state.try_read() else { return };
+                        let initial=if blank {String::new()}else{ui.tabs.active().url.clone()};
                         draft.set(Some((id,initial)));
-                        let _=state.read().window.webview.evaluate_script("document.querySelector('.omni-input')?.select()");
+                        let _=ui.window.webview.evaluate_script("document.querySelector('.omni-input')?.select()");
                     },
                     oninput:move |e|draft.set(Some((id,e.value()))),
                     onblur:move |_|draft.set(None),
@@ -509,7 +514,7 @@ fn Toolbar() -> Element {
                         if e.key()==Key::Enter {
                             let engine=state.read().settings.search_engine;
                             if let Some(url)=normalize_input_with(&value,engine){
-                                state.read().act(Action::Open(url));
+                                let _=state.read().events.send(crate::engine::Event::OpenInTab(id,url));
                             }
                         }
                     }
@@ -518,15 +523,15 @@ fn Toolbar() -> Element {
             }
             div {class:"tool-group",onmousedown:move |e|e.stop_propagation(),ondoubleclick:move |e|e.stop_propagation(),
                 super::extensions::StoreInstall {}
-                button {class:"tool-btn",class:if saved {"on"},disabled:blank,aria_label:l.t("Bookmark this page"),
+                button {class:"tool-btn",class:if saved {"on"},disabled:blank||disposable,aria_label:l.t("Bookmark this page"),
                     title:l.t(if saved {"Remove bookmark"}else{"Bookmark this page"}),aria_pressed:saved,onclick:move |_|state.write().bookmark(),
                     Icon {name:"star",filled:saved}
                 }
-                button {class:"tool-btn",class:if ui.shield_on() {"on"}else{"off"},aria_label:l.t("Shield"),
+                button {class:"tool-btn",class:if ui.shield_on() {"on"}else{"off"},disabled:disposable||ui.desktop.db.is_isolated(),aria_label:l.t("Shield"),
                     title:l.t("Pause / enable the shield on this site"),aria_pressed:ui.shield_on(),
                     onclick:move |_|if !blank {state.write().toggle_shield();},Icon {name:"shield"}
                 }
-                for (index,ext) in ui.extensions.iter().enumerate().filter(|(_,e)|e.enabled) {
+                for (index,ext) in ui.extensions.iter().enumerate().filter(|(_,e)|e.enabled && !disposable) {
                     button {class:"tool-btn ext-tool-btn",aria_label:"{ext.name}",title:"{ext.name}",
                         onclick:move |_|{let _=state.read().events.send(crate::engine::Event::OpenPopup(index));},
                         if let Some(icon)=&ext.icon{
@@ -605,7 +610,7 @@ fn Popup() -> Element {
                             }else if active!=id {
                                 button {class:"tab-menu-item",role:"menuitem",onclick:move |_|state.write().split(active,id),"{l.t(\"Split with this tab\")}"}
                             }
-                            if let Some(tab)=ui.tabs.all().find(|tab|tab.id==id && !internal(&tab.url)) {
+                            if let Some(tab)=ui.tabs.all().find(|tab|tab.id==id && !internal(&tab.url) && !ui.tabs.is_disposable(id)) {
                                 {
                                     let url=tab.url.clone();
                                     let bookmark=if ui.bookmarks.contains(&url){"Remove bookmark"}else{"Add page to favorites"};
@@ -615,6 +620,12 @@ fn Popup() -> Element {
                                             ui.show(Panel::None);
                                             ui.open_address_window(&url);
                                         },"{l.t(\"Open in new window\")}"}
+                                        button {class:"tab-menu-item",role:"menuitemcheckbox",aria_checked:ui.tabs.keep_awake(id),
+                                            onclick:move |_|{
+                                                let mut ui=state.write();
+                                                ui.tabs.toggle_awake(id);
+                                                ui.show(Panel::None);
+                                            },if ui.tabs.keep_awake(id) {"✓ "} "{l.t(\"Keep tab awake\")}"}
                                         button {class:"tab-menu-item",role:"menuitem",onclick:move |_|{
                                             let mut ui=state.write();
                                             ui.show(Panel::None);
@@ -623,7 +634,7 @@ fn Popup() -> Element {
                                     }
                                 }
                             }
-                            if active!=id {
+                            if active!=id || ui.tabs.is_disposable(id) {
                                 button {class:"tab-menu-item",role:"menuitem",onclick:move |_|state.write().act(Action::Close(id)),"{l.t(\"Close tab\")}"}
                             }
                         }else {
@@ -652,7 +663,9 @@ fn Popup() -> Element {
                                 ("Extensions","",Panel::Extensions,false),("Widgets","",Panel::Settings(Section::Widgets),false),
                                 ("Settings","Ctrl+,",Panel::Settings(Section::General),true),
                                 ("Help & Guide","",Panel::Settings(Section::Help),false),
-                                ("About Bun","",Panel::Settings(Section::About),false),("Exit","Alt+F4",Panel::None,true)
+                                ("About Bun","",Panel::Settings(Section::About),false),
+                                ("Disposable tab","",Panel::None,true),("Maximum privacy","Tor",Panel::None,false),
+                                ("Exit","Alt+F4",Panel::None,true)
                             ].into_iter().enumerate(){
                                 if sep {div {class:"menu-sep",role:"separator"}}
                                 button {class:"menu-item",role:"menuitem",
@@ -662,6 +675,8 @@ fn Popup() -> Element {
                                         let mut ui=state.write();
                                         match label {
                                             "New Tab"=>ui.shortcut(Shortcut::NewTab),"New Window"=>ui.shortcut(Shortcut::NewWindow),
+                                            "Maximum privacy"=>ui.private_window(),
+                                            "Disposable tab"=>ui.disposable_tab(),
                                             "Exit"=>ui.desktop.quit(&ui.window),_=>ui.show(dest)
                                         }
                                     },
@@ -730,7 +745,7 @@ fn Welcome() -> Element {
         div {class:"welcome-overlay",div {class:"welcome-card",role:"dialog",aria_modal:"true",aria_labelledby:"welcome-title",
             div {class:"welcome-hero",div {class:"welcome-glow"}img {class:"welcome-logo",src:theme::LOGO.as_str(),alt:"Bun"}}
             h1 {class:"welcome-title",id:"welcome-title",{concat!("Bun ",env!("CARGO_PKG_VERSION"))}}
-            p {class:"welcome-lead",{l.t("Bun is a quiet, fast browser with privacy on by default: no account, no telemetry and no cloud sync.")}}
+            p {class:"welcome-lead",{l.t("No account required. Password sync is off by default.")}}
             div {class:"welcome-features",
                 for (icon,title,body) in [
                     ("shield","Built-in Shield",if cfg!(target_os="macos") {"Cosmetic filters only"} else {"Blocks ads and trackers with bundled filter lists and your own rules."}),
@@ -741,9 +756,21 @@ fn Welcome() -> Element {
                     }
                 }
             }
+            if cfg!(any(windows, target_os="linux")) {div {class:"vault-choice",
+                strong {"{l.t(\"Password protection\")}"}
+                for (mode,label) in super::passwords::MODES {
+                    button {class:"btn",class:if state.read().protection==Some(mode) {"primary"},
+                        "data-mode":"{mode:?}",aria_pressed:state.read().protection==Some(mode),
+                        onclick:move |_|state.write().protection=Some(mode),"{l.t(label)}"}
+                }
+            }}
             div {class:"welcome-actions",
                 button {class:"btn",onclick:move |_|state.write().show(Panel::Settings(Section::Help)),"{l.t(\"Open Help & Guide\")}"}
-                button {class:"btn primary",autofocus:true,onclick:move |_|state.write().show(Panel::None),"{l.t(\"Get started\")}"}
+                button {class:"btn primary",disabled:state.read().protection.is_none(),onclick:move |_|{
+                    let mut ui=state.write();
+                    let panel=if ui.protection==Some(crate::vault::Mode::Disabled){Panel::None}else{Panel::Settings(Section::Privacy)};
+                    ui.show(panel);
+                },"{l.t(\"Get started\")}"}
             }
         }}
     }

@@ -10,7 +10,8 @@ bun-core = { path = "../core" }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
-argon2 = "0.5"
+argon2 = { version = "0.5", features = ["zeroize"] }
+zeroize = "1"
 chacha20poly1305 = "0.10"
 getrandom = "0.2"
 zip = { version = "9", default-features = false, features = ["deflate"] }

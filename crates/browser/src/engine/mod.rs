@@ -8,7 +8,7 @@ use tokio::sync::mpsc::UnboundedSender;
 mod system;
 #[cfg(windows)]
 pub(crate) use system::local_webview_args;
-pub(crate) use system::{PageProfile, PageSetup, PopupHost};
+pub(crate) use system::{PageProfile, PageSetup, PageStorage, PopupHost};
 pub use system::{SystemRenderer, WEBVIEW_ARGS};
 
 /// Ephemeral views can be discarded and recreated for the same tab. Use a
@@ -37,6 +37,7 @@ pub enum Event {
     Found(u64, usize, usize),
     Preview(u64, TabId, Option<Vec<u8>>),
     Command(bun_automation::Action),
+    OpenInTab(TabId, String),
     Split(TabId, TabId),
     OpenPopup(usize),
     ClosePopup(u64),
@@ -133,6 +134,14 @@ pub trait Renderer {
         url: &str,
         viewport: Viewport,
     ) -> Result<std::rc::Rc<dyn Page>>;
+    fn create_disposable(
+        &mut self,
+        _: ViewId,
+        _: &str,
+        _: Viewport,
+    ) -> Result<std::rc::Rc<dyn Page>> {
+        anyhow::bail!("renderer does not provide isolated tabs")
+    }
 }
 
 pub trait Page {

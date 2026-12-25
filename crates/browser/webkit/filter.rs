@@ -24,6 +24,7 @@ extern "C" {
 #[link(name = "soup-3.0")]
 extern "C" {
     fn soup_message_headers_replace(headers: Object, name: *const c_char, value: *const c_char);
+    fn soup_message_headers_remove(headers: Object, name: *const c_char);
     fn soup_message_headers_get_one(headers: Object, name: *const c_char) -> *const c_char;
 }
 
@@ -121,7 +122,10 @@ unsafe extern "C" fn request(page: Object, req: Object, _: Object, _: Object) ->
     let Ok([deny, dnt]) = decide(webkit_web_page_get_id(page), [url, site, dest, method]) else {
         return 1;
     };
-    if dnt == 1 && !headers.is_null() {
+    if dnt & 2 != 0 && !headers.is_null() {
+        soup_message_headers_remove(headers, c"Referer".as_ptr());
+    }
+    if dnt & 1 != 0 && !headers.is_null() {
         for key in [c"DNT", c"Sec-GPC"] {
             soup_message_headers_replace(headers, key.as_ptr(), c"1".as_ptr());
         }

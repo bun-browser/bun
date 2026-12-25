@@ -44,7 +44,7 @@ text from an SSE response. Both clients decode the captured PNG and check the
 frame dimensions and byte count. The tests check fragment navigation without a
 reload, script rejection during navigation, `wait_for` deadlines, invalid
 selector errors and HTTP and JavaScript cookie access with third-party
-protection enabled and disabled. A temporary profile must share cookies and
+protection enabled and disabled. A temporary MCP profile must share cookies and
 local storage across its tabs. After closing stdio, both the temporary
 profile and the WebKit filter directory must be gone.
 An attachment must end a pending MCP navigation with an error, leave the
@@ -52,6 +52,18 @@ source page accessible and add no download record. On Linux the tests redirect
 both the XDG downloads directory and the working directory to the same empty
 folder and check that the browser leaves it empty. This also catches files
 saved directly by a WebView before a browser callback runs.
+
+`private_launch.rs` separately checks `--ephemeral` without MCP, including
+SOCKS name resolution, proxy refusal and profile cleanup. To exercise a
+packaged binary, set `BUN_TEST_BINARY` as described below and run
+`cargo test --locked -p bun-browser --all-features --test private_launch`.
+Run this separately from other tests that use port 9050.
+
+Leave `BUN_SYNC_URL` unset unless the release has a verified HTTPS origin
+for Bun's encrypted sync service. Test the service with disposable records,
+including an ETag conflict, a deletion and a CSV import that stays local.
+Check the interactive Windows Hello or Secret Service and polkit prompts
+on the target desktop. See the [privacy checklist](../tasks/privacy/todo.md).
 
 On Windows a local proxy fixture checks the separation between shell and
 content. Opening blank tabs must leave the fixture's TCP listener untouched,
@@ -162,7 +174,10 @@ Keep historical notes and published binaries at their original versions.
   for another live Bun executable. Skip registration for `/PORTABLE=1`.
   Do not request selection or change `UserChoice` during setup.
 - **Linux per-user:** the standalone [Rust helper](../packaging/linux.rs)
-  embeds the executable and the combined notices. Set `BUN_RELEASE_BINARY`
+  embeds the executable, combined notices and the optional polkit policy.
+  Verify that `org.bunbrowser.passwords.policy` matches the source file after
+  installation and upgrade. The helper does not install system policy.
+  Set `BUN_RELEASE_BINARY`
   and `BUN_RELEASE_NOTICES` to their absolute paths and `BUN_RELEASE_VERSION`
   to the plain Cargo version. Build on Linux x64 with
   `rustc --edition=2021 -Dwarnings -Copt-level=s -Cstrip=symbols -Cpanic=abort packaging/linux.rs -o "BunSetup-${BUN_RELEASE_VERSION}-linux-x86_64.run"`.
@@ -174,7 +189,10 @@ Keep historical notes and published binaries at their original versions.
 - **Linux packages:** keep the package name `bun`.
   Install the executable at `/opt/bun/bun`, add `/usr/bin/bun-browser` and
   the original `/usr/bin/bun` links, the notices, `bun.desktop` and the
-  hicolor 256px icon. Check dependencies, extract the `.deb` and `.rpm`
+  hicolor 256px icon. System packages should install the reviewed
+  `packaging/org.bunbrowser.passwords.policy` under `/usr/share/polkit-1/actions/`
+  and list `secret-tool` and `pkcheck` as optional runtime requirements for
+  the password manager. Check dependencies, extract the `.deb` and `.rpm`
   and compare the payload hashes. For AppImage provide an `AppRun` link
   to `usr/bin/bun-browser`, a desktop entry, notices and icon in the AppDir.
   Use the [type 2 runtime](https://github.com/AppImage/type2-runtime/tree/fedfad51acc2860b2916a1eef32ba4a500ff31ef)

@@ -46,6 +46,8 @@ impl Restart {
         let mut pipe = self.child.stdin.take().context("missing restart pipe")?;
         pipe.write_all(&[1])?;
         drop(pipe);
+        #[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
+        super::controls_test::RESTARTED.store(true, std::sync::atomic::Ordering::Release);
         #[cfg(test)]
         ensure!(self.child.wait()?.success(), "restarted desktop failed");
         Ok(())

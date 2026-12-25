@@ -22,29 +22,26 @@ enum Load {
     Failed,
 }
 
+#[derive(Default)]
 pub(super) struct Shared {
     filter: std::cell::OnceCell<gtk_filter::Filter>,
     owners: downloads::Owners,
-    ephemeral: bool,
     private_stores: Rc<RefCell<Vec<WebsiteDataManager>>>,
 }
 
 impl Shared {
-    pub fn new(ephemeral: bool) -> Self {
-        Self {
-            filter: std::cell::OnceCell::new(),
-            owners: downloads::Owners::default(),
-            ephemeral,
-            private_stores: Rc::default(),
-        }
-    }
-
-    fn track(&self, view: &webkit2gtk::WebView) {
-        if self.ephemeral {
-            if let Some(manager) = view.website_data_manager() {
-                self.private_stores.borrow_mut().push(manager);
-            }
-        }
+    fn track_temporary_store(&self, view: &webkit2gtk::WebView, expected: &Path) -> Result<()> {
+        let store = view
+            .website_data_manager()
+            .context("missing WebKit store")?;
+        ensure!(
+            store
+                .base_data_directory()
+                .is_some_and(|path| Path::new(path.as_str()) == expected),
+            "WebKit did not confirm the temporary profile"
+        );
+        self.private_stores.borrow_mut().push(store);
+        Ok(())
     }
 }
 
@@ -95,10 +92,22 @@ impl PageProfile {
     }
 }
 
-pub(super) fn parent(window: &DesktopContext, shared: &Shared) -> Result<Parent> {
+pub(super) fn parent(window: &DesktopContext, profile: &PageProfile) -> Result<Parent> {
     // Use real GTK children, so page positioning also works without XEmbed.
     let shell = window.webview.webview();
-    shared.track(&shell);
+    let shared = &profile.linux;
+    if profile.storage.temporary() {
+        let expected = profile
+            .data
+            .parent()
+            .context("missing private root")?
+            .join("chrome");
+        shared.track_temporary_store(&shell, &expected)?;
+    }
+    let settings = WebViewExt::settings(&shell).context("missing shell settings")?;
+    settings.set_enable_developer_extras(false);
+    settings.set_enable_dns_prefetching(false);
+    settings.set_enable_webrtc(false);
     // The shell displays a single local document.
     if let Some(context) = WebViewExt::context(&shell) {
         context.set_cache_model(CacheModel::DocumentViewer);
@@ -126,30 +135,53 @@ pub(super) fn build<'a>(
     view: ViewId,
     events: Events,
     policy: Policy,
-    shared: &Shared,
+    profile: &PageProfile,
     blocked: Arc<AtomicUsize>,
 ) -> Result<WebView> {
+    let shared = &profile.linux;
+    let incognito = profile.storage.incognito();
     let first = shared.filter.get().is_none();
     let filter = if first {
-        Some(gtk_filter::Filter::new(policy.clone())?)
+        let private_root = if profile.storage.temporary() {
+            Some(profile.data.parent().context("missing private root")?)
+        } else {
+            None
+        };
+        Some(gtk_filter::Filter::new(policy.clone(), private_root)?)
     } else {
         None
     };
-    let builder = if let Some(filter) = &filter {
+    let builder = if let Some(filter) = filter
+        .as_ref()
+        .or_else(|| shared.filter.get().filter(|_| incognito))
+    {
         builder.with_extensions_path(filter.directory.path())
     } else {
         builder
     };
     let web = builder.build_gtk(parent)?;
     let native = web.webview();
-    downloads::navigation_policy(&native);
+    if incognito {
+        ensure!(
+            native.is_ephemeral()
+                && WebViewExt::context(&native).is_some_and(|c| c.is_ephemeral())
+                && native
+                    .website_data_manager()
+                    .is_some_and(|m| m.is_ephemeral()),
+            "WebKit did not confirm an ephemeral context"
+        );
+    } else if first && profile.storage.temporary() {
+        shared.track_temporary_store(&native, &profile.data)?;
+    }
+    downloads::navigation_policy(&native, policy.phishing().clone(), view, events.clone());
     if let Some(filter) = filter {
         let _ = shared.filter.set(filter);
+    }
+    if first || incognito {
         // On GTK the download signal belongs to the entire context. Connecting
         // one handler per tab would prompt multiple times for the same file.
         let context = WebViewExt::context(&native).context("missing content context")?;
-        shared.track(&native);
-        if shared.ephemeral {
+        if profile.storage.temporary() {
             // WebKit's network process can outlive the window. Avoid late
             // writes of HTTP cache records into a removed temporary profile.
             context.set_cache_model(CacheModel::DocumentViewer);
@@ -188,8 +220,10 @@ pub(super) fn build<'a>(
             }
         }
     });
-    if let Some(settings) = WebViewExt::settings(&native) {
+    {
+        let settings = WebViewExt::settings(&native).context("missing WebKit privacy settings")?;
         settings.set_enable_webrtc(false);
+        settings.set_enable_dns_prefetching(false);
         settings.set_javascript_can_access_clipboard(false);
         settings.set_allow_file_access_from_file_urls(false);
     }

@@ -42,7 +42,7 @@ impl Menus {
         let mut items = Vec::new();
         if let Some(view) = view {
             let page = ui.tabs.all().find(|t| t.id == view.tab)?;
-            if !ui.tabs.visible(view) {
+            if !ui.tabs.visible(view) || ui.tabs.is_disposable(view.tab) {
                 return None;
             }
             if let Ok(url) = web_url(link.unwrap_or(&page.url)) {
@@ -77,7 +77,7 @@ impl Menus {
         let Ok(mut ui) = state.try_write() else {
             return;
         };
-        if !ui.tabs.visible(view) {
+        if !ui.tabs.visible(view) || ui.tabs.is_disposable(view.tab) {
             return;
         }
         match action {

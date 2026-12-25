@@ -512,6 +512,9 @@ fn clean_updates() -> Result<()> {
 }
 
 pub(super) fn start(state: Signal<State>) {
+    if state.peek().desktop.db.is_isolated() {
+        return;
+    }
     let update = state.peek().desktop.update.clone();
     let l = state.peek().lang;
     if update.borrow().0 {
@@ -565,7 +568,7 @@ pub(super) fn Updates() -> Element {
             }
             div {class:"about-inline-actions",
                 if !cfg!(target_os="macos"){
-                    button {class:"btn",disabled:busy,onclick:move |_|start(state),"{l.t(\"Check for updates\")}"}
+                    button {class:"btn",disabled:busy||ui.desktop.db.is_isolated(),onclick:move |_|start(state),"{l.t(\"Check for updates\")}"}
                 }
                 button {class:"btn",onclick:move |_|state.read().act(bun_automation::Action::NewTab(Some(RELEASES.into()))),"GitHub"}
             }

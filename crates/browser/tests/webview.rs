@@ -56,8 +56,6 @@ impl Client {
         }
         if let Some(dir) = root {
             cmd.arg("--profile-dir").arg(dir);
-        } else {
-            cmd.arg("--ephemeral");
         }
         configure(&mut cmd);
         let mut child = cmd

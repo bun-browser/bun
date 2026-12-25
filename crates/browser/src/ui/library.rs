@@ -97,7 +97,7 @@ impl State {
         #[cfg(test)]
         let target = candidate;
         #[cfg(not(test))]
-        let target = if self.settings.downloads_ask {
+        let target = if self.desktop.db.is_isolated() || self.settings.downloads_ask {
             let name = candidate
                 .as_deref()
                 .and_then(Path::file_name)
@@ -174,14 +174,15 @@ pub(super) fn Bookmarks() -> Element {
     let mut list: Vec<_> = ui.bookmarks.items.iter().collect();
     list.sort_by_key(|mark| std::cmp::Reverse(mark.created_at));
     let active = &ui.tabs.active().url;
-    let saved = ui.bookmarks.contains(active);
+    let disposable = ui.tabs.is_disposable(ui.tabs.active().id);
+    let saved = !disposable && ui.bookmarks.contains(active);
     let action = if saved { "close" } else { "plus" };
     rsx! {
         div {class:"bm-panel",role:"dialog",tabindex:"-1",aria_label:l.t("Bookmarks"),onclick:move |_|context.set(None),
             onmounted:move |e|{panel.set(Some(e.data()));menu::focus(e.data());},
             div {class:"bm-head",
                 span {class:"bm-title","{l.t(\"Bookmarks\")}"}span {class:"bm-count","{list.len()}"}
-                button {class:"bm-add",disabled:internal(active),title:l.t("Add or remove the current page"),aria_label:l.t("Add or remove the current page"),
+                button {class:"bm-add",disabled:disposable||internal(active),title:l.t("Add or remove the current page"),aria_label:l.t("Add or remove the current page"),
                     onclick:move |_|state.write().bookmark(),Icon {name:action}}
             }
             if list.is_empty(){

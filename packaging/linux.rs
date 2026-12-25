@@ -12,6 +12,7 @@ use std::{
 
 const APP: &[u8] = include_bytes!(env!("BUN_RELEASE_BINARY"));
 const LICENSES: &[u8] = include_bytes!(env!("BUN_RELEASE_NOTICES"));
+const POLICY: &str = "org.bunbrowser.passwords.policy";
 const VERSION: &str = env!("BUN_RELEASE_VERSION");
 
 #[derive(Default)]
@@ -134,6 +135,12 @@ fn install(opts: Options) -> Result<(), Box<dyn std::error::Error>> {
             .into());
         }
         fs::write(staging.join("licenses"), LICENSES)?;
+        // Per-user installers never write to /usr. A system administrator can
+        // install this optional action for password confirmation via polkit.
+        fs::write(
+            staging.join(POLICY),
+            include_bytes!("org.bunbrowser.passwords.policy"),
+        )?;
         let _previous = browser
             .try_exists()?
             .then(|| wait_for_exit(&browser, opts.wait))
@@ -145,6 +152,7 @@ fn install(opts: Options) -> Result<(), Box<dyn std::error::Error>> {
                 )
             })?;
         fs::rename(staging.join("licenses"), marker)?;
+        fs::rename(staging.join(POLICY), dir.join(POLICY))?;
         fs::rename(next, &browser)?;
         Ok(())
     })();

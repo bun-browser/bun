@@ -27,7 +27,9 @@ Right after ten sites load, Bun and Chrome are close. Once a minute Bun
 [unloads background pages](DEVELOPMENT.md#startup-and-resource-use) that have
 been idle for at least two minutes, so after four minutes it holds about a
 third of Chrome's memory and a quarter of Firefox's. Returning to an unloaded
-tab reloads its URL. Unsaved form input and page state can be lost.
+tab reloads its URL. These measurements predate the checks for filled forms
+and the **Keep tab awake** option. Pages kept open by these protections still
+consume memory. See the [separate private process measurements](PRIVACY.ru.md#как-проверяли-и-сколько-это-стоит).
 
 ## Page speed
 

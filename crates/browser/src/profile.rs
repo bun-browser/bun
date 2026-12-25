@@ -17,6 +17,7 @@ use std::{
 pub struct Profile {
     db: Connection,
     pub root: PathBuf,
+    isolated: bool,
 }
 
 /// Never put page storage or cookie values into the shell's SQLite documents.
@@ -93,7 +94,49 @@ impl ImportOptions {
     };
 }
 
+#[test]
+fn isolated_profile_ignores_legacy_files_and_leaves_no_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("settings.json"), r#"{"adblock_enabled":false}"#).unwrap();
+    let ordinary = Profile::open(root).unwrap();
+    let isolated = Profile::isolated(root).unwrap();
+    let settings = isolated.settings().unwrap();
+    assert!(settings.adblock_enabled && settings.network.tor_enabled);
+    isolated
+        .visit(&HistoryEntry {
+            url: "https://private.example/search?q=secret".into(),
+            title: "test".into(),
+            visited_at: 1,
+        })
+        .unwrap();
+    assert!(isolated.history(10).unwrap().is_empty());
+    let session = Session {
+        version: Session::VERSION,
+        windows: vec![],
+    };
+    assert!(isolated.export_bundle(&session, false, None).is_err());
+    let mut weakened = settings;
+    weakened.network.tor_enabled = false;
+    assert!(isolated.save_settings(&weakened).is_err());
+    assert!(ordinary.history(10).unwrap().is_empty());
+    drop(isolated);
+    let clean = tempfile::tempdir().unwrap();
+    drop(Profile::isolated(clean.path()).unwrap());
+    assert_eq!(clean.path().read_dir().unwrap().count(), 0);
+}
+
 impl Profile {
+    pub fn isolated(root: &Path) -> Result<Self> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("PRAGMA temp_store=MEMORY;")?;
+        Self::initialize(root, db, true)
+    }
+
+    pub(crate) fn is_isolated(&self) -> bool {
+        self.isolated
+    }
+
     pub fn open(root: &Path) -> Result<Self> {
         // Restrict newly created profile directories without changing the
         // permissions of an existing directory selected by the user.
@@ -104,7 +147,11 @@ impl Profile {
             builder.mode(0o700);
         }
         builder.recursive(true).create(root)?;
-        let mut db = Connection::open(root.join("bun.sqlite3")).context("open profile database")?;
+        let db = Connection::open(root.join("bun.sqlite3")).context("open profile database")?;
+        Self::initialize(root, db, false)
+    }
+
+    fn initialize(root: &Path, mut db: Connection, isolated: bool) -> Result<Self> {
         db.busy_timeout(Duration::from_secs(2))?;
         db.execute_batch(
             "PRAGMA journal_mode=WAL;
@@ -125,6 +172,14 @@ impl Profile {
                  INSERT INTO counters VALUES ('visits',0);
                  PRAGMA user_version=1;",
             )?;
+        }
+        if isolated {
+            let mut settings = Settings::default();
+            settings.network.tor_enabled = true;
+            write(&tx, "settings", &settings)?;
+            write(&tx, "bookmarks", &Bookmarks::default())?;
+            write(&tx, "downloads", &Downloads::default())?;
+        } else if version == 0 {
             let settings_path = root.join("settings.json");
             write(&tx, "settings", &Settings::load(&settings_path))?;
             write(&tx, "welcome", &settings_path.exists())?;
@@ -156,22 +211,24 @@ impl Profile {
                 "CREATE TABLE icons(url TEXT PRIMARY KEY, png TEXT NOT NULL);
                               PRAGMA user_version=2;",
             )?;
-            let icons = BookmarkIcons::load(&root.join(BOOKMARK_ICONS_FILE));
-            let raw: String = tx.query_row(
-                "SELECT value FROM documents WHERE key='bookmarks'",
-                [],
-                |r| r.get(0),
-            )?;
-            for item in serde_json::from_str::<Bookmarks>(&raw)?.items {
-                if let Some(icon) = icons
-                    .get(&item.url)
-                    .or(item.icon.as_deref())
-                    .filter(|s| s.starts_with("data:image/png;base64,") && s.len() < 131072)
-                {
-                    tx.execute(
-                        "INSERT OR IGNORE INTO icons VALUES(?1,?2)",
-                        params![item.url, icon],
-                    )?;
+            if !isolated {
+                let icons = BookmarkIcons::load(&root.join(BOOKMARK_ICONS_FILE));
+                let raw: String = tx.query_row(
+                    "SELECT value FROM documents WHERE key='bookmarks'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                for item in serde_json::from_str::<Bookmarks>(&raw)?.items {
+                    if let Some(icon) = icons
+                        .get(&item.url)
+                        .or(item.icon.as_deref())
+                        .filter(|s| s.starts_with("data:image/png;base64,") && s.len() < 131072)
+                    {
+                        tx.execute(
+                            "INSERT OR IGNORE INTO icons VALUES(?1,?2)",
+                            params![item.url, icon],
+                        )?;
+                    }
                 }
             }
         }
@@ -179,6 +236,7 @@ impl Profile {
         Ok(Self {
             db,
             root: root.into(),
+            isolated,
         })
     }
 
@@ -253,6 +311,19 @@ impl Profile {
     }
 
     pub fn save_settings(&self, settings: &Settings) -> Result<()> {
+        if self.isolated {
+            ensure!(
+                settings.adblock_enabled
+                    && settings.block_third_party_cookies
+                    && settings.send_dnt
+                    && settings.disabled_sites.is_empty()
+                    && settings.disabled_lists.is_empty()
+                    && settings.custom_lists.is_empty()
+                    && settings.custom_filters.is_empty()
+                    && settings.network.tor_enabled,
+                "Shield and Tor are required in maximum privacy mode"
+            );
+        }
         self.put("settings", settings)
     }
 
@@ -314,6 +385,9 @@ impl Profile {
     }
 
     pub fn visit(&self, entry: &HistoryEntry) -> Result<()> {
+        if self.isolated {
+            return Ok(());
+        }
         web_url(&entry.url)?;
         let tx = self.db.unchecked_transaction()?;
         insert_visit(&tx, entry)?;
@@ -387,6 +461,7 @@ impl Profile {
         use bun_transfer::{
             export_key_with_bookmarks, export_snapshot, unix_now, StorageFile, LIBRARY_DIR,
         };
+        ensure!(!self.isolated, "Private profiles cannot be exported");
         ensure!(
             session.windows.len() <= 16 && session.windows.iter().all(|w| w.tabs.len() <= 500),
             "current session is too large to restore"
@@ -776,6 +851,10 @@ impl Profile {
         options: ImportOptions,
         snapshot: Option<SnapshotCommit<'_>>,
     ) -> Result<(Session, SiteData, Option<SavedBackup>)> {
+        ensure!(
+            !self.isolated,
+            "Private profiles cannot import profile data"
+        );
         let PreparedImport {
             manifest,
             session,

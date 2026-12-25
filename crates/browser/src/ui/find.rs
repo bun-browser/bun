@@ -117,6 +117,13 @@ impl State {
     }
 
     pub fn pick_element(&mut self) {
+        if self.desktop.db.is_isolated() || self.tabs.is_disposable(self.tabs.active().id) {
+            self.error = self
+                .lang
+                .t("Site rules are disabled in private tabs")
+                .into();
+            return;
+        }
         self.show(Panel::None);
         let Some(id) = self.tabs.active_view() else {
             self.error = self.lang.t("Open a web page first").into();
