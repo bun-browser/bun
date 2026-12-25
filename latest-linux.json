@@ -1,7 +1,7 @@
 {
-    "version":  "2.2.0",
-    "url":  "https://github.com/bun-browser/bun/releases/download/v2.2.0/BunSetup-2.2.0-linux-x86_64.run",
-    "sha256":  "375d66ddaa9cf48b0d9b6082112d460a796774a1d66d5dde0bcfdf9298884225",
-    "size":  22105760,
-    "notes":  "Bun Browser 2.2.0 - Linux x64. Requires GTK 3 and WebKitGTK 4.1. Disposable tabs, optional encrypted password storage and local phishing checks. Maximum privacy (--ephemeral) requires Tor and disables MCP. Save your work and finish downloads before updating."
+  "version": "2.2.1",
+  "url": "https://github.com/bun-browser/bun/releases/download/v2.2.1/BunSetup-2.2.1-linux-x86_64.run",
+  "sha256": "df73bb686b8c62581d2ff34739f8ecee489e1938927a938df0a1a25051f05c43",
+  "size": 22129184,
+  "notes": "Bun Browser 2.2.1 - Linux x64. Requires GTK 3 and WebKitGTK 4.1. Tabs with active downloads stay open. Idle tabs release memory sooner. History loads in batches. Save your work and finish downloads before updating."
 }
