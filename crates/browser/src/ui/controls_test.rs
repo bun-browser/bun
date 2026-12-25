@@ -694,6 +694,37 @@ async fn network_controls(mut state: Signal<State>, window: &DesktopContext) {
     click(window, ".alert").await;
 }
 
+#[cfg(windows)]
+async fn minimize_and_restore(state: Signal<State>, window: &DesktopContext) {
+    use ::windows::core::Interface;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW as LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL as NORMAL,
+    };
+    use wry::WebViewExtWindows;
+
+    let view = state.read().tabs.active_view().unwrap();
+    let shell = window.webview.webview().cast::<ICoreWebView2_19>().unwrap();
+    for (minimized, expected) in [(true, LOW), (false, NORMAL)] {
+        window.set_minimized(minimized);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while window.is_minimized() != minimized
+                || state.read().tabs.visible_pages().count() != usize::from(!minimized)
+            {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+        })
+        .await
+        .expect("native tab visibility did not follow the window");
+        let mut level = NORMAL;
+        // SAFETY: the live shell and output parameter belong to this UI thread.
+        unsafe { shell.MemoryUsageTargetLevel(&mut level).unwrap() };
+        assert_eq!(level, expected);
+    }
+    assert_eq!(state.read().tabs.active_view(), Some(view));
+    until(window, "!document.hidden && q('.tab.active')").await;
+}
+
 async fn find_controls(mut state: Signal<State>, win: &DesktopContext) {
     state.write().shortcut(Shortcut::Find);
     until(win, "document.activeElement.matches('.find-input')").await;
@@ -1537,6 +1568,8 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     click(&win, ".tab.active .tab-close").await;
     until(&win, "all('.tab').length===1").await;
     assert_eq!(state.read().tabs.active().id, original);
+    #[cfg(windows)]
+    minimize_and_restore(state, &win).await;
     find_controls(state, &win).await;
     for (item, selector) in [
         (3, ".lib-row.compact"),
@@ -1664,7 +1697,7 @@ pub(super) async fn exercise(mut state: Signal<State>) {
         let _import = desktop.transferring.try_lock().unwrap();
         state
             .write()
-            .request_download(url.clone(), "during-import.txt".into(), None);
+            .request_download(url.clone(), "during-import.txt".into(), None, None);
         assert!(state.read().error.contains("Finish the profile transfer"));
         assert!(!desktop.downloads.busy());
         state.write().error.clear();

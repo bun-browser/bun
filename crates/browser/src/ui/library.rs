@@ -52,6 +52,7 @@ impl State {
         url: String,
         hint: PathBuf,
         transfer: Option<Box<dyn crate::download::PageDownload>>,
+        source: Option<crate::engine::ViewId>,
     ) {
         if self.desktop.automated {
             self.error = self
@@ -120,6 +121,7 @@ impl State {
                 path,
                 self.desktop.route.port(),
                 transfer,
+                source.and_then(|view| self.tabs.download_guard(view)),
             );
             self.record(result);
             self.show(Panel::Downloads);
@@ -132,17 +134,24 @@ impl State {
     }
 
     fn open_download(&mut self, id: u64, folder: bool) {
-        let Some(item) = self.downloads.get_mut(id) else {
+        let jobs = self.desktop.downloads.subscribe();
+        let Some(file) = jobs
+            .borrow()
+            .items
+            .iter()
+            .find(|item| item.id == id)
+            .map(|item| item.path.clone())
+        else {
             return;
         };
-        let path = Path::new(&item.path);
+        let path = Path::new(&file);
         if !path.is_absolute() || !path.is_file() {
             self.error = self.lang.t("File unavailable").into();
             return;
         }
         let result = if folder {
             open::that(path.parent().unwrap_or(path))
-        } else if confirm(self.lang.t("Open"), &item.path) {
+        } else if confirm(self.lang.t("Open"), &file) {
             open::that(path)
         } else {
             return;
@@ -377,8 +386,23 @@ fn format_bytes(bytes: i64) -> String {
 #[component]
 fn Downloads() -> Element {
     let mut state = use_context::<Signal<State>>();
+    // Only the open panel observes progress. The manager owns the list and
+    // watch coalesces updates while the UI is rendering.
+    let jobs = use_hook(move || state.peek().desktop.downloads.subscribe());
+    let changes = jobs.clone();
+    let refresh = dioxus::dioxus_core::schedule_update();
+    use_future(move || {
+        let mut changes = changes.clone();
+        let refresh = refresh.clone();
+        async move {
+            while changes.changed().await.is_ok() {
+                refresh();
+            }
+        }
+    });
     let ui = state.read();
     let l = ui.lang;
+    let downloads = jobs.borrow();
     rsx! {
         div {class:"library-bar",
             label {class:"library-grow",input {r#type:"checkbox",checked:ui.settings.downloads_ask,
@@ -387,8 +411,8 @@ fn Downloads() -> Element {
             }
             button {class:"btn",onclick:move |_|state.write().forget_download(None),"{l.t(\"Clear finished\")}"}
         }
-        if ui.downloads.items.is_empty(){div {class:"library-empty","{l.t(\"No downloads yet.\")}"}}
-        for item in &ui.downloads.items {
+        if downloads.items.is_empty(){div {class:"library-empty","{l.t(\"No downloads yet.\")}"}}
+        for item in &downloads.items {
             {
                 let id=item.id;
                 let done=item.state=="completed";
@@ -425,7 +449,7 @@ fn Downloads() -> Element {
                                     button {class:"lib-btn primary",onclick:move |_|state.write().open_download(id,false),"{l.t(\"Open\")}"}
                                     button {class:"lib-btn",onclick:move |_|state.write().open_download(id,true),"{l.t(\"Show in folder\")}"}
                                 }else if bun_automation::web_url(&url).is_ok(){
-                                    button {class:"lib-btn",onclick:move |_|state.write().request_download(url.clone(),PathBuf::from(&name),None),"{l.t(\"Retry\")}"}
+                                    button {class:"lib-btn",onclick:move |_|state.write().request_download(url.clone(),PathBuf::from(&name),None,None),"{l.t(\"Retry\")}"}
                                 }
                                 button {class:"lib-btn danger",aria_label:l.t("Delete"),onclick:move |_|state.write().forget_download(Some(id)),Icon {name:"close",size:13}}
                             }

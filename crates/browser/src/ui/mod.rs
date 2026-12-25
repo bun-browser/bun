@@ -10,7 +10,7 @@ use anyhow::Result;
 use bun_automation::{Action, Inbox, TabId};
 use bun_core::settings::{Settings, SidebarSide, UiState};
 use bun_core::{
-    library::{Bookmarks, Downloads, HistoryEntry},
+    library::{Bookmarks, HistoryEntry},
     session::{SessionWindow, WindowState},
 };
 use bun_shell::{Layout, Rect, SidebarPlacement, CONTENT_GAP, CONTENT_RADIUS};
@@ -304,6 +304,8 @@ struct PagePreview {
 struct State {
     desktop: Rc<Desktop>,
     window: DesktopContext,
+    #[cfg(windows)]
+    minimized: bool,
     tabs: Tabs,
     settings: Settings,
     bookmarks: Bookmarks,
@@ -311,7 +313,6 @@ struct State {
     extension_revision: u64,
     popup: crate::engine::PopupHost,
     history: Vec<HistoryEntry>,
-    downloads: Downloads,
     transfer_notice: Option<settings::TransferNotice>,
     lang: Language,
     panel: Panel,
@@ -366,13 +367,14 @@ impl State {
         let mut state = Self {
             desktop: desktop.clone(),
             window,
+            #[cfg(windows)]
+            minimized: false,
             tabs,
             settings,
             bookmarks: desktop.db.bookmarks()?,
             extensions,
             extension_revision: desktop.extension_revision.get(),
             popup,
-            downloads: desktop.downloads.subscribe().borrow().clone(),
             transfer_notice: desktop.db.get("transfer_notice")?.flatten(),
             history: Vec::new(),
             lang,
@@ -446,6 +448,16 @@ impl State {
     }
 
     fn resize(&mut self) {
+        let minimized = cfg!(windows) && self.window.is_minimized();
+        #[cfg(windows)]
+        if self.minimized != minimized {
+            // WebView2 does not automatically hide the controls' WebView
+            // when its top-level window is minimized.
+            match crate::engine::set_visibility(&self.window.webview, !minimized) {
+                Ok(()) => self.minimized = minimized,
+                Err(e) => self.error = e.to_string(),
+            }
+        }
         if let Panel::Popup(index) = self.panel {
             let result = self.popup.place(self.popup_area(index));
             self.record(result);
@@ -455,7 +467,7 @@ impl State {
         if let Err(e) = self.tabs.set_viewport(
             self.page_viewport(),
             self.window.scale_factor(),
-            covered || self.grip.is_some(),
+            covered || self.grip.is_some() || minimized,
         ) {
             self.error = e.to_string();
         }
@@ -536,8 +548,12 @@ impl State {
                 if frame == self.frame_id {
                     if let (Some(preview), Some(bytes)) = (self.previews.get_mut(&tab), bytes) {
                         use base64::{engine::general_purpose::STANDARD, Engine};
-                        preview.src =
-                            Some(format!("data:image/png;base64,{}", STANDARD.encode(bytes)));
+                        const PREFIX: &str = "data:image/png;base64,";
+                        let mut src =
+                            String::with_capacity(PREFIX.len() + bytes.len().div_ceil(3) * 4);
+                        src.push_str(PREFIX);
+                        STANDARD.encode_string(bytes, &mut src);
+                        preview.src = Some(src);
                     } else {
                         self.finish_preview(frame, tab, false);
                     }
@@ -558,6 +574,9 @@ impl State {
             Event::Started(id, url) => {
                 if self.tabs.fullscreen_page == Some(id) {
                     self.exit_page_fullscreen();
+                }
+                if self.tabs.page_for(id).is_none() {
+                    return Ok(());
                 }
                 let script = self.desktop.pages.policy.read().cosmetic_script(&url);
                 self.tabs.inject(id, &script);
@@ -664,6 +683,8 @@ impl State {
             Event::External(url) => {
                 if self.window.is_minimized() {
                     self.window.set_minimized(false);
+                    // A synchronous resize event can race this mutable borrow.
+                    self.resize();
                 }
                 self.window.set_focus();
                 if let Some(url) = url {
@@ -705,7 +726,7 @@ impl State {
                             .into();
                         return Ok(());
                     }
-                    self.request_download(url, hint, transfer);
+                    self.request_download(url, hint, transfer, Some(view));
                 }
             }
             Event::Picked(id, rule) => {
@@ -760,11 +781,10 @@ fn app() -> Element {
             updates::start(state);
         }
         let mut changes = ctx.desktop.changes.subscribe();
-        let mut jobs = ctx.desktop.downloads.subscribe();
+        let desktop = ctx.desktop.clone();
         spawn(async move {
-            while jobs.changed().await.is_ok() {
-                state.read().desktop.downloads.reap();
-                state.write().downloads = jobs.borrow_and_update().clone();
+            loop {
+                desktop.downloads.reap_finished().await;
             }
         });
         spawn(async move {
@@ -825,15 +845,15 @@ fn app() -> Element {
             }
         });
         spawn(async move {
+            const IDLE: Duration = Duration::from_secs(120);
             loop {
-                tokio::time::sleep(Duration::from_secs(60)).await;
                 // A fresh in-memory WebKit context cannot resume a discarded login.
                 if cfg!(target_os = "linux") && state.peek().desktop.db.is_isolated() {
                     break;
                 }
-                for (id, stamp, response) in
-                    state.peek().tabs.check_inactive(Duration::from_secs(120))
-                {
+                let delay = state.peek().tabs.idle_delay(IDLE);
+                tokio::time::sleep(delay).await;
+                for (id, stamp, response) in state.peek().tabs.check_inactive(IDLE) {
                     spawn(async move {
                         if crate::tabs::form_allows_discard(response, Duration::from_secs(3)).await
                         {

@@ -13,6 +13,149 @@ use std::time::{Duration, Instant};
 
 type FormResponse = tokio::sync::oneshot::Receiver<Result<Output>>;
 
+// Inspect live DOM state only when a page is eligible for discard. No form
+// values cross the WebView boundary. Unknown frame state must veto discard.
+const CHECK_FORMS: &str = r##"(() => {
+    function empty(root) {
+        if (root.nodeType === Node.DOCUMENT_NODE) {
+            const view = root.defaultView;
+            if (!view || view.dispatchEvent(new view.Event("bun:unedited", {cancelable:true}))) return false;
+        }
+        for (const field of root.querySelectorAll("input,textarea,select,[contenteditable],iframe,frame")) {
+            if (field.matches("iframe,frame")) {
+                if (!field.contentDocument || !empty(field.contentDocument)) return false;
+            } else if (field.isContentEditable && field.textContent) {
+                return false;
+            } else if (field.matches("select")) {
+                const options = Array.from(field.options);
+                const implicit = !field.multiple && field.size <= 1 && !options.some(o => o.defaultSelected);
+                const first = implicit ? options.find(o => !o.matches(":disabled")) : null;
+                if (options.some(o => o.selected !== (o.defaultSelected || o === first))) return false;
+            } else if (field.matches("input[type=radio],input[type=checkbox]")) {
+                if (field.checked !== field.defaultChecked) return false;
+            } else if (field.matches("input[type=range],input[type=color]")) {
+                if (field.value !== (field.defaultValue || (field.type === "range" ? "50" : "#000000"))) return false;
+            } else if (!field.matches("input[type=hidden],input[type=submit],input[type=button],input[type=reset]") && field.value) {
+                return false;
+            }
+        }
+        for (const node of root.querySelectorAll("*")) {
+            if (node.shadowRoot && !empty(node.shadowRoot)) return false;
+        }
+        return true;
+    }
+    try { return empty(document); } catch { return false; }
+})()"##;
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use std::{cell::RefCell, rc::Rc};
+
+    #[derive(Default)]
+    struct Mock(RefCell<Vec<Option<Viewport>>>);
+    impl Page for Mock {
+        fn place(&self, viewport: Option<Viewport>) -> Result<()> {
+            self.0.borrow_mut().push(viewport);
+            Ok(())
+        }
+        fn load(&self, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn navigate(&self, _: Navigation) -> Result<()> {
+            unreachable!()
+        }
+        fn focus(&self) -> Result<()> {
+            unreachable!()
+        }
+        fn zoom(&self, _: f64) -> Result<()> {
+            unreachable!()
+        }
+        fn print(&self) -> Result<()> {
+            unreachable!()
+        }
+        fn playing_audio(&self) -> bool {
+            false
+        }
+        fn blocked(&self) -> usize {
+            0
+        }
+        fn cookies(&self) -> Result<Vec<bun_transfer::StoredCookie>> {
+            unreachable!()
+        }
+        #[cfg(target_os = "linux")]
+        fn restrict_cookies(&self, _: bool) {
+            unreachable!()
+        }
+        fn evaluate(&self, _: &str, _: Reply) {
+            unreachable!()
+        }
+        fn screenshot(&self, _: Reply) {
+            unreachable!()
+        }
+    }
+    struct Pages(Rc<Mock>);
+    impl Renderer for Pages {
+        fn create(&mut self, _: ViewId, _: &str, _: Viewport) -> Result<Rc<dyn Page>> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn new_page_stays_visible_until_it_really_moves_to_the_background() {
+        let page = Rc::new(Mock::default());
+        let viewport = Viewport {
+            bounds: Rect::new(0, 0, 500, 500),
+            clip: None,
+        };
+        let mut tabs = Tabs::new(Box::new(Pages(page.clone())), viewport);
+        tabs.apply(Action::NewTab(Some("https://news.test/".into())))
+            .unwrap();
+        assert!(
+            page.0.borrow().is_empty(),
+            "a new foreground page was hidden during creation"
+        );
+        let id = tabs.active;
+        tabs.apply(Action::Activate(1)).unwrap();
+        tabs.apply(Action::Activate(id)).unwrap();
+        assert_eq!(&*page.0.borrow(), &[None, Some(viewport)]);
+        tabs.set_viewport(viewport, 1., true).unwrap();
+        tabs.apply(Action::NewTab(Some("https://hidden.test/".into())))
+            .unwrap();
+        assert_eq!(tabs.visible_pages().count(), 0);
+    }
+
+    #[test]
+    fn idle_deadline_tracks_each_tab_and_downloads_veto_discard() {
+        let page = Rc::new(Mock::default());
+        let mut tabs = Tabs::new(
+            Box::new(Pages(page)),
+            Viewport {
+                bounds: Rect::new(0, 0, 500, 500),
+                clip: None,
+            },
+        );
+        let idle = Duration::from_secs(120);
+        assert_eq!(tabs.idle_delay(idle), idle);
+        let url = "https://news.test/";
+        tabs.apply(Action::Open(url.into())).unwrap();
+        let view = tabs.active_view().unwrap();
+        tabs.loaded(view, url.into()).unwrap();
+        tabs.apply(Action::NewTab(None)).unwrap();
+        let stamp = Instant::now() - Duration::from_secs(110);
+        tabs.entries[0].last_used = stamp;
+        assert!((9..=10).contains(&tabs.idle_delay(idle).as_secs()));
+        let download = tabs.download_guard(view).unwrap();
+        assert_eq!(tabs.idle_delay(idle), idle);
+        assert!(tabs.check_inactive(Duration::ZERO).is_empty());
+        tabs.suspend_checked(view, stamp);
+        assert!(tabs.page_for(view).is_some());
+        drop(download);
+        tabs.suspend_checked(view, stamp);
+        assert!(tabs.page_for(view).is_none());
+    }
+}
+
 pub(crate) async fn form_allows_discard(response: FormResponse, limit: Duration) -> bool {
     matches!(
         tokio::time::timeout(limit, response).await,
@@ -101,6 +244,8 @@ struct Live {
     view: ViewId,
     page: std::rc::Rc<dyn Page>,
     last_viewport: Option<Viewport>,
+    downloads: std::rc::Rc<()>,
+    last_probe: std::cell::Cell<Option<Instant>>,
 }
 
 struct Entry {
@@ -294,9 +439,19 @@ impl Tabs {
             .map(|live| live.page.as_ref())
     }
 
+    // A transfer can outlive its originating tab. Hold only a token, never
+    // the WebView, and distinguish pages even when windows reuse tab IDs.
+    pub(crate) fn download_guard(&self, view: ViewId) -> Option<std::rc::Rc<()>> {
+        self.entries
+            .iter()
+            .filter_map(|e| e.live.as_ref())
+            .find(|live| live.view == view)
+            .map(|live| live.downloads.clone())
+    }
+
     pub fn inject(&self, view: ViewId, script: &str) {
         if let Some(page) = self.page_for(view) {
-            page.evaluate(script, tokio::sync::oneshot::channel().0);
+            page.inject(script);
         }
     }
 
@@ -451,6 +606,8 @@ impl Tabs {
                     view,
                     page,
                     last_viewport: Some(self.viewport),
+                    downloads: Default::default(),
+                    last_probe: Default::default(),
                 });
             }
             entry.info.title.clone_from(&url);
@@ -463,7 +620,9 @@ impl Tabs {
         if internal(&entry.info.url) && (id == self.active || self.split == Some(id)) {
             self.split = None;
         }
-        self.layout()
+        // The caller commits the final active/split state before laying out.
+        // A newly created foreground view must never briefly enter low memory.
+        Ok(())
     }
 
     pub fn set_viewport(&mut self, viewport: Viewport, scale: f64, hidden: bool) -> Result<()> {
@@ -519,7 +678,11 @@ impl Tabs {
     pub fn split_with(&mut self, left: TabId, right: TabId) -> Result<()> {
         ensure!(left != right, "cannot split a tab with itself");
         self.wake(left)?;
-        self.wake(right)?;
+        if let Err(error) = self.wake(right) {
+            // The left page may have been created before the right one failed.
+            self.layout()?;
+            return Err(error);
+        }
         self.mark_active(left);
         self.split = Some(right);
         self.ratio = 50;
@@ -543,27 +706,51 @@ impl Tabs {
         Ok(())
     }
 
+    fn candidates(&self, idle: Duration) -> impl Iterator<Item = (&Live, Instant, Duration)> {
+        self.entries.iter().filter_map(move |entry| {
+            let live = entry.live.as_ref()?;
+            if entry.info.active
+                || self.split == Some(entry.info.id)
+                || entry.keep_awake
+                || entry.disposable
+                || entry.info.loading
+                || std::rc::Rc::strong_count(&live.downloads) > 1
+            {
+                return None;
+            }
+            let mut delay = idle.saturating_sub(entry.last_used.elapsed());
+            if let Some(checked) = live.last_probe.get().filter(|t| *t >= entry.last_used) {
+                delay = delay.max(Duration::from_secs(60).saturating_sub(checked.elapsed()));
+            }
+            Some((live, entry.last_used, delay))
+        })
+    }
+
+    pub(crate) fn idle_delay(&self, idle: Duration) -> Duration {
+        // A newly hidden tab cannot be due earlier than `idle` from now.
+        // Batch near-simultaneous expirations and avoid polling active views.
+        self.candidates(idle)
+            .map(|(_, _, delay)| delay)
+            .min()
+            .unwrap_or(idle)
+            .max(Duration::from_secs(5))
+    }
+
     pub(crate) fn check_inactive(&self, idle: Duration) -> Vec<(ViewId, Instant, FormResponse)> {
-        self.entries
-            .iter()
-            .filter_map(|entry| {
-                let live = entry.live.as_ref()?;
-                if entry.info.active
-                    || self.split == Some(entry.info.id)
-                    || entry.keep_awake
-                    || entry.disposable
-                    || entry.info.loading
-                    || entry.last_used.elapsed() < idle
-                    || live.page.playing_audio()
-                {
+        self.candidates(idle)
+            .filter_map(|(live, stamp, delay)| {
+                if !delay.is_zero() {
+                    return None;
+                }
+                live.last_probe.set(Some(Instant::now()));
+                if live.page.playing_audio() {
                     return None;
                 }
                 // Only a boolean leaves the document. An inaccessible frame,
                 // missing script, exception or timeout vetoes the discard.
                 let (send, receive) = tokio::sync::oneshot::channel();
-                live.page
-                    .evaluate(include_str!("engine/system/forms.js"), send);
-                Some((live.view, entry.last_used, receive))
+                live.page.evaluate(CHECK_FORMS, send);
+                Some((live.view, stamp, receive))
             })
             .collect()
     }
@@ -578,7 +765,9 @@ impl Tabs {
                 && !entry.disposable
                 && !entry.keep_awake
                 && entry.last_used == stamp
-                && entry.live.as_ref().is_some_and(|l| !l.page.playing_audio())
+                && entry.live.as_ref().is_some_and(|l| {
+                    std::rc::Rc::strong_count(&l.downloads) == 1 && !l.page.playing_audio()
+                })
             {
                 entry.live = None;
                 entry.info.suspended = true;
@@ -618,6 +807,7 @@ impl Tabs {
             Action::NewTab(location) => self.new_tab(location, false)?,
             Action::Open(url) => {
                 self.load(id, url)?;
+                self.layout()?;
                 id
             }
             Action::Activate(id) => {

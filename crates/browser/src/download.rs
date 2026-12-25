@@ -72,6 +72,7 @@ async fn private_download_does_not_open_a_persistent_profile() {
     let db = Profile::isolated(root.path()).unwrap();
     let manager = Manager::new(Downloads::default());
     let mut changes = manager.subscribe();
+    let page = std::rc::Rc::new(());
     let file = root.path().join("chosen.txt");
     manager
         .start(
@@ -80,6 +81,7 @@ async fn private_download_does_not_open_a_persistent_profile() {
             file.clone(),
             Some(9050),
             Some(Box::new(Fixture)),
+            Some(page.clone()),
         )
         .unwrap();
     tokio::time::timeout(
@@ -89,6 +91,11 @@ async fn private_download_does_not_open_a_persistent_profile() {
     .await
     .unwrap()
     .unwrap();
+    assert_eq!(std::rc::Rc::strong_count(&page), 2);
+    tokio::time::timeout(Duration::from_secs(3), manager.reap_finished())
+        .await
+        .unwrap();
+    assert_eq!(std::rc::Rc::strong_count(&page), 1);
     assert_eq!(std::fs::read(file).unwrap(), b"selected file");
     assert!(!db.path().exists());
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
@@ -113,10 +120,14 @@ async fn cancelled_download_cleans_up_after_the_writer_releases_its_handle() {
     let (_tx, commands) = watch::channel(Control::Cancelled);
     let path = root.path().join("cancelled.bin");
     // The WebView can report interruption ahead of the actual file close.
-    let (result, ()) = tokio::join!(native.save(&path, commands, |_, _| {}), async {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    // Let the simulated native writer close independently of the test
+    // runtime. A stalled executor must not itself keep the handle open.
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
         drop(writing);
     });
+    let result = native.save(&path, commands, |_, _| {}).await;
+    writer.join().unwrap();
     assert_eq!(result.unwrap_err().to_string(), "cancelled");
     assert_eq!(root.path().read_dir().unwrap().count(), 0);
 }
@@ -268,11 +279,13 @@ pub async fn save(
 struct Active {
     commands: watch::Sender<Control>,
     transfer: Option<Box<dyn PageDownload>>,
+    _page_guard: Option<std::rc::Rc<()>>,
 }
 
 pub(crate) struct Manager {
     items: watch::Sender<Downloads>,
     controls: RefCell<HashMap<u64, Active>>,
+    finished: std::sync::Arc<tokio::sync::Notify>,
 }
 
 impl Manager {
@@ -280,6 +293,7 @@ impl Manager {
         Self {
             items: watch::channel(items).0,
             controls: RefCell::default(),
+            finished: Default::default(),
         }
     }
     pub fn subscribe(&self) -> watch::Receiver<Downloads> {
@@ -297,7 +311,14 @@ impl Manager {
             .get(&id)
             .is_some_and(|c| c.transfer.as_ref().is_none_or(|t| t.can_pause()))
     }
-    pub fn reap(&self) {
+    // Native transfers must be dropped on the GUI thread. Wake one window
+    // on completion; a single sweep handles any simultaneous completions.
+    pub async fn reap_finished(&self) {
+        self.finished.notified().await;
+        self.reap();
+    }
+
+    fn reap(&self) {
         self.controls
             .borrow_mut()
             .retain(|_, c| !c.commands.is_closed());
@@ -364,6 +385,7 @@ impl Manager {
         path: PathBuf,
         proxy: Option<u16>,
         mut transfer: Option<Box<dyn PageDownload>>,
+        page_guard: Option<std::rc::Rc<()>>,
     ) -> Result<()> {
         validate_url(&url)?;
         ensure!(
@@ -429,8 +451,10 @@ impl Manager {
             Active {
                 commands: sender,
                 transfer,
+                _page_guard: page_guard,
             },
         );
+        let finished = self.finished.clone();
         tokio::spawn(async move {
             let report = |bytes, total| {
                 items.send_modify(|items| {
@@ -466,6 +490,7 @@ impl Manager {
                 }
                 drop(rx);
             });
+            finished.notify_one();
         });
         Ok(())
     }

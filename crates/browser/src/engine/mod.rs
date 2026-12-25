@@ -7,7 +7,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 mod system;
 #[cfg(windows)]
-pub(crate) use system::local_webview_args;
+pub(crate) use system::{local_webview_args, set_visibility};
 pub(crate) use system::{PageProfile, PageSetup, PageStorage, PopupHost};
 pub use system::{SystemRenderer, WEBVIEW_ARGS};
 
@@ -157,5 +157,8 @@ pub trait Page {
     #[cfg(target_os = "linux")]
     fn restrict_cookies(&self, enabled: bool);
     fn evaluate(&self, expression: &str, reply: Reply);
+    fn inject(&self, script: &str) {
+        self.evaluate(script, tokio::sync::oneshot::channel().0);
+    }
     fn screenshot(&self, reply: Reply);
 }

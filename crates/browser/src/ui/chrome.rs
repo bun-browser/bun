@@ -175,11 +175,8 @@ fn Backdrop(tab: TabId, url: String, suspended: bool) -> Element {
     let l = ui.lang;
     let frame = ui.frame_id;
     rsx! {
-        if let Some(src)=ui.previews.get(&tab).and_then(|p|p.src.as_ref()) {
-            img {key:"{frame}",class:"page-preview",src:"{src}",alt:"",
-                onload:move |_|state.write().finish_preview(frame,tab,true),
-                onerror:move |_|state.write().finish_preview(frame,tab,false),
-            }
+        if ui.previews.get(&tab).is_some_and(|p|p.src.is_some()) {
+            Preview {key:"{frame}",frame,tab}
         } else if url==DONATE_URL {
             Support {}
         } else if url==NEWTAB_URL {
@@ -197,6 +194,23 @@ fn Backdrop(tab: TabId, url: String, suspended: bool) -> Element {
                 button {class:"btn primary",onclick:move |_|state.write().shortcut(Shortcut::Reload),
                     "{l.t(\"Reload page\")}"}
             }
+        }
+    }
+}
+
+// A snapshot is immutable within its frame. Avoid copying multi-megabyte data
+// URLs when the sidebar, download progress or a split divider changes.
+#[component]
+fn Preview(frame: u64, tab: TabId) -> Element {
+    let mut state = use_context::<Signal<State>>();
+    let ui = state.peek();
+    let Some(src) = ui.previews.get(&tab).and_then(|p| p.src.as_ref()) else {
+        return rsx! {};
+    };
+    rsx! {
+        img {class:"page-preview",src:"{src}",alt:"",
+            onload:move |_|state.write().finish_preview(frame,tab,true),
+            onerror:move |_|state.write().finish_preview(frame,tab,false),
         }
     }
 }
