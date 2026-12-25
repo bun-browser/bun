@@ -304,18 +304,24 @@ pub(super) fn Library() -> Element {
 
 #[component]
 fn History() -> Element {
+    const BATCH: usize = 100;
     let mut state = use_context::<Signal<State>>();
     let mut search = use_signal(String::new);
+    let mut limit = use_signal(|| BATCH);
     let ui = state.read();
     let l = ui.lang;
     let query = search().to_lowercase();
     let offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
     let today = time::OffsetDateTime::now_utc().to_offset(offset).date();
     let mut last = None;
-    let mut any = false;
-    let rows=ui.history.iter().enumerate().filter(|(_,h)|query.is_empty()||h.url.to_lowercase().contains(&query)||h.title.to_lowercase().contains(&query))
+    let mut matches = ui.history.iter().enumerate().filter(|(_, h)| {
+        query.is_empty()
+            || h.url.to_lowercase().contains(&query)
+            || h.title.to_lowercase().contains(&query)
+    });
+    let shown = limit();
+    let rows=matches.by_ref().take(shown)
         .map(|(index,h)|{
-            any=true;
             let date=time::OffsetDateTime::from_unix_timestamp(h.visited_at).ok()
                 .and_then(|d| d.checked_to_offset(offset)).unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
             let group=last.replace(date.date())!=Some(date.date());
@@ -336,14 +342,25 @@ fn History() -> Element {
                 }
             }
         }).collect::<Vec<_>>();
+    let more = matches.next().is_some();
     rsx! {
         div {class:"library-bar",
-            input {class:"library-search",autofocus:true,spellcheck:"false",autocomplete:"off",placeholder:l.t("Search history"),aria_label:l.t("Search history"),value:"{search}",oninput:move |e|search.set(e.value())}
+            input {class:"library-search",autofocus:true,spellcheck:"false",autocomplete:"off",placeholder:l.t("Search history"),aria_label:l.t("Search history"),value:"{search}",oninput:move |e|{
+                limit.set(BATCH);
+                search.set(e.value());
+            }}
             span {class:"library-count",{l.n("Visits: {n}",ui.history.len())}}
             button {class:"btn",disabled:ui.history.is_empty(),onclick:move |_|state.write().delete_history(None),"{l.t(\"Clear all\")}"}
         }
-        if !any {div {class:"library-empty",if ui.history.is_empty() {"{l.t(\"History is empty.\")}"}else {"{l.t(\"Nothing matches your search.\")}"}}}
+        if rows.is_empty() {div {class:"library-empty",if ui.history.is_empty() {"{l.t(\"History is empty.\")}"}else {"{l.t(\"Nothing matches your search.\")}"}}}
         {rows.into_iter()}
+        if more {
+            button {class:"btn history-more",key:"{shown}",
+                onvisible:move |e|if e.is_intersecting().unwrap_or(false) && *limit.peek()==shown {limit.set(shown+BATCH);},
+                onclick:move |_|limit.set(shown+BATCH),
+                "{l.t(\"History\")} ↓"
+            }
+        }
     }
 }
 

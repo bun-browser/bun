@@ -1548,6 +1548,23 @@ pub(super) async fn exercise(mut state: Signal<State>) {
         until(&win, &format!("q('{selector}')")).await;
         if item == 3 {
             until(&win, "q('.lib-group')?.textContent==='Today' && q('.lib-main')?.title===q('.lib-url')?.textContent && q('button[aria-label=\"Remove from history\"]')").await;
+            // Exercise a full history without touching the persistent test profile.
+            state.write().history = (0..4000)
+                .map(|i| HistoryEntry {
+                    url: format!("https://history.test/{i}"),
+                    title: format!("Visit {i}"),
+                    visited_at: bun_transfer::unix_now(),
+                })
+                .collect();
+            until(
+                &win,
+                "all('.lib-row.compact').length===100 && q('.history-more')",
+            )
+            .await;
+            click(&win, ".history-more").await;
+            until(&win, "all('.lib-row.compact').length===200").await;
+            until(&win,"(q('.library-search').value='visit 3999',q('.library-search').dispatchEvent(new Event('input',{bubbles:true})),true)").await;
+            until(&win,"all('.lib-row.compact').length===1 && q('.lib-main').title==='https://history.test/3999' && !q('.history-more')").await;
         }
         if item == 4 {
             until(&win, "q('.download-meta .lib-url')?.textContent.includes('local (1).txt') && q('.download-meta').textContent.includes('9 B')").await;
