@@ -405,11 +405,12 @@ impl Profile {
     }
 
     pub fn update_title(&self, url: &str, title: &str) -> Result<()> {
-        self.db.execute(
-            "UPDATE visits SET title=?2 WHERE id =
-            (SELECT max(id) FROM visits WHERE url=?1)",
-            params![url, title],
-        )?;
+        self.db
+            .prepare_cached(
+                "UPDATE visits SET title=?2 WHERE id =
+                 (SELECT max(id) FROM visits WHERE url=?1) AND title<>?2",
+            )?
+            .execute(params![url, title])?;
         Ok(())
     }
 
@@ -940,6 +941,30 @@ fn write_bookmarks(db: &Connection, bookmarks: &Bookmarks) -> Result<()> {
     db.execute("DELETE FROM icons WHERE url NOT IN
       (SELECT item.value->>'url' FROM documents,json_each(documents.value,'$.items') AS item WHERE documents.key='bookmarks')",[])?;
     Ok(())
+}
+
+#[test]
+fn history_title_updates_only_write_changes_to_the_latest_visit() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = Profile::open(root.path()).unwrap();
+    let url = "https://news.test/";
+    for (visited_at, title) in [(1, "First"), (2, "Second")] {
+        profile
+            .visit(&HistoryEntry {
+                url: url.into(),
+                title: title.into(),
+                visited_at,
+            })
+            .unwrap();
+    }
+    let before = profile.db.total_changes();
+    profile.update_title(url, "Second").unwrap();
+    assert_eq!(profile.db.total_changes(), before);
+    profile.update_title(url, "New title").unwrap();
+    assert_eq!(profile.db.total_changes(), before + 1);
+    let visits = profile.history(2).unwrap();
+    assert_eq!(visits[0].title, "New title");
+    assert_eq!(visits[1].title, "First");
 }
 
 fn write(db: &Connection, key: &str, value: &impl Serialize) -> Result<()> {

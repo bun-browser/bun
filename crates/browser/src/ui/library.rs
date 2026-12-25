@@ -52,6 +52,7 @@ impl State {
         url: String,
         hint: PathBuf,
         transfer: Option<Box<dyn crate::download::PageDownload>>,
+        source: Option<crate::engine::ViewId>,
     ) {
         if self.desktop.automated {
             self.error = self
@@ -120,6 +121,7 @@ impl State {
                 path,
                 self.desktop.route.port(),
                 transfer,
+                source.and_then(|view| self.tabs.download_guard(view)),
             );
             self.record(result);
             self.show(Panel::Downloads);
@@ -132,17 +134,24 @@ impl State {
     }
 
     fn open_download(&mut self, id: u64, folder: bool) {
-        let Some(item) = self.downloads.get_mut(id) else {
+        let jobs = self.desktop.downloads.subscribe();
+        let Some(file) = jobs
+            .borrow()
+            .items
+            .iter()
+            .find(|item| item.id == id)
+            .map(|item| item.path.clone())
+        else {
             return;
         };
-        let path = Path::new(&item.path);
+        let path = Path::new(&file);
         if !path.is_absolute() || !path.is_file() {
             self.error = self.lang.t("File unavailable").into();
             return;
         }
         let result = if folder {
             open::that(path.parent().unwrap_or(path))
-        } else if confirm(self.lang.t("Open"), &item.path) {
+        } else if confirm(self.lang.t("Open"), &file) {
             open::that(path)
         } else {
             return;
@@ -304,18 +313,24 @@ pub(super) fn Library() -> Element {
 
 #[component]
 fn History() -> Element {
+    const BATCH: usize = 100;
     let mut state = use_context::<Signal<State>>();
     let mut search = use_signal(String::new);
+    let mut limit = use_signal(|| BATCH);
     let ui = state.read();
     let l = ui.lang;
     let query = search().to_lowercase();
     let offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
     let today = time::OffsetDateTime::now_utc().to_offset(offset).date();
     let mut last = None;
-    let mut any = false;
-    let rows=ui.history.iter().enumerate().filter(|(_,h)|query.is_empty()||h.url.to_lowercase().contains(&query)||h.title.to_lowercase().contains(&query))
+    let mut matches = ui.history.iter().enumerate().filter(|(_, h)| {
+        query.is_empty()
+            || h.url.to_lowercase().contains(&query)
+            || h.title.to_lowercase().contains(&query)
+    });
+    let shown = limit();
+    let rows=matches.by_ref().take(shown)
         .map(|(index,h)|{
-            any=true;
             let date=time::OffsetDateTime::from_unix_timestamp(h.visited_at).ok()
                 .and_then(|d| d.checked_to_offset(offset)).unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
             let group=last.replace(date.date())!=Some(date.date());
@@ -336,14 +351,25 @@ fn History() -> Element {
                 }
             }
         }).collect::<Vec<_>>();
+    let more = matches.next().is_some();
     rsx! {
         div {class:"library-bar",
-            input {class:"library-search",autofocus:true,spellcheck:"false",autocomplete:"off",placeholder:l.t("Search history"),aria_label:l.t("Search history"),value:"{search}",oninput:move |e|search.set(e.value())}
+            input {class:"library-search",autofocus:true,spellcheck:"false",autocomplete:"off",placeholder:l.t("Search history"),aria_label:l.t("Search history"),value:"{search}",oninput:move |e|{
+                limit.set(BATCH);
+                search.set(e.value());
+            }}
             span {class:"library-count",{l.n("Visits: {n}",ui.history.len())}}
             button {class:"btn",disabled:ui.history.is_empty(),onclick:move |_|state.write().delete_history(None),"{l.t(\"Clear all\")}"}
         }
-        if !any {div {class:"library-empty",if ui.history.is_empty() {"{l.t(\"History is empty.\")}"}else {"{l.t(\"Nothing matches your search.\")}"}}}
+        if rows.is_empty() {div {class:"library-empty",if ui.history.is_empty() {"{l.t(\"History is empty.\")}"}else {"{l.t(\"Nothing matches your search.\")}"}}}
         {rows.into_iter()}
+        if more {
+            button {class:"btn history-more",key:"{shown}",
+                onvisible:move |e|if e.is_intersecting().unwrap_or(false) && *limit.peek()==shown {limit.set(shown+BATCH);},
+                onclick:move |_|limit.set(shown+BATCH),
+                "{l.t(\"History\")} ↓"
+            }
+        }
     }
 }
 
@@ -360,8 +386,23 @@ fn format_bytes(bytes: i64) -> String {
 #[component]
 fn Downloads() -> Element {
     let mut state = use_context::<Signal<State>>();
+    // Only the open panel observes progress. The manager owns the list and
+    // watch coalesces updates while the UI is rendering.
+    let jobs = use_hook(move || state.peek().desktop.downloads.subscribe());
+    let changes = jobs.clone();
+    let refresh = dioxus::dioxus_core::schedule_update();
+    use_future(move || {
+        let mut changes = changes.clone();
+        let refresh = refresh.clone();
+        async move {
+            while changes.changed().await.is_ok() {
+                refresh();
+            }
+        }
+    });
     let ui = state.read();
     let l = ui.lang;
+    let downloads = jobs.borrow();
     rsx! {
         div {class:"library-bar",
             label {class:"library-grow",input {r#type:"checkbox",checked:ui.settings.downloads_ask,
@@ -370,8 +411,8 @@ fn Downloads() -> Element {
             }
             button {class:"btn",onclick:move |_|state.write().forget_download(None),"{l.t(\"Clear finished\")}"}
         }
-        if ui.downloads.items.is_empty(){div {class:"library-empty","{l.t(\"No downloads yet.\")}"}}
-        for item in &ui.downloads.items {
+        if downloads.items.is_empty(){div {class:"library-empty","{l.t(\"No downloads yet.\")}"}}
+        for item in &downloads.items {
             {
                 let id=item.id;
                 let done=item.state=="completed";
@@ -408,7 +449,7 @@ fn Downloads() -> Element {
                                     button {class:"lib-btn primary",onclick:move |_|state.write().open_download(id,false),"{l.t(\"Open\")}"}
                                     button {class:"lib-btn",onclick:move |_|state.write().open_download(id,true),"{l.t(\"Show in folder\")}"}
                                 }else if bun_automation::web_url(&url).is_ok(){
-                                    button {class:"lib-btn",onclick:move |_|state.write().request_download(url.clone(),PathBuf::from(&name),None),"{l.t(\"Retry\")}"}
+                                    button {class:"lib-btn",onclick:move |_|state.write().request_download(url.clone(),PathBuf::from(&name),None,None),"{l.t(\"Retry\")}"}
                                 }
                                 button {class:"lib-btn danger",aria_label:l.t("Delete"),onclick:move |_|state.write().forget_download(Some(id)),Icon {name:"close",size:13}}
                             }

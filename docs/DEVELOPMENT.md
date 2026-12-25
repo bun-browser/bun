@@ -136,6 +136,10 @@ the choice of Dioxus, native page views and in-process services.
   keep native handles on the GUI thread. See [MCP](MCP.md).
 - **`bun-core`, `bun-shell`, `bun-transfer`** hold shared data types, input
   parsing, layout, legacy formats and the `.bun` archive reader/writer.
+- **`bun-build`** provides `cargo bun version` and `cargo bun charts`.
+  On Windows it also packages releases, tests portable updates and runs
+  the [browser benchmarks](BENCHMARKS.md#reproduce). The build tool runs
+  separately from the browser.
 - **`LocalService`** starts with the desktop process on `127.0.0.1:0`. Its
   address appears in About. `GET`/`HEAD /api/visits` read the local SQLite
   counter. A same-origin `POST /api/hit` increments it. It also serves
@@ -180,14 +184,26 @@ compiles the seven [bundled lists](../lists) separately, packing network rules
 and keeping validated generic selectors for the page stylesheet. Updating
 these copies requires a new build. The [refresh action](../crates/browser/src/ui/settings.rs)
 fetches only enabled, user-added HTTPS lists. Tabs and windows reuse the
-in-memory filtering engine. Only the selected language catalogues are parsed.
+in-memory filtering engine and one escaped generic stylesheet per policy.
+Pages with selector exceptions get a filtered stylesheet. Only the selected
+language catalogues are parsed.
 
-Once a minute Bun checks for inactive pages that have been idle for at least
-120 seconds. It keeps both sides of a split, loading or audible pages,
-disposable tabs and tabs marked **Keep tab awake**. It checks for edits and
-filled fields before discarding; an inaccessible frame, error or timeout
-keeps the page alive. A discarded tab reloads its URL. Use the exception
-for custom editors and other unsaved JavaScript state.
+After 120 seconds of inactivity, a background page becomes eligible for
+discard. Bun schedules checks around the next eligible page, groups nearby
+deadlines and waits at least a minute before checking the same idle page
+again. It keeps both sides of a split, loading or audible pages, pages with
+active downloads, disposable tabs and tabs marked **Keep tab awake**.
+The [form check](../crates/browser/src/tabs.rs) runs inside the document
+and returns a boolean. Edits, filled fields, inaccessible frames, errors
+and timeouts keep the page alive. A discarded tab reloads its URL. Use
+the exception for custom editors and other unsaved JavaScript state.
+
+On Windows, Bun sets the WebView2 memory target to `Low` for hidden page
+views and for the controls while the window is minimized. Restoring a view
+returns its target to `Normal`. Resizing a visible view keeps its current
+memory target. The downloads panel observes progress only while open.
+History renders batches of 100 visits and searches the full list of up to
+4,000 entries.
 
 The release profile uses size optimization, thin LTO, a single codegen unit
 and stripped symbols. [Local file sizes](../tasks/todo.md) exclude the system

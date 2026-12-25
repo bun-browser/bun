@@ -134,13 +134,13 @@ activate an MCP transport.
 
 Use `workspace.package.version` in Cargo.toml. Update the lockfile, copy
 the current release notes and site folder (excluding generated `latest-*.json`) to the new version's paths, then
-run `./scripts/version.ps1 -Mode Sync` followed by `./scripts/version.ps1`.
+run `cargo bun version --sync` followed by `cargo bun version`.
 Keep historical notes and published binaries at their original versions.
 
 - **Windows:** [build and test](WINDOWS.ru.md) the portable file with
-  `scripts/build-portable.ps1`. Pass `-PackageDir` with the independently
+  `cargo bun package`. Pass `--package-dir` with the independently
   prepared lightweight installer and all four Linux packages to prepare a
-  complete release. The script copies these files without modifying them.
+  complete release. The tool copies these files without modifying them.
   The lightweight Inno Setup package includes its own browser executable
   and uses the system WebView2 Runtime. Build that executable first with
   `BUN_SYSTEM_WEBVIEW2=1` in the build environment and
@@ -203,8 +203,13 @@ Keep historical notes and published binaries at their original versions.
 
 Use an isolated installation, a profile path with spaces and two open tabs.
 Record the old PID, executable path, version and session. Use
-`scripts/test-portable.ps1 -Artifacts PATH -Previous OLD_PORTABLE_EXE`
-for Windows. For an installed copy, test the lightweight installer separately
+`cargo bun test-portable --artifacts PATH --previous OLD_PORTABLE_EXE`
+for Windows. This runs the lightweight installer in portable mode, then checks
+the update handshake, binary, profile and engine. To exercise only the portable
+upgrade between two local builds, set `BUN_TEST_PREVIOUS` and `BUN_TEST_BINARY`
+to their absolute paths and run
+`cargo test --locked -p bun-build upgrade_between_local_builds -- --ignored --nocapture`.
+For an installed copy, test the lightweight installer separately
 with `/SILENT /NORESTART /NOCLOSEAPPLICATIONS /DIR=DIR /BUNWAITPID=PID /BUNPROFILE=PROFILE`.
 On Linux use the [updater arguments](../crates/browser/src/ui/updates.rs).
 Hold the old process open long enough to verify that the

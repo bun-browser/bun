@@ -44,6 +44,20 @@ pub(crate) fn local_webview_args() -> String {
     )
 }
 
+#[cfg(windows)]
+pub(crate) fn set_visibility(web: &WebView, visible: bool) -> Result<()> {
+    use wry::{MemoryUsageLevel, WebViewExtWindows};
+    web.set_visible(visible)?;
+    // Older system runtimes may not support the memory target.
+    let level = if visible {
+        MemoryUsageLevel::Normal
+    } else {
+        MemoryUsageLevel::Low
+    };
+    let _ = web.set_memory_usage_level(level);
+    Ok(())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PageStorage {
     Persistent,
@@ -744,6 +758,8 @@ impl SystemRenderer {
         let page = Rc::new(SystemPage {
             #[cfg(windows)]
             corners,
+            #[cfg(windows)]
+            visible: std::cell::Cell::new(true),
             web,
             blocked,
             _disposable: disposable,
@@ -762,6 +778,8 @@ impl SystemRenderer {
 struct SystemPage {
     #[cfg(windows)]
     corners: platform::Corners,
+    #[cfg(windows)]
+    visible: std::cell::Cell<bool>,
     web: WebView,
     blocked: Arc<AtomicUsize>,
     _disposable: Option<Disposable>,
@@ -816,26 +834,26 @@ impl Page for SystemPage {
     }
 
     fn place(&self, viewport: Option<Viewport>) -> Result<()> {
-        #[cfg(windows)]
-        {
-            use wry::{MemoryUsageLevel, WebViewExtWindows};
-            let level = if viewport.is_some() {
-                MemoryUsageLevel::Normal
-            } else {
-                MemoryUsageLevel::Low
-            };
-            let _ = self.web.set_memory_usage_level(level);
-        }
-        if let Some(viewport) = viewport.filter(|v| !v.bounds.is_empty()) {
+        let viewport = viewport.filter(|v| !v.bounds.is_empty());
+        if let Some(viewport) = viewport {
             platform::place(&self.web, viewport.bounds)?;
             #[cfg(windows)]
             self.corners.place(&self.web, viewport);
-            self.web.set_visible(true)?;
-        } else {
-            self.web.set_visible(false)?;
-            #[cfg(windows)]
-            self.corners.clear();
         }
+        #[cfg(windows)]
+        {
+            // Moving a split divider changes bounds, not visibility or memory policy.
+            let visible = viewport.is_some();
+            if self.visible.get() != visible {
+                set_visibility(&self.web, visible)?;
+                self.visible.set(visible);
+                if !visible {
+                    self.corners.clear();
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        self.web.set_visible(viewport.is_some())?;
         Ok(())
     }
 
@@ -895,6 +913,12 @@ impl Page for SystemPage {
         }) {
             result.finish(Err(anyhow!("could not execute script: {e}")));
         }
+    }
+
+    fn inject(&self, script: &str) {
+        // Shield and extension scripts never return data to the host. Avoid
+        // copying the entire script into the MCP JSON response wrapper.
+        let _ = self.web.evaluate_script(script);
     }
 
     fn screenshot(&self, reply: Reply) {

@@ -197,8 +197,9 @@ impl State {
                 Ok(items) => self.history = items,
                 Err(e) => self.error = e.to_string(),
             }
-        } else {
-            self.history.clear();
+        } else if self.panel == Panel::History {
+            // Reopening history replaces the vector with a fresh query result.
+            self.history = Vec::new();
         }
         if panel.hides_page() && !self.panel.hides_page() {
             self.snapshot();
