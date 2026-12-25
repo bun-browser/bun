@@ -28,9 +28,74 @@ pub struct Shield {
     settings: Settings,
     custom: Engine,
     generic: String,
+    active: Vec<usize>,
+    generic_css: OnceLock<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn css(policy: &Policy, host: &str) -> String {
+        let origin = format!("https://{host}");
+        let script = policy.read().cosmetic_script(&format!("{origin}/story"));
+        let (_, arg) = script.rsplit_once(&format!(")(\"{origin}\",")).unwrap();
+        serde_json::from_str(arg.strip_suffix(')').unwrap()).unwrap()
+    }
+
+    #[test]
+    fn cosmetic_rules_keep_exceptions_and_follow_list_changes() {
+        let mut settings = Settings {
+            disabled_lists: LISTS.iter().map(|(file,_)|file.to_string()).collect(),
+            custom_filters: "##.banner\n##[title=\"special\"]\nexcept.test#@#.banner\n@@||specific.test^$generichide\nspecific.test##.local".into(),
+            ..Default::default()
+        };
+        let policy = Policy::new(&settings, Vec::new());
+        let first = css(&policy, "news.test");
+        assert!(first.contains(".banner") && first.contains("special"));
+        assert!(!css(&policy, "except.test").contains(".banner"));
+        let local = css(&policy, "specific.test");
+        assert!(local.contains(".local") && !local.contains(".banner"));
+        assert_eq!(first, css(&policy, "news.test"));
+        let disabled = settings.disabled_lists.clone();
+        settings.disabled_lists.clear();
+        assert!(policy.update(&settings, Vec::new(), false));
+        assert!(css(&policy, "news.test").len() > first.len());
+        settings.disabled_lists = disabled;
+        assert!(policy.update(&settings, Vec::new(), false));
+        assert_eq!(first, css(&policy, "news.test"));
+        settings.custom_filters = "##.other".into();
+        assert!(policy.update(&settings, Vec::new(), false));
+        assert!(!css(&policy, "news.test").contains(".banner"));
+        settings.adblock_enabled = false;
+        policy.update(&settings, Vec::new(), false);
+        assert!(css(&policy, "news.test").is_empty());
+    }
+
+    #[test]
+    #[ignore = "local timing, run with --nocapture"]
+    fn time_cosmetic_scripts() {
+        let shield = Shield::new(&Settings::default(), &[]);
+        let page = "https://news.test/article";
+        let bytes = shield.cosmetic_script(page).len();
+        let start = std::time::Instant::now();
+        for _ in 0..200 {
+            std::hint::black_box(shield.cosmetic_script(page));
+        }
+        eprintln!("200 Shield scripts of {bytes} bytes: {:?}", start.elapsed());
+    }
 }
 
 impl Shield {
+    fn active_lists(settings: &Settings) -> Vec<usize> {
+        LISTS
+            .iter()
+            .enumerate()
+            .filter(|(_, (file, _))| !settings.disabled_lists.iter().any(|d| d == file))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
     pub fn new(settings: &Settings, extra: &[&str]) -> Self {
         let (custom, generic) = lists::compile(
             extra
@@ -43,17 +108,14 @@ impl Shield {
             settings: settings.clone(),
             custom,
             generic,
+            active: Self::active_lists(settings),
+            generic_css: OnceLock::new(),
         }
     }
 
     fn engines(&self) -> impl Iterator<Item = (&Engine, &str)> {
-        std::iter::once((&self.custom, self.generic.as_str())).chain(
-            LISTS
-                .iter()
-                .enumerate()
-                .filter(|(_, (file, _))| !self.settings.disabled_lists.iter().any(|d| d == file))
-                .map(|(i, _)| (bundled(i), PACKED[i].1)),
-        )
+        std::iter::once((&self.custom, self.generic.as_str()))
+            .chain(self.active.iter().map(|&i| (bundled(i), PACKED[i].1)))
     }
 
     fn enabled(&self, page: &str) -> bool {
@@ -96,14 +158,24 @@ impl Shield {
     }
 
     pub fn selectors(&self, page: &str) -> Vec<String> {
-        let mut selectors = Vec::new();
-        self.each_selector(page, |s| selectors.push(s.to_owned()));
-        selectors
+        let (mut hidden, exceptions, skip_generic) = self.site_rules(page);
+        if !skip_generic {
+            hidden.extend(
+                self.generic_rules()
+                    .filter(|s| !exceptions.contains(*s))
+                    .map(str::to_owned),
+            );
+        }
+        hidden
     }
 
-    fn each_selector(&self, page: &str, mut emit: impl FnMut(&str)) {
+    fn generic_rules(&self) -> impl Iterator<Item = &str> {
+        self.engines().flat_map(|(_, generic)| generic.lines())
+    }
+
+    fn site_rules(&self, page: &str) -> (Vec<String>, HashSet<String>, bool) {
         if !self.enabled(page) {
-            return;
+            return (Vec::new(), HashSet::new(), true);
         }
         let mut hidden = Vec::new();
         let mut exceptions = HashSet::new();
@@ -114,32 +186,17 @@ impl Shield {
             hidden.extend(rules.hide_selectors);
             exceptions.extend(rules.exceptions);
         }
-        for rule in hidden {
-            if !exceptions.contains(&rule) {
-                emit(&rule);
-            }
-        }
-        if !skip_generic {
-            for (_, generic) in self.engines() {
-                for rule in generic.lines() {
-                    if !exceptions.contains(rule) {
-                        emit(rule);
-                    }
-                }
-            }
-        }
+        hidden.retain(|rule| !exceptions.contains(rule));
+        (hidden, exceptions, skip_generic)
     }
 
-    pub(crate) fn cosmetic_script(&self, page: &str) -> String {
-        let Ok(url) = url::Url::parse(page) else {
-            return String::new();
-        };
+    fn encoded_css<'a>(rules: impl Iterator<Item = &'a str>) -> String {
         const HIDE: &str = "{display:none!important}\n";
         let mut css = String::new();
         let mut group = 0;
         // Group simple selectors, isolating complex ones so a pseudo-class
         // unsupported by a particular WebView cannot invalidate its neighbors.
-        self.each_selector(page, |s| {
+        for s in rules {
             let simple = s.starts_with(['.', '#'])
                 && s[1..]
                     .bytes()
@@ -158,16 +215,50 @@ impl Shield {
             } else {
                 css.push_str(HIDE);
             }
-        });
+        }
         if group > 0 {
             css.push_str(HIDE);
         }
+        serde_json::to_string(&css).expect("serializing a CSS string")
+    }
+
+    pub(crate) fn cosmetic_script(&self, page: &str) -> String {
+        let Ok(url) = url::Url::parse(page) else {
+            return String::new();
+        };
+        let (hidden, exceptions, skip_generic) = self.site_rules(page);
+        let site = hidden.iter().map(String::as_str);
+        // Cache one escaped stylesheet per policy, never a copy per origin.
+        // An exception from any list can affect any other list on this page.
+        let specific;
+        let css = if skip_generic {
+            specific = Self::encoded_css(site);
+            specific.as_str()
+        } else if !exceptions.is_empty() {
+            specific = Self::encoded_css(
+                site.chain(self.generic_rules().filter(|s| !exceptions.contains(*s))),
+            );
+            specific.as_str()
+        } else {
+            let generic = self
+                .generic_css
+                .get_or_init(|| Self::encoded_css(self.generic_rules()));
+            if hidden.is_empty() {
+                generic.as_str()
+            } else {
+                // Both strings include JSON quotes. Join their escaped contents.
+                let mut combined = Self::encoded_css(site);
+                combined.pop();
+                combined.push_str(&generic[1..]);
+                specific = combined;
+                specific.as_str()
+            }
+        };
         // A page can call history.replaceState before this script runs.
         // Match the committed origin even when the path has already changed.
         format!(
-            "({INSTALL_CSS})({},{})",
+            "({INSTALL_CSS})({},{css})",
             serde_json::json!(url.origin().ascii_serialization()),
-            serde_json::json!(css)
         )
     }
 
@@ -245,12 +336,10 @@ impl Policy {
         if !state.settings.adblock_enabled || self.2.set(()).is_err() {
             return;
         }
-        let disabled = state.settings.disabled_lists.clone();
+        let active = state.active.clone();
         tokio::task::spawn_blocking(move || {
-            for (index, (file, _)) in LISTS.iter().enumerate() {
-                if !disabled.iter().any(|name| name == file) {
-                    bundled(index);
-                }
+            for index in active {
+                bundled(index);
             }
         });
     }
@@ -269,6 +358,10 @@ impl Policy {
             let changed = state.settings.adblock_enabled != s.adblock_enabled
                 || state.settings.disabled_sites != s.disabled_sites
                 || state.settings.disabled_lists != s.disabled_lists;
+            if state.settings.disabled_lists != s.disabled_lists {
+                state.active = Shield::active_lists(s);
+                state.generic_css.take();
+            }
             state.settings = s.clone();
             changed
         }
