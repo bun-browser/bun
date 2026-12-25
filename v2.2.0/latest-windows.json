@@ -1,0 +1,7 @@
+{
+    "version":  "2.2.0",
+    "url":  "https://github.com/bun-browser/bun/releases/download/v2.2.0/BunSetup-2.2.0.exe",
+    "sha256":  "fbbb7354ce872dd53d1df8745ac8cc14454a1cece7acb70b69ee9f3951f38d8a",
+    "size":  9110459,
+    "notes":  "Bun Browser 2.2.0 - Windows x64. Setup requires Microsoft Edge WebView2 Runtime. Disposable tabs, optional encrypted password storage and local phishing checks. Maximum privacy (--ephemeral) requires Tor and disables MCP. Save your work and finish downloads before updating."
+}
