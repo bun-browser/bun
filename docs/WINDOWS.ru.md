@@ -130,8 +130,8 @@ SHA-256 портативного файла: `3c1d08830341a6353c549c91e152fd4cf0
 
 ```powershell
 cargo bun version
-cargo bun package --package-dir dist/v2.2.0
-cargo bun version --tag v2.2.0 --artifacts dist/candidate/v2.2.0
+cargo bun package --package-dir dist/v2.2.1
+cargo bun version --tag v2.2.1 --artifacts dist/candidate/v2.2.1
 ```
 
 Без `--package-dir` команда собирает только портативный EXE. Для полного комплекта
@@ -160,7 +160,7 @@ cargo bun version --tag v2.2.0 --artifacts dist/candidate/v2.2.0
    ресурсы сайта и `softwareVersion`. Старые описания выпусков остаются в архиве.
 3. Выполните `cargo bun version --tag vX.Y.Z --artifacts dist/candidate/vX.Y.Z`. Проверяются обе
    версии PE, имена, байты, суммы, пять полей манифеста, архив и копии сайта.
-   Для внешнего каталога сайта есть `-Site`. GitHub Actions проверяет
+   Для внешнего каталога сайта есть `--site`. GitHub Actions проверяет
    доступные в Git файлы, теги и состав опубликованного релиза. Игнорируемый
    `site-deploy` и фактические PE проверяются на машине сборки.
 

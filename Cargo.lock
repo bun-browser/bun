@@ -442,7 +442,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "bun-automation"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -456,7 +456,7 @@ dependencies = [
 
 [[package]]
 name = "bun-browser"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "adblock",
  "anyhow",
@@ -516,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "bun-build"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -538,7 +538,7 @@ dependencies = [
 
 [[package]]
 name = "bun-core"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -546,11 +546,11 @@ dependencies = [
 
 [[package]]
 name = "bun-shell"
-version = "2.2.0"
+version = "2.2.1"
 
 [[package]]
 name = "bun-transfer"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "argon2",
  "bun-core",
