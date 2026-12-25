@@ -1,13 +1,13 @@
-# Bun Browser 2.2.0: установка и обновление
+# Bun Browser 2.2.1: установка и обновление
 
 ## Windows 10 и 11 x64
 
-Сохраните [Bun-2.2.0.exe](https://github.com/bun-browser/bun/releases/download/v2.2.0/Bun-2.2.0.exe)
+Сохраните [Bun-2.2.1.exe](https://github.com/bun-browser/bun/releases/download/v2.2.1/Bun-2.2.1.exe)
 в папке с правом записи и откройте его. Первый запуск занимает больше времени:
 Bun распаковывает собственный движок. Системный WebView2 не требуется.
 
 Чтобы добавить Bun в меню «Пуск», запустите
-[BunSetup-2.2.0.exe](https://github.com/bun-browser/bun/releases/download/v2.2.0/BunSetup-2.2.0.exe).
+[BunSetup-2.2.1.exe](https://github.com/bun-browser/bun/releases/download/v2.2.1/BunSetup-2.2.1.exe).
 Лёгкий установщик содержит браузер для текущего пользователя. Этому варианту
 нужен [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 
@@ -35,24 +35,24 @@ Bun распаковывает собственный движок. Систем
 каждой попытки.
 
 При ручной установке сравните SHA-256 скачанного файла со строкой для вашего
-пакета в [SHA256SUMS](https://github.com/bun-browser/bun/releases/download/v2.2.0/SHA256SUMS).
+пакета в [SHA256SUMS](https://github.com/bun-browser/bun/releases/download/v2.2.1/SHA256SUMS).
 
 ## Linux x64
 
 Нужны [WebKitGTK 4.1 и GTK 3](DEVELOPMENT.md#prerequisites).
 Для установки в домашнюю папку с автообновлением скачайте
-[BunSetup-2.2.0-linux-x86_64.run](https://github.com/bun-browser/bun/releases/download/v2.2.0/BunSetup-2.2.0-linux-x86_64.run).
+[BunSetup-2.2.1-linux-x86_64.run](https://github.com/bun-browser/bun/releases/download/v2.2.1/BunSetup-2.2.1-linux-x86_64.run).
 
 ```sh
-chmod +x BunSetup-2.2.0-linux-x86_64.run
-./BunSetup-2.2.0-linux-x86_64.run
+chmod +x BunSetup-2.2.1-linux-x86_64.run
+./BunSetup-2.2.1-linux-x86_64.run
 ```
 
-Для [DEB](https://github.com/bun-browser/bun/releases/download/v2.2.0/bun_2.2.0_amd64.deb)
-используйте `sudo apt install ./bun_2.2.0_amd64.deb`, для
-[RPM](https://github.com/bun-browser/bun/releases/download/v2.2.0/bun-2.2.0-1.x86_64.rpm)
-— `sudo dnf install ./bun-2.2.0-1.x86_64.rpm`. Для
-[AppImage](https://github.com/bun-browser/bun/releases/download/v2.2.0/Bun-2.2.0-x86_64.AppImage)
+Для [DEB](https://github.com/bun-browser/bun/releases/download/v2.2.1/bun_2.2.1_amd64.deb)
+используйте `sudo apt install ./bun_2.2.1_amd64.deb`, для
+[RPM](https://github.com/bun-browser/bun/releases/download/v2.2.1/bun-2.2.1-1.x86_64.rpm)
+— `sudo dnf install ./bun-2.2.1-1.x86_64.rpm`. Для
+[AppImage](https://github.com/bun-browser/bun/releases/download/v2.2.1/Bun-2.2.1-x86_64.AppImage)
 разрешите выполнение файла в свойствах. Обновляйте эти варианты пакетом того же формата.
 
 ## Ссылки из других приложений
