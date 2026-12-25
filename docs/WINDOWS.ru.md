@@ -11,7 +11,7 @@ WebView2 и обновляется через Setup с подтверждени�
 `cargo build --locked --release -p bun-browser --features MCP-server` и
 скопируйте `target/release/bun-browser.exe` в папку сборки Inno Setup.
 Затем выполните `Remove-Item Env:BUN_SYSTEM_WEBVIEW2` и соберите портативную
-версию через `scripts/build-portable.ps1`. Подробности и порядок проверки
+версию через `cargo bun package`. Подробности и порядок проверки
 обеих версий — в [инструкции по выпуску](RELEASING.md#packaging-for-automatic-updates).
 
 ## Решение по установщику от 23 декабря 2026 г.
@@ -124,27 +124,26 @@ SHA-256 портативного файла: `3c1d08830341a6353c549c91e152fd4cf0
 ## Сборка и версия
 
 Нужны Rust stable с целью `x86_64-pc-windows-msvc`, Visual Studio Build Tools
-с C++, Windows SDK, PowerShell, curl и 7-Zip. Проверено с Rust 1.100.1
+с C++, Windows SDK, curl и 7-Zip. Проверено с Rust 1.100.1
 и 7-Zip 26.06. Компилятор Inno Setup для портативной сборки не требуется.
 Из корня репозитория в PowerShell:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File scripts/version.ps1
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File scripts/build-portable.ps1 -PackageDir dist/v2.0.2
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File scripts/version.ps1 -Tag v2.0.2 -Artifacts dist/candidate/v2.0.2
+cargo bun version
+cargo bun package --package-dir dist/v2.2.0
+cargo bun version --tag v2.2.0 --artifacts dist/candidate/v2.2.0
 ```
 
-Без `-PackageDir` скрипт собирает только портативный EXE. Для полного комплекта
+Без `--package-dir` команда собирает только портативный EXE. Для полного комплекта
 передайте каталог с готовым лёгким установщиком и четырьмя пакетами Linux.
-Все пять файлов сверены с хешами GitHub. Они не пересобирались и сохраняют
-обновление с подтверждением. Для нового выпуска соберите их из
-того же коммита на Linux по [инструкции](RELEASING.md).
+Команда копирует эти файлы без изменений. Для нового выпуска соберите
+все пакеты из одного коммита по [инструкции](RELEASING.md).
 
-`build.rs` вызывает [prepare-webview2.ps1](../scripts/prepare-webview2.ps1).
-При подготовке архива скрипт сверяет закреплённый SHA-256 CAB, издателя и
+`build.rs` вызывает [модуль WebView2](../crates/browser/webview2.rs).
+При подготовке архива модуль сверяет закреплённый SHA-256 CAB, издателя и
 действительность подписи Microsoft, проверяет версию `msedgewebview2.exe`.
 Храните проверенный CAB отдельно: Microsoft меняет доступные загрузки.
-Для обновления движка смените версию, URL и хеш в скрипте, проверьте подпись
+Для обновления движка смените версию, URL и хеш в модуле, проверьте подпись
 и повторите тесты. Проверяйте бюллетени безопасности Microsoft при каждом
 выпуске; для критических исправлений выпускайте внеплановую версию Bun.
 
@@ -156,10 +155,10 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File scripts/version.ps
 1. Измените поле в `Cargo.toml`, обновите `Cargo.lock` через Cargo и подготовьте
    `docs/releases/X.Y.Z.md`. Скопируйте отдельный каталог сайта для новой
    версии без сгенерированных `latest-*.json`.
-2. Запустите `scripts/version.ps1 -Mode Sync`, проверьте diff и выполните
-   сборку. Скрипт синхронизирует текущие документы, имена пакетов, ссылки,
+2. Запустите `cargo bun version --sync`, проверьте diff и выполните
+   сборку. Команда синхронизирует текущие документы, имена пакетов, ссылки,
    ресурсы сайта и `softwareVersion`. Старые описания выпусков остаются в архиве.
-3. Проверьте `-Tag vX.Y.Z -Artifacts dist/candidate/vX.Y.Z`. Проверяются обе
+3. Выполните `cargo bun version --tag vX.Y.Z --artifacts dist/candidate/vX.Y.Z`. Проверяются обе
    версии PE, имена, байты, суммы, пять полей манифеста, архив и копии сайта.
    Для внешнего каталога сайта есть `-Site`. GitHub Actions проверяет
    доступные в Git файлы, теги и состав опубликованного релиза. Игнорируемый
@@ -297,7 +296,8 @@ Cloudflare IP выхода, время, путь запроса и User-Agent `B
    в тестовом образе. Не удаляйте системные файлы и не модифицируйте основную
    Windows. Проверьте список приложений, ключи EdgeUpdate `Clients` в HKCU
    и обеих ветках HKLM и каталоги `Microsoft\EdgeWebView\Application`.
-2. Перенесите оба EXE, `SHA256SUMS` и `scripts/test-portable.ps1` на локальный
+2. Соберите инструмент командой `cargo build --locked -p bun-build`.
+   Перенесите оба EXE, `SHA256SUMS` и `target/debug/bun-build.exe` на локальный
    диск VM. Для первого запуска оставьте в папке только портативный EXE.
    Проверьте новую вкладку, локальную HTML-страницу, вкладки второго окна,
    закладки, смену языка, выход и повторный запуск. В диспетчере задач или
@@ -314,10 +314,10 @@ Cloudflare IP выхода, время, путь запроса и User-Agent `B
    Для автоматизированной проверки в отдельной папке выполните:
 
    ```powershell
-   powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\test-portable.ps1 -Artifacts C:\BunTest
+   .\bun-build.exe test-portable --artifacts C:\BunTest
    ```
 
-   Скрипт оставляет журнал и тестовый профиль в указанном в выводе каталоге
+   Команда оставляет журнал и тестовый профиль в указанном в выводе каталоге
    `%TEMP%\Bun test …`. После проверки удалите только этот каталог.
 4. После появления более новой версии включите сеть. Проверьте стартовое
    и ручное обновления с двух отдельных снимков. Проверьте восстановление
