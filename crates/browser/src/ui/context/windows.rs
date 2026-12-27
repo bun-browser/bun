@@ -185,7 +185,7 @@ impl Menu {
                 let name = take_pwstr(raw);
                 let mut destination = self;
                 let text = match name.as_str() {
-                    "openLinkInNewWindow" => continue,
+                    "openLinkInNewWindow" | "openLinkInNewTab" => continue,
                     "back" if !shell => lang.t("Back").to_owned(),
                     "forward" if !shell => lang.t("Forward").to_owned(),
                     "reload" if !shell => lang.t("Reload").to_owned(),

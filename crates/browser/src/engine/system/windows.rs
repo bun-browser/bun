@@ -18,7 +18,7 @@ use windows::Win32::{
     System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
 };
 use windows::{
-    core::{w, Interface, BOOL, PWSTR},
+    core::{w, Interface, BOOL, HSTRING, PWSTR},
     Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT},
     Win32::UI::Shell::{IStream_Read, IStream_Reset, IStream_Size, SHCreateMemStream},
 };
@@ -52,6 +52,36 @@ fn verify_storage(
 }
 
 #[test]
+fn exit_cookie_cleanup_without_a_page_leaves_other_stores_untouched() {
+    let root = tempfile::tempdir().unwrap();
+    let web = root.path().join("web");
+    let profile = PageProfile::new(
+        web.clone(),
+        PageStorage::Persistent,
+        Policy::new(&Default::default(), vec![]),
+        None,
+    );
+    let network = web.join("EBWebView/Default/Network");
+    let shell = root.path().join("chrome/EBWebView/Default/Network");
+    std::fs::create_dir_all(&network).unwrap();
+    std::fs::create_dir_all(&shell).unwrap();
+    for path in [
+        network.join("Cookies"),
+        network.join("Cookies-wal"),
+        network.join("Preferences"),
+        shell.join("Cookies"),
+    ] {
+        std::fs::write(path, b"fixture").unwrap();
+    }
+    profile.clear_cookies_on_exit().unwrap();
+    assert!(!network.join("Cookies").exists());
+    assert!(!network.join("Cookies-wal").exists());
+    assert!(network.join("Preferences").exists());
+    assert!(shell.join("Cookies").exists());
+    assert!(profile.context.borrow().is_none());
+}
+
+#[test]
 fn rejected_storage_cannot_be_used_for_private_navigation() {
     let standard = tempfile::tempdir().unwrap();
     let temp = tempfile::tempdir().unwrap();
@@ -61,16 +91,146 @@ fn rejected_storage_cannot_be_used_for_private_navigation() {
     verify_storage(temp.path(), temp.path(), true).unwrap();
 }
 
+// A transient connection failure can precede even the site's HTTP 301.
+// Retry a public entry point once, in the same controller. Never repeat a
+// form submission, an OAuth callback, a redirect or a URL carrying a token.
+#[derive(Default)]
+struct MainNavigation {
+    url: String,
+    id: u64,
+    candidate: Option<&'static str>,
+    requested: bool,
+    retried: bool,
+}
+
+impl MainNavigation {
+    fn start(&mut self, id: u64, url: String, redirected: bool) {
+        self.id = id;
+        self.url = url;
+        self.requested = false;
+        self.candidate = if self.retried || redirected {
+            None
+        } else {
+            match self.url.as_str() {
+                "https://donationalerts.com/" | "https://www.donationalerts.com/" => {
+                    Some("https://www.donationalerts.com/")
+                }
+                "https://donationalerts.com/dashboard"
+                | "https://www.donationalerts.com/dashboard" => {
+                    Some("https://www.donationalerts.com/dashboard")
+                }
+                "https://donationalerts.com/auth/login"
+                | "https://www.donationalerts.com/auth/login" => {
+                    Some("https://www.donationalerts.com/auth/login")
+                }
+                _ => None,
+            }
+        };
+    }
+
+    fn request(&mut self, method: &str) {
+        if self.requested || method != "GET" {
+            self.candidate = None;
+        }
+        self.requested = true;
+    }
+
+    // Error pages can trigger more NavigationStarting events. Only a
+    // successful navigation in this controller restores the retry budget.
+    fn completed(&mut self, id: u64) {
+        if self.id == id {
+            self.retried = false;
+            self.candidate = None;
+        }
+    }
+
+    fn retry(&mut self, id: u64, status: COREWEBVIEW2_WEB_ERROR_STATUS) -> Option<&'static str> {
+        if self.id != id
+            || !self.requested
+            || !matches!(
+                status,
+                COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT
+                    | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
+                    | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET
+                    | COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED
+                    | COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT
+            )
+        {
+            return None;
+        }
+        let target = self.candidate.take()?;
+        self.retried = true;
+        Some(target)
+    }
+}
+
+#[test]
+fn donation_retry_is_bounded_and_only_for_public_gets() {
+    let mut nav = MainNavigation::default();
+    const HOME: &str = "https://www.donationalerts.com/";
+    for (url, method, redirect) in [
+        ("https://donationalerts.com/auth/twitch", "GET", false),
+        ("https://donationalerts.com/?code=fixture", "GET", false),
+        ("https://donationalerts.com.evil.test/", "GET", false),
+        (HOME, "POST", false),
+        (HOME, "GET", true),
+    ] {
+        nav.start(1, url.into(), redirect);
+        nav.request(method);
+        assert!(nav
+            .retry(1, COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT)
+            .is_none());
+    }
+    nav.start(2, HOME.into(), false);
+    nav.request("GET");
+    assert!(nav
+        .retry(2, COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED)
+        .is_none());
+    nav.start(3, "https://donationalerts.com/".into(), false);
+    nav.request("GET");
+    assert!(nav
+        .retry(2, COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT)
+        .is_none());
+    assert_eq!(
+        nav.retry(3, COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET),
+        Some(HOME)
+    );
+    nav.start(4, HOME.into(), false);
+    nav.request("GET");
+    assert!(nav
+        .retry(4, COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED)
+        .is_none());
+    nav.start(5, HOME.into(), false);
+    nav.request("GET");
+    // Chromium can start its own automatic reloads of an error page.
+    assert!(nav
+        .retry(5, COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT)
+        .is_none());
+    nav.completed(4);
+    nav.start(6, HOME.into(), false);
+    nav.request("GET");
+    assert!(nav
+        .retry(6, COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT)
+        .is_none());
+    nav.completed(6);
+    nav.start(7, HOME.into(), false);
+    nav.request("GET");
+    assert_eq!(
+        nav.retry(7, COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT),
+        Some(HOME)
+    );
+}
+
 impl PageProfile {
     pub(super) fn track_browser(&self, web: &WebView) -> Result<()> {
         let mut pid = 0;
         // SAFETY: the WebView2 belongs to this STA. Open only a wait handle to
-        // its browser while the verified temporary controller is alive.
+        // its browser while the controller is alive.
         unsafe {
             web.webview().BrowserProcessId(&mut pid)?;
             let mut list = self.processes.borrow_mut();
             list.retain(|_, p| WaitForSingleObject(HANDLE(p.as_raw_handle()), 0) != WAIT_OBJECT_0);
-            // Pages in the same private session can share a browser process.
+            // Pages in the same session can share a browser process.
             if let std::collections::hash_map::Entry::Vacant(slot) = list.entry(pid) {
                 let handle = OpenProcess(PROCESS_SYNCHRONIZE, false, pid)?;
                 slot.insert(OwnedHandle::from_raw_handle(handle.0));
@@ -81,11 +241,54 @@ impl PageProfile {
 
     pub(crate) fn private_cleanup(&self) -> impl Fn(&std::path::Path) + 'static {
         let processes = self.processes.clone();
-        move |_| wait_for_shutdown(processes.take())
+        move |_| {
+            wait_for_shutdown(processes.take());
+        }
+    }
+
+    pub(crate) fn track_cookie_store(&self, clear: bool) -> Result<()> {
+        if clear {
+            if let Some(page) = self.live.borrow().iter().find_map(std::rc::Weak::upgrade) {
+                self.track_browser(&page.web)?;
+            }
+        } else {
+            self.processes.borrow_mut().clear();
+        }
+        self.track_cookies.set(clear);
+        Ok(())
+    }
+
+    pub(crate) fn clear_cookies_on_exit(&self) -> Result<()> {
+        // At LoopDestroyed even the last tab can have been asleep. Do not
+        // create a controller just to get a CookieManager, or race its writer.
+        ensure!(
+            wait_for_shutdown(self.processes.take()),
+            "WebView2 is still using the cookie store"
+        );
+        let root = self
+            .data
+            .parent()
+            .context("missing profile root")?
+            .canonicalize()?;
+        let profile = root.join("web").join("EBWebView").join("Default");
+        for dir in [profile.join("Network"), profile] {
+            if !dir.try_exists()? {
+                continue;
+            }
+            ensure!(dir.canonicalize()? == dir, "unexpected cookie directory");
+            for name in ["Cookies", "Cookies-journal", "Cookies-wal", "Cookies-shm"] {
+                match std::fs::remove_file(dir.join(name)) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
+        Ok(())
     }
 }
 
-pub(super) fn wait_for_shutdown(processes: BrowserProcesses) {
+pub(super) fn wait_for_shutdown(processes: BrowserProcesses) -> bool {
     // Chromium can still be writing the profile after Controller::Close.
     // Wait for the browser to exit before touching its files.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
@@ -96,9 +299,10 @@ pub(super) fn wait_for_shutdown(processes: BrowserProcesses) {
             != WAIT_OBJECT_0
         {
             eprintln!("Bun: WebView2 is still shutting down");
-            break;
+            return false;
         }
     }
+    true
 }
 
 pub(super) fn parent(window: &DesktopContext, profile: &PageProfile) -> Result<Parent> {
@@ -235,14 +439,19 @@ pub(super) fn build<'a>(
         let environment = web.environment();
         // WebView2 labels frames and top-level loads alike as DOCUMENT. Remember
         // the top-level target (including redirects) before its request arrives.
-        let main_url = Rc::new(RefCell::new(String::new()));
-        let navigating = main_url.clone();
+        let main = Rc::new(RefCell::new(MainNavigation::default()));
+        let navigating = main.clone();
         core.add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
                 let mut raw = PWSTR::null();
                 args.Uri(&mut raw)?;
-                navigating.replace(take_pwstr(raw));
+                let url = take_pwstr(raw);
+                let mut id = 0;
+                let mut redirect = BOOL::default();
+                args.NavigationId(&mut id)?;
+                args.IsRedirected(&mut redirect)?;
+                navigating.borrow_mut().start(id, url, redirect.as_bool());
                 Ok(())
             })),
             &mut token,
@@ -262,6 +471,7 @@ pub(super) fn build<'a>(
             );
             core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
         }
+        let requested = main.clone();
         core.add_WebResourceRequested(
             &WebResourceRequestedEventHandler::create(Box::new(move |source, args| {
                 let (Some(source), Some(args)) = (source, args) else {
@@ -285,7 +495,7 @@ pub(super) fn build<'a>(
                 args.ResourceContext(&mut context)?;
                 let kind = match context {
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
-                        if url.split('#').next() != main_url.borrow().split('#').next() =>
+                        if url.split('#').next() != requested.borrow().url.split('#').next() =>
                     {
                         "subdocument"
                     }
@@ -305,6 +515,9 @@ pub(super) fn build<'a>(
                 let mut raw = PWSTR::null();
                 request.Method(&mut raw)?;
                 let method = take_pwstr(raw);
+                if kind == "document" {
+                    requested.borrow_mut().request(&method);
+                }
                 let rules = policy.read();
                 if (matches!(kind, "document" | "subdocument") && policy.phishing().blocked(&url))
                     || rules.blocks_request(&url, &page, kind, &method)
@@ -379,6 +592,12 @@ pub(super) fn build<'a>(
                 let mut ok = BOOL::default();
                 args.IsSuccess(&mut ok)?;
                 if ok.as_bool() {
+                    if main.borrow().retried {
+                        let mut id = 0;
+                        if args.NavigationId(&mut id).is_ok() {
+                            main.borrow_mut().completed(id);
+                        }
+                    }
                     let mut raw = PWSTR::null();
                     source.Source(&mut raw)?;
                     if let Ok(url) = web_url(&take_pwstr(raw)) {
@@ -387,6 +606,23 @@ pub(super) fn build<'a>(
                 } else {
                     let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
                     args.WebErrorStatus(&mut status)?;
+                    if main.borrow().candidate.is_some() {
+                        let mut id = 0;
+                        let mut http = 0;
+                        if args.NavigationId(&mut id).is_ok()
+                            && args
+                                .cast::<ICoreWebView2NavigationCompletedEventArgs2>()
+                                .and_then(|a| a.HttpStatusCode(&mut http))
+                                .is_ok()
+                            && http == 0
+                        {
+                            let retry = main.borrow_mut().retry(id, status);
+                            if retry.is_some_and(|url| source.Navigate(&HSTRING::from(url)).is_ok())
+                            {
+                                return Ok(());
+                            }
+                        }
+                    }
                     if status == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED {
                         // WebView2 sends this before DownloadStarting for
                         // attachments, even when the response is successful.

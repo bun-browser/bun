@@ -6,6 +6,39 @@ use objc2_foundation::{NSDictionary, NSError};
 
 pub(super) type Parent = Arc<Window>;
 
+impl PageProfile {
+    pub(crate) fn clear_cookies_on_exit(&self) -> Result<()> {
+        use objc2::MainThreadMarker;
+        use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSRunLoop, NSSet, NSUUID};
+        use objc2_web_kit::{WKWebsiteDataStore, WKWebsiteDataTypeCookies};
+
+        let mtm = MainThreadMarker::new().context("cookie cleanup requires the main thread")?;
+        let id = NSUUID::from_bytes(self.store_id.context("missing profile identifier")?);
+        let done = Rc::new(std::cell::Cell::new(false));
+        let finished = done.clone();
+        let callback = RcBlock::new(move || finished.set(true));
+        // SAFETY: use only this profile's named store on the AppKit thread.
+        // WebKit copies the completion block and returns on the same thread.
+        unsafe {
+            let store = WKWebsiteDataStore::dataStoreForIdentifier(&id, mtm);
+            store.removeDataOfTypes_modifiedSince_completionHandler(
+                &NSSet::from_slice(&[WKWebsiteDataTypeCookies]),
+                &NSDate::dateWithTimeIntervalSince1970(0.0),
+                &callback,
+            );
+            let deadline = NSDate::dateWithTimeIntervalSinceNow(5.0);
+            let run_loop = NSRunLoop::currentRunLoop();
+            while !done.get() && deadline.timeIntervalSinceNow() > 0.0 {
+                if !run_loop.runMode_beforeDate(NSDefaultRunLoopMode, &deadline) {
+                    break;
+                }
+            }
+        }
+        ensure!(done.get(), "WebKit cookie cleanup timed out");
+        Ok(())
+    }
+}
+
 // Keep inactive tabs alive if their audio state cannot be established.
 pub(super) fn playing_audio(_: &WebView) -> bool {
     true

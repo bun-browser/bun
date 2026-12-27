@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/bun-browser/bun/releases/download/v2.2.1/Bun-2.2.1.exe"><img src="docs/assets/btn-windows.svg" alt="Download portable Bun for Windows x64" height="60"></a>
+  <a href="https://github.com/bun-browser/bun/releases/download/v2.3.0/Bun-2.3.0.exe"><img src="docs/assets/btn-windows.svg" alt="Download portable Bun for Windows x64" height="60"></a>
   &nbsp;&nbsp;
   <a href="#linux"><img src="docs/assets/btn-linux.svg" alt="Install Bun on Linux x64" height="60"></a>
 </p>
@@ -30,7 +30,7 @@
   <a href="https://bun-browser.bun-browser.workers.dev/"><b>Bun Browser website</b></a> ·
   <a href="docs/INSTALL.ru.md"><b>Установка на русском</b></a> ·
   <a href="#performance">Benchmarks</a> ·
-  <a href="https://github.com/bun-browser/bun/releases/tag/v2.2.1">Release notes</a> ·
+  <a href="https://github.com/bun-browser/bun/releases/tag/v2.3.0">Release notes</a> ·
   <a href="#support-bun">Support Bun</a>
 </p>
 
@@ -87,8 +87,10 @@ Secure DNS and Tor are off by default for ordinary profiles. Choose
 either option in **Settings → Privacy & Security** and restart Bun to apply it.
 **Maximum privacy** opens a separate process and requires Tor. **Disposable tab**
 keeps site data separate while using the window's existing network route.
-In **Privacy & Security → Passwords**, you can import a Chrome or Firefox CSV.
-Imported logins stay local. Delete the plaintext CSV after import.
+In **Privacy & Security → Passwords**, you can import a Chrome, Edge, Opera, Firefox or Zen CSV.
+UTF-8 and UTF-16 are detected automatically. For older files, select Windows-1251
+or Windows-1252. Bun reports why rows were skipped. Imported logins stay local.
+Delete the plaintext CSV after import.
 See [profiles and privacy](#profiles-and-privacy) for details.
 
 ## Tabs and themes
@@ -125,24 +127,24 @@ See [benchmarks](docs/BENCHMARKS.md) for the method, startup times and limits.
 
 ## Get Bun
 
-**[Bun 2.2.1](https://github.com/bun-browser/bun/releases/tag/v2.2.1)** ·
+**[Bun 2.3.0](https://github.com/bun-browser/bun/releases/tag/v2.3.0)** ·
 [Установка и обновление на русском](docs/INSTALL.ru.md)
 
 ### Windows
 
-On Windows 10 or 11 x64, save [portable Bun](https://github.com/bun-browser/bun/releases/download/v2.2.1/Bun-2.2.1.exe)
+On Windows 10 or 11 x64, save [portable Bun](https://github.com/bun-browser/bun/releases/download/v2.3.0/Bun-2.3.0.exe)
 in a writable folder and run it. The browser includes its own WebView2 engine.
-The [per-user installer](https://github.com/bun-browser/bun/releases/download/v2.2.1/BunSetup-2.2.1.exe)
+The [per-user installer](https://github.com/bun-browser/bun/releases/download/v2.3.0/BunSetup-2.3.0.exe)
 adds a Start menu entry and requires the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
-Both downloads are listed in [SHA256SUMS](https://github.com/bun-browser/bun/releases/download/v2.2.1/SHA256SUMS).
+Both downloads are listed in [SHA256SUMS](https://github.com/bun-browser/bun/releases/download/v2.3.0/SHA256SUMS).
 
 ### Linux
 
 | Platform | Download and install |
 | --- | --- |
-| Debian 12 / compatible x64 desktops | Download the [Debian package](https://github.com/bun-browser/bun/releases/download/v2.2.1/bun_2.2.1_amd64.deb) and run `sudo apt install ./bun_2.2.1_amd64.deb` in the download folder. |
-| RPM-based Linux x64 | Download the [RPM package](https://github.com/bun-browser/bun/releases/download/v2.2.1/bun-2.2.1-1.x86_64.rpm) and run `sudo dnf install ./bun-2.2.1-1.x86_64.rpm`. |
-| Linux x64, per user | Download the [native installer](https://github.com/bun-browser/bun/releases/download/v2.2.1/BunSetup-2.2.1-linux-x86_64.run) or [AppImage](https://github.com/bun-browser/bun/releases/download/v2.2.1/Bun-2.2.1-x86_64.AppImage). |
+| Debian 12 / compatible x64 desktops | Download the [Debian package](https://github.com/bun-browser/bun/releases/download/v2.3.0/bun_2.3.0_amd64.deb) and run `sudo apt install ./bun_2.3.0_amd64.deb` in the download folder. |
+| RPM-based Linux x64 | Download the [RPM package](https://github.com/bun-browser/bun/releases/download/v2.3.0/bun-2.3.0-1.x86_64.rpm) and run `sudo dnf install ./bun-2.3.0-1.x86_64.rpm`. |
+| Linux x64, per user | Download the [native installer](https://github.com/bun-browser/bun/releases/download/v2.3.0/BunSetup-2.3.0-linux-x86_64.run) or [AppImage](https://github.com/bun-browser/bun/releases/download/v2.3.0/Bun-2.3.0-x86_64.AppImage). |
 
 All Linux packages use the **system WebKitGTK 4.1** runtime. See
 [runtime packages](docs/DEVELOPMENT.md#prerequisites) before using the per-user
@@ -150,13 +152,13 @@ installer or AppImage. For an installation without root, run these commands
 in the download folder:
 
 ```text
-chmod +x BunSetup-2.2.1-linux-x86_64.run
-./BunSetup-2.2.1-linux-x86_64.run
+chmod +x BunSetup-2.3.0-linux-x86_64.run
+./BunSetup-2.3.0-linux-x86_64.run
 ```
 
 Open Bun from the applications menu. The installer writes to `~/.local/opt/bun`
 and adds `~/.local/bin/bun-browser` if available. To run without installing,
-make `Bun-2.2.1-x86_64.AppImage` executable and open it instead.
+make `Bun-2.3.0-x86_64.AppImage` executable and open it instead.
 
 ## Updates
 
@@ -254,10 +256,21 @@ The WebView manages its own website data. On first use, Bun can read
 legacy JSON files in that directory. Back up the entire closed profile before
 switching versions. Do not run two processes against the same profile.
 
+**Privacy & Security → Keep on exit** controls browsing history, cookies,
+bookmarks, saved passwords, open tabs and download history. All are kept by
+default. The last window's normal shutdown clears unchecked categories from
+the local profile. Clearing download history leaves the downloaded files in
+place. Clearing cookies leaves other website storage intact. Logins on other
+devices can return on the next manual sync.
+
+The same selection applies immediately to new `.bun` exports and recovery
+copies made before an import. Earlier archives are unchanged. Importing a
+profile does not change your local deletion settings.
+
 Restored tabs wait for selection before loading. **Settings → Transfer & Backup**
 previews a `.bun` archive before changing the profile. Settings keys are
 unencrypted and may include private URLs. Full snapshots require a password and
-a persistent profile. They include the library, cookies available through a
+a persistent profile. They can include the library, cookies available through a
 live WebView, `localStorage` from loaded origins and imported site data still
 waiting to be restored. Finish downloads and save any work in open pages
 before exporting or restoring a full snapshot. Both actions restart the desktop
@@ -266,8 +279,9 @@ a password for a recovery copy of your current data. Keep that password.
 In an MCP session with a persistent profile, Bun performs both actions in
 the running process to keep the connection open.
 Disposable tabs and the password vault are excluded from both `.bun` formats.
-The password manager can export an encrypted `.bunvault` archive of manually
-saved and synced logins. Logins imported from CSV stay in the local profile.
+The password manager cannot export passwords or create `.bunvault` archives.
+It can still restore existing encrypted `.bunvault` recovery files. Logins
+imported from CSV stay in the local profile and are never synced.
 See [transfer limits](docs/DEVELOPMENT.md#profiles-and-transfer) before relying on a snapshot.
 
 Bun has no analytics sender or required account. PhishTank updates run

@@ -11,11 +11,13 @@ use std::{
 };
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
+mod import;
 #[cfg(any(windows, target_os = "linux"))]
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 pub(crate) mod os;
 pub(crate) mod sync;
+pub(crate) use import::{CsvEncoding, ImportReport};
 
 const FILE: &str = "vault.sqlite3";
 const TIMEOUT: Duration = Duration::from_secs(300);
@@ -202,6 +204,19 @@ impl Vault {
             CREATE TABLE IF NOT EXISTS removed(id BLOB PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS destination(id INTEGER PRIMARY KEY CHECK(id=1), encrypted BLOB NOT NULL);")?;
         Ok(db)
+    }
+
+    /// Delete encrypted records in place, even if the vault was never
+    /// unlocked this session. Keep its protection settings and keys.
+    pub(crate) fn clear_logins(&self) -> Result<()> {
+        if self.path.try_exists()? {
+            self.lock();
+            let db = self.open()?;
+            if db.execute("DELETE FROM logins", [])? > 0 {
+                crate::profile::compact(&db)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn mode(&self) -> Result<(Mode, bool)> {
@@ -416,35 +431,13 @@ impl Vault {
         })
     }
 
-    pub fn import(&self, data: &[u8]) -> Result<usize> {
-        ensure!(data.len() <= 16 * 1024 * 1024, "CSV exceeds 16 MiB");
-        self.access(|key, tx| {
-            let mut columns = None;
-            let mut count = 0;
-            crate::csv::rows(data, |row| {
-                if let Some((site, user, pass, n)) = columns {
-                    ensure!(n == row.len() && count < 20_000, "Invalid or oversized CSV");
-                    let login = Login::new(row[site], row[user], row[pass])?;
-                    Self::insert(tx, key, random()?, &login, true)?;
-                    count += 1;
-                } else {
-                    let index = |name| {
-                        row.iter()
-                            .position(|v| *v == name)
-                            .context("Expected Chrome or Firefox CSV: url, username, password")
-                    };
-                    columns = Some((
-                        index("url")?,
-                        index("username")?,
-                        index("password")?,
-                        row.len(),
-                    ));
-                }
-                Ok(())
-            })?;
-            ensure!(count > 0, "No passwords in file");
-            Ok(count)
-        })
+    #[cfg(test)]
+    fn import(&self, data: &[u8]) -> Result<ImportReport> {
+        self.import_csv(data, CsvEncoding::Unicode)
+    }
+
+    pub fn import_csv(&self, data: &[u8], encoding: CsvEncoding) -> Result<ImportReport> {
+        import::load(self, data, encoding)
     }
 
     pub fn list(&self, offset: usize) -> Result<Vec<(Id, String)>> {
@@ -494,6 +487,30 @@ mod tests {
     const MASTER: &str = "a local test passphrase";
 
     #[test]
+    fn exit_cleanup_works_while_locked_and_keeps_the_protection_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::new(dir.path());
+        vault.clear_logins().unwrap();
+        assert!(!dir.path().join(FILE).exists());
+        vault.configure(Mode::Password, MASTER).unwrap();
+        vault.unlock(MASTER).unwrap();
+        vault
+            .save(Login::new("https://example.test", "user", "fixture").unwrap())
+            .unwrap();
+        let large = "x".repeat(12_000);
+        vault
+            .save(Login::new("https://example.test", "another", &large).unwrap())
+            .unwrap();
+        let before = vault.path.metadata().unwrap().len();
+        vault.lock();
+        vault.clear_logins().unwrap();
+        assert!(vault.path.metadata().unwrap().len() < before);
+        assert_eq!(vault.mode().unwrap().0, Mode::Password);
+        vault.unlock(MASTER).unwrap();
+        assert!(vault.list(0).unwrap().is_empty());
+    }
+
+    #[test]
     fn no_plaintext_or_silent_fallback_and_lock_at_five_minutes() {
         let dir = tempfile::tempdir().unwrap();
         let vault = Vault::new(dir.path());
@@ -525,17 +542,21 @@ mod tests {
         let vault = Vault::new(dir.path());
         vault.configure(Mode::Password, MASTER).unwrap();
         vault.unlock(MASTER).unwrap();
-        assert_eq!(vault.import(b"name,url,username,password,note\r\ntest,https://one.test/a,alice,\"a,\"\"b\",skipped\r\n").unwrap(),1);
-        assert_eq!(vault.import(b"\"url\",\"username\",\"password\",\"httpRealm\"\nhttps://two.test,bob,\"new\nline\",\n").unwrap(),1);
+        assert_eq!(vault.import(b"name,url,username,password,note\r\ntest,https://one.test/a,alice,\"a,\"\"b\",skipped\r\n").unwrap().imported,1);
+        assert_eq!(vault.import(b"\"url\",\"username\",\"password\",\"httpRealm\"\nhttps://two.test,bob,\"new\nline\",\n").unwrap().imported,1);
         assert!(vault
             .import(b"url,password\nhttps://one.test,broken")
             .is_err());
-        assert!(vault
+        let partial = vault
             .import(b"url,username,password\nhttps://ok.test,a,b\nfile:///bad,a,b")
-            .is_err());
+            .unwrap();
+        assert_eq!(
+            (partial.imported, partial.invalid_url, partial.skipped),
+            (1, 1, 1)
+        );
         let items = vault.list(0).unwrap();
-        assert_eq!(items.len(), 2);
-        assert_eq!(vault.reveal(&items[1].0, MASTER).unwrap().password, "a,\"b");
+        assert_eq!(items.len(), 3);
+        assert_eq!(vault.reveal(&items[2].0, MASTER).unwrap().password, "a,\"b");
         assert!(vault.access(Vault::outgoing).unwrap().is_empty());
         vault
             .open()
@@ -608,7 +629,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let vault = Vault::new(dir.path());
         assert!(vault.reveal(&[0; 16], MASTER).is_err());
-        assert!(vault.export(MASTER, &sync::new_code().unwrap()).is_err());
+        assert!(vault
+            .restore(MASTER, &sync::new_code().unwrap(), b"")
+            .is_err());
         assert!(!dir.path().join(FILE).exists());
     }
 }

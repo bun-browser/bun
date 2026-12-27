@@ -116,7 +116,13 @@ fn config(root: &Path, placement: Option<WindowState>) -> Config {
         .with_custom_head(
             r#"<script>document.addEventListener('contextmenu', e => {
             if (!e.target.closest('input,textarea,[contenteditable=true]')) e.preventDefault();
-        });</script>"#
+        });
+        // Capture during pointerdown, before a fast drag reaches a native child.
+        document.addEventListener('pointerdown', e => {
+            if (e.button !== 0 || !e.isTrusted) return;
+            const handle = e.target.closest('.split-handle,.sidebar-resizer');
+            if (handle && !handle.closest('[inert]')) handle.setPointerCapture(e.pointerId);
+        }, true);</script>"#
                 .into(),
         )
         .with_disable_drag_drop_handler(true)
@@ -158,6 +164,12 @@ pub fn launch(
     #[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
     let cfg = controls_test::test_loop(cfg);
     let desktop = Desktop::new(profile, service, temp.is_some(), inbox.is_some(), incoming)?;
+    #[cfg(windows)]
+    if instance.is_some() {
+        desktop
+            .pages
+            .track_cookie_store(!desktop.db.keep_on_exit()?.cookies)?;
+    }
     // Only the primary, persistent window with a launch URL needs a page.
     // Additional windows have their own Config and restored tabs stay asleep.
     #[cfg(windows)]
@@ -172,6 +184,9 @@ pub fn launch(
         desktop.db.put("transfer_notice", &notice)?;
     }
     let restart = desktop.restart.clone();
+    // Automation may attach to a persistent profile while Bun is open. Only
+    // the owner of the instance lock can finalize the profile.
+    let persistent = instance.as_ref().map(|_| desktop.clone());
     let disposable = desktop.pages.cleanups.clone();
     #[cfg(any(windows, target_os = "linux"))]
     let cleanup = desktop.pages.private_cleanup();
@@ -187,6 +202,11 @@ pub fn launch(
     let dom = VirtualDom::new(app).with_root_context(ctx);
     let cfg = cfg.with_custom_event_handler(move |event, _| {
         if matches!(event, WindowEvent::LoopDestroyed) {
+            // A transfer restart continues the same session through a private
+            // pipe. Apply deletion once, on actual exit, under the instance lock.
+            if let Some(desktop) = persistent.as_ref().filter(|_| restart.borrow().is_none()) {
+                desktop.finish_profile();
+            }
             drop(instance.take());
             if let Some(dir) = temp.take() {
                 #[cfg(any(windows, target_os = "linux"))]
@@ -308,6 +328,7 @@ struct State {
     minimized: bool,
     tabs: Tabs,
     settings: Settings,
+    keep_on_exit: crate::profile::KeepOnExit,
     bookmarks: Bookmarks,
     extensions: Vec<extensions::Extension>,
     extension_revision: u64,
@@ -371,6 +392,7 @@ impl State {
             minimized: false,
             tabs,
             settings,
+            keep_on_exit: desktop.db.keep_on_exit()?,
             bookmarks: desktop.db.bookmarks()?,
             extensions,
             extension_revision: desktop.extension_revision.get(),
@@ -467,7 +489,7 @@ impl State {
         if let Err(e) = self.tabs.set_viewport(
             self.page_viewport(),
             self.window.scale_factor(),
-            covered || self.grip.is_some() || minimized,
+            covered || self.grip.is_some_and(|r| r.kind == Grip::Sidebar) || minimized,
         ) {
             self.error = e.to_string();
         }
@@ -795,6 +817,7 @@ fn app() -> Element {
                     Ok((_, change)) => vec![change],
                     Err(RecvError::Lagged(_)) => vec![
                         Change::Preferences,
+                        Change::Retention,
                         Change::Bookmarks,
                         Change::Extensions,
                         Change::History,
@@ -870,16 +893,25 @@ fn app() -> Element {
         Err(e) => return rsx! {p { color:"white",role:"alert","Bun: {e}"}},
     };
     use_context_provider(|| state);
+    let hover = use_context_provider(chrome::BookmarkHover::new);
     dioxus_desktop::use_wry_event_handler(move |event, _| {
         if let WindowEvent::WindowEvent {
             window_id: id,
-            event: WindowAction::Focused(true),
+            event: WindowAction::Focused(focused),
             ..
         } = event
         {
-            if *id == window_id {
+            if *id == window_id && *focused {
                 if let Ok(ui) = state.try_read() {
                     ui.desktop.focused.replace(Some(ui.events.downgrade()));
+                }
+            } else if *id == window_id {
+                hover.cancel();
+                if let Ok(mut ui) = state.try_write() {
+                    if ui.panel == Panel::BookmarksHover {
+                        ui.show(Panel::None);
+                    }
+                    ui.cancel_resize();
                 }
             }
         }

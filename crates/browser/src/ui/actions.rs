@@ -16,6 +16,7 @@ pub(super) enum Panel {
     Welcome,
     Menu,
     Bookmarks,
+    BookmarksHover,
     Find,
     Settings(Section),
     History,
@@ -44,6 +45,7 @@ pub(super) struct Resize {
     pub pointer: i32,
     start_x: f64,
     start_width: u16,
+    start_ratio: u8,
 }
 
 impl State {
@@ -174,6 +176,8 @@ impl State {
     }
 
     pub fn show(&mut self, panel: Panel) {
+        let hovering = panel == Panel::BookmarksHover
+            || (self.panel == Panel::BookmarksHover && panel == Panel::None);
         if panel != Panel::None {
             self.exit_page_fullscreen();
         }
@@ -209,10 +213,12 @@ impl State {
         }
         self.panel = panel;
         self.resize();
-        if panel != Panel::None {
-            let _ = self.window.webview.focus();
-        } else if let Ok(page) = self.tabs.active_page() {
-            let _ = page.focus();
+        if !hovering {
+            if panel != Panel::None {
+                let _ = self.window.webview.focus();
+            } else if let Ok(page) = self.tabs.active_page() {
+                let _ = page.focus();
+            }
         }
     }
 
@@ -296,17 +302,13 @@ impl State {
             pointer,
             start_x: event.client_coordinates().x,
             start_width: self.settings.ui.sidebar_width,
+            start_ratio: self.tabs.ratio,
         });
-        // Dioxus Desktop doesn't expose pointer capture through MountedData.
-        // The browser releases it automatically on pointerup or pointercancel.
-        let handle = match kind {
-            Grip::Sidebar => ".sidebar-resizer",
-            Grip::Split => ".split-handle",
-        };
-        let _ = self.window.webview.evaluate_script(&format!(
-            "try{{document.querySelector('{handle}')?.setPointerCapture({pointer})}}catch{{}}"
-        ));
-        self.snapshot();
+        // Both panes follow the divider live. Hiding them here exposed the
+        // shell background, since a hidden WebView2 defers its snapshot.
+        if kind == Grip::Sidebar {
+            self.snapshot();
+        }
         self.resize();
     }
 
@@ -328,14 +330,29 @@ impl State {
                 let area = self.page_viewport().bounds;
                 let percent =
                     ((x * scale - area.x as f64) * 100. / area.w.max(1) as f64).clamp(0., 100.);
-                self.tabs.ratio = if percent < 6. {
+                let ratio = if percent < 6. {
                     0
                 } else if percent > 94. {
                     100
                 } else {
                     percent.round() as u8
                 };
+                if ratio != self.tabs.ratio {
+                    self.tabs.ratio = ratio;
+                    self.resize();
+                }
             }
+        }
+    }
+
+    pub fn cancel_resize(&mut self) {
+        if let Some(resize) = self.grip.take() {
+            match resize.kind {
+                Grip::Split => self.tabs.ratio = resize.start_ratio,
+                Grip::Sidebar => self.settings.ui.sidebar_width = resize.start_width,
+            }
+            self.clear_previews();
+            self.resize();
         }
     }
 
@@ -438,7 +455,7 @@ impl State {
             }
             Escape => {
                 if self.grip.is_some() {
-                    self.end_resize();
+                    self.cancel_resize();
                 } else if self.panel != Panel::None {
                     self.show(Panel::None);
                 } else if self.tabs.fullscreen_page.is_some() {

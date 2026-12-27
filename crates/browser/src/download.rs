@@ -132,6 +132,53 @@ async fn cancelled_download_cleans_up_after_the_writer_releases_its_handle() {
     assert_eq!(root.path().read_dir().unwrap().count(), 0);
 }
 
+#[tokio::test]
+async fn late_download_completion_cannot_restore_history_after_exit() {
+    #[derive(Debug)]
+    struct Writing;
+    impl PageDownload for Writing {
+        fn start(&mut self, path: &Path, updates: watch::Sender<Progress>) -> Result<()> {
+            std::fs::write(path, b"saved file")?;
+            updates.send_replace(Progress::Complete);
+            Ok(())
+        }
+        fn control(&self, _: Control) -> Result<()> {
+            Ok(())
+        }
+        fn can_pause(&self) -> bool {
+            false
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Profile::open(root.path()).unwrap();
+    let downloads = Manager::new(Downloads::default());
+    let path = root.path().join("chosen.txt");
+    downloads
+        .start(
+            &db,
+            "https://example.test/download".into(),
+            path.clone(),
+            None,
+            Some(Box::new(Writing)),
+            None,
+        )
+        .unwrap();
+    assert_eq!(db.downloads().unwrap().items.len(), 1);
+    // On the current-thread runtime the writer cannot finish before this await.
+    downloads.forget_on_exit();
+    db.clear_unchecked(crate::profile::KeepOnExit {
+        downloads: false,
+        ..Default::default()
+    })
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), downloads.reap_finished())
+        .await
+        .unwrap();
+    assert!(db.get::<Downloads>("downloads").unwrap().is_none());
+    assert_eq!(std::fs::read(path).unwrap(), b"saved file");
+}
+
 impl NativeFile {
     fn start(transfer: &mut dyn PageDownload, path: &Path) -> Result<Self> {
         let mut builder = tempfile::Builder::new();
@@ -330,6 +377,12 @@ impl Manager {
         Ok(())
     }
 
+    pub(crate) fn forget_on_exit(&self) {
+        // Serialize with the final write below. Late completions no longer
+        // have a history record, but can still finish writing the chosen file.
+        self.items.send_replace(Downloads::default());
+    }
+
     pub fn remove(&self, db: &Profile, id: Option<u64>) -> Result<()> {
         self.items.send_modify(|items| {
             items.items.retain(|d| {
@@ -471,17 +524,16 @@ impl Manager {
                 Source::Request(client) => save(&client, &url, &path, rx.clone(), report).await,
             };
             items.send_modify(|items| {
-                if let Some(d) = items.get_mut(id) {
-                    d.finished_at = Some(bun_transfer::unix_now());
-                    match result {
-                        Ok(bytes) => {
-                            d.state = "completed".into();
-                            d.received_bytes = bytes;
-                            d.total_bytes = bytes;
-                        }
-                        Err(_) if d.state != "cancelled" => d.state = "interrupted".into(),
-                        Err(_) => {}
+                let Some(d) = items.get_mut(id) else { return };
+                d.finished_at = Some(bun_transfer::unix_now());
+                match result {
+                    Ok(bytes) => {
+                        d.state = "completed".into();
+                        d.received_bytes = bytes;
+                        d.total_bytes = bytes;
                     }
+                    Err(_) if d.state != "cancelled" => d.state = "interrupted".into(),
+                    Err(_) => {}
                 }
                 if let Some(store) = store {
                     if let Err(e) = store.save_downloads(items) {

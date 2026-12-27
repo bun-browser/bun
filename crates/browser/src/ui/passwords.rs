@@ -1,7 +1,7 @@
-use super::State;
+use super::{Language, State};
 use crate::vault::{
     sync::{self, Target},
-    Id, Login, Mode, Vault,
+    CsvEncoding, Id, ImportReport, Login, Mode, Vault,
 };
 use anyhow::{anyhow, ensure, Context, Result};
 use dioxus::prelude::*;
@@ -80,13 +80,47 @@ enum Operation {
     Add,
     Delete(Id),
     View(Id),
-    Import,
+    Import(CsvEncoding),
     Destination,
     Sync,
     Generate,
-    Export,
     Restore,
     Page(usize),
+}
+
+enum Outcome {
+    None,
+    Secret(Secret),
+    Import(ImportReport),
+}
+
+fn import_summary(report: ImportReport, l: Language) -> String {
+    let mut text = format!(
+        "{} · {}",
+        l.n("Imported: {n}", report.imported),
+        l.n("Skipped: {n}", report.skipped)
+    );
+    let reasons = [
+        (report.malformed, "Malformed rows: {n}"),
+        (report.empty_url, "Empty website: {n}"),
+        (report.empty_password, "Empty password: {n}"),
+        (report.invalid_url, "Invalid website: {n}"),
+        (report.too_long, "Fields too long: {n}"),
+        (report.duplicate_file, "Duplicates in file: {n}"),
+        (report.duplicate_vault, "Already in vault: {n}"),
+        (report.limit, "Over import limit: {n}"),
+    ];
+    let parts: Vec<String> = reasons
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, key)| l.n(key, count))
+        .collect();
+    if !parts.is_empty() {
+        text.push_str(" (");
+        text.push_str(&parts.join("; "));
+        text.push(')');
+    }
+    text
 }
 
 fn run(
@@ -94,7 +128,7 @@ fn run(
     op: Operation,
     fields: Inputs,
     destination: (Target, String),
-) -> Result<Option<Secret>> {
+) -> Result<Outcome> {
     match op {
         Operation::Configure { mode, generation } => {
             vault.configure_at(mode, &fields.master, generation)?
@@ -113,37 +147,33 @@ fn run(
         Operation::Delete(id) => vault.delete(&id)?,
         Operation::View(id) => {
             let mut login = vault.reveal(&id, &fields.master)?;
-            return Ok(Some(Secret::new(std::mem::take(&mut login.password))));
+            return Ok(Outcome::Secret(Secret::new(std::mem::take(
+                &mut login.password,
+            ))));
         }
-        Operation::Import => {
-            if let Some(file) = rfd::FileDialog::new()
-                .add_filter("Chrome / Firefox", &["csv"])
-                .pick_file()
-            {
+        Operation::Import(encoding) => {
+            #[cfg(test)]
+            let file = std::env::var_os("BUN_TEST_CHROME_ROOT")
+                .map(|dir| std::path::PathBuf::from(dir).join("import.csv"));
+            #[cfg(not(test))]
+            let file = rfd::FileDialog::new()
+                .add_filter("Chrome / Edge / Opera / Firefox / Zen", &["csv"])
+                .pick_file();
+            if let Some(file) = file {
                 let input = std::fs::File::open(file).context("Cannot read CSV")?;
-                ensure!(input.metadata()?.is_file(), "Select a regular file");
-                ensure!(
-                    input.metadata()?.len() <= 16 * 1024 * 1024,
-                    "CSV exceeds 16 MiB"
-                );
-                let mut bytes =
-                    Zeroizing::new(Vec::with_capacity(input.metadata()?.len() as usize + 1));
-                input.take(16 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
-                vault.import(&bytes)?;
+                let info = input.metadata().context("Cannot read CSV")?;
+                ensure!(info.is_file(), "Select a regular file");
+                ensure!(info.len() <= 16 * 1024 * 1024, "CSV exceeds 16 MiB");
+                let mut bytes = Zeroizing::new(Vec::with_capacity(info.len() as usize + 1));
+                input
+                    .take(16 * 1024 * 1024 + 1)
+                    .read_to_end(&mut bytes)
+                    .context("Cannot read CSV")?;
+                return Ok(Outcome::Import(vault.import_csv(&bytes, encoding)?));
             }
         }
         Operation::Destination => vault.set_destination(destination.0, &destination.1)?,
-        Operation::Generate => return Ok(Some(sync::new_code()?)),
-        Operation::Export => {
-            if let Some(path) = rfd::FileDialog::new()
-                .set_file_name("passwords.bunvault")
-                .save_file()
-            {
-                let encrypted = vault.export(&fields.master, &fields.code)?;
-                bun_transfer::write_file_atomic(&path, &encrypted)
-                    .map_err(|_| anyhow!("Cannot save encrypted archive"))?;
-            }
-        }
+        Operation::Generate => return Ok(Outcome::Secret(sync::new_code()?)),
         Operation::Restore => {
             if let Some(path) = rfd::FileDialog::new()
                 .add_filter("Bun", &["bunvault"])
@@ -159,7 +189,7 @@ fn run(
         Operation::Page(_) => {}
         Operation::Sync => unreachable!(),
     }
-    Ok(None)
+    Ok(Outcome::None)
 }
 
 #[component]
@@ -211,6 +241,7 @@ fn Manager() -> Element {
     let mut server = use_signal(String::new);
     let mut saved = use_signal(|| (Target::Off, String::new()));
     let mut offset = use_signal(|| 0usize);
+    let mut encoding = use_signal(|| CsvEncoding::Unicode);
     let mut view = use_signal(View::default);
     let close = vault.clone();
     use_drop(move || close.lock());
@@ -264,7 +295,7 @@ fn Manager() -> Element {
             op,
             Operation::Unlock { .. }
                 | Operation::Add
-                | Operation::Import
+                | Operation::Import(_)
                 | Operation::Restore
                 | Operation::Delete(_)
         ) {
@@ -279,13 +310,14 @@ fn Manager() -> Element {
             data.reset()
         };
         let destination = (target(), server());
+        let lang = l;
         spawn(async move {
             let worker = vault.clone();
             let result = if matches!(op, Operation::Sync) {
                 worker
                     .sync(fields.code, fields.master, proxy)
                     .await
-                    .map(|_| None)
+                    .map(|_| Outcome::None)
             } else {
                 tokio::task::spawn_blocking(move || run(&worker, op, fields, destination))
                     .await
@@ -316,9 +348,10 @@ fn Manager() -> Element {
                 }
             }
             match result {
-                Ok(Some(secret)) if data.items.is_some() => {
+                Ok(Outcome::Secret(secret)) if data.items.is_some() => {
                     data.shown = Some((secret, Instant::now()))
                 }
+                Ok(Outcome::Import(report)) => data.message = import_summary(report, lang),
                 Ok(_) => data.message = "Done".into(),
                 Err(e) => data.message = e.to_string(),
             }
@@ -368,7 +401,7 @@ fn Manager() -> Element {
                 }
             }
             if has_master {
-                span {class:"set-row-hint","{l.t(\"Use at least 12 characters. Enter the master password again to reveal, export, restore or sync.\")}"}
+                span {class:"set-row-hint","{l.t(\"Use at least 12 characters. Enter the master password again to reveal, restore or sync.\")}"}
             }
             if disabled {span {class:"set-row-hint","{l.t(\"Disabled\")}"}} else {
                 span {class:"set-row-hint","{l.t(\"Current protection\")}: {l.t(protection_label)} · {l.t(\"Locks after 5 minutes or when settings close.\")}"}
@@ -381,7 +414,18 @@ fn Manager() -> Element {
                     button {class:"btn",disabled:data.busy,onclick:move |_|execute.call(Operation::Add),"{l.t(\"Save\")}"}
                 }
                 div {class:"vault-row",
-                    button {class:"btn",disabled:data.busy,onclick:move |_|execute.call(Operation::Import),"Chrome / Firefox · {l.t(\"Import\")} CSV"}
+                    button {class:"btn",disabled:data.busy,onclick:move |_|execute.call(Operation::Import(encoding())),"Chrome / Edge / Opera / Firefox / Zen · {l.t(\"Import\")} CSV"}
+                    label {class:"set-row-hint",r#for:"csv-encoding",{l.t("CSV encoding")}}
+                    select {id:"csv-encoding",class:"transfer-input",aria_label:l.t("CSV encoding"),disabled:data.busy,
+                        onchange:move |event| encoding.set(match event.value().as_str() {
+                            "1251"=>CsvEncoding::Cyrillic,
+                            "1252"=>CsvEncoding::Western,
+                            _=>CsvEncoding::Unicode,
+                        }),
+                        option {value:"unicode",selected:encoding()==CsvEncoding::Unicode,"UTF-8 / UTF-16"}
+                        option {value:"1251",selected:encoding()==CsvEncoding::Cyrillic,"Windows-1251"}
+                        option {value:"1252",selected:encoding()==CsvEncoding::Western,"Windows-1252"}
+                    }
                     span {class:"set-row-hint","{l.t(\"Imported logins stay local. Delete the original CSV after import.\")}"}
                 }
                 if let Some((text,_))=&data.shown {
@@ -417,18 +461,45 @@ fn Manager() -> Element {
                     }
                     button {class:"btn",disabled:data.busy,onclick:move |_|execute.call(Operation::Destination),"{l.t(\"Save server\")}"}
                 }
-                span {class:"set-row-hint","{l.t(\"Save the server first. Keep your pairing code private. The same code opens encrypted exports.\")}"}
+                span {class:"set-row-hint","{l.t(\"Save the server first. Keep your pairing code private.\")}"}
                 div {class:"vault-row",
                     button {class:"btn",disabled:data.busy,onclick:move |_|execute.call(Operation::Generate),"{l.t(\"New pairing code\")}"}
                     input {class:"transfer-input",r#type:"password",autocomplete:"new-password",placeholder:l.t("Pairing code"),aria_label:l.t("Pairing code"),
                         oninput:move |e|view.write().fields.code=Secret::new(e.value())}
                     button {class:"btn",disabled:data.busy||target()==Target::Off||saved()!=(target(),server()),onclick:move |_|execute.call(Operation::Sync),"{l.t(\"Sync now\")}"}
-                    button {class:"btn",disabled:data.busy,onclick:move |_|execute.call(Operation::Export),"{l.t(\"Export\")} .bunvault"}
                     button {class:"btn",disabled:data.busy,onclick:move |_|execute.call(Operation::Restore),"{l.t(\"Restore\")} .bunvault"}
                 }
             }
             span {role:"status",if data.busy {"…"}else {"{l.t(&data.message)}"}}
         }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_summary_shows_counts_and_only_nonzero_reasons() {
+        let report = ImportReport {
+            imported: 3,
+            skipped: 4,
+            malformed: 1,
+            duplicate_file: 1,
+            duplicate_vault: 2,
+            ..Default::default()
+        };
+        let ru = import_summary(report, Language::new("ru"));
+        assert!(ru.contains("Импортировано: 3"));
+        assert!(ru.contains("Пропущено: 4"));
+        assert!(ru.contains("Некорректные строки: 1"));
+        assert!(ru.contains("Дубликаты в файле: 1"));
+        assert!(ru.contains("Уже есть в хранилище: 2"));
+        assert!(!ru.contains("Пустой пароль"));
+        let en = import_summary(report, Language::new("en"));
+        assert!(en.contains("Imported: 3"));
+        assert!(en.contains("Skipped: 4"));
+        assert!(en.contains("Malformed rows: 1"));
     }
 }

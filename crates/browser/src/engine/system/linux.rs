@@ -26,11 +26,11 @@ enum Load {
 pub(super) struct Shared {
     filter: std::cell::OnceCell<gtk_filter::Filter>,
     owners: downloads::Owners,
-    private_stores: Rc<RefCell<Vec<WebsiteDataManager>>>,
+    stores: Rc<RefCell<Vec<WebsiteDataManager>>>,
 }
 
 impl Shared {
-    fn track_temporary_store(&self, view: &webkit2gtk::WebView, expected: &Path) -> Result<()> {
+    fn track_store(&self, view: &webkit2gtk::WebView, expected: &Path) -> Result<()> {
         let store = view
             .website_data_manager()
             .context("missing WebKit store")?;
@@ -38,18 +38,57 @@ impl Shared {
             store
                 .base_data_directory()
                 .is_some_and(|path| Path::new(path.as_str()) == expected),
-            "WebKit did not confirm the temporary profile"
+            "WebKit did not confirm the profile directory"
         );
-        self.private_stores.borrow_mut().push(store);
+        self.stores.borrow_mut().push(store);
         Ok(())
     }
 }
 
 impl PageProfile {
+    pub(crate) fn clear_cookies_on_exit(&self) -> Result<()> {
+        if self.context.borrow().is_some() {
+            ensure!(
+                !self.linux.stores.borrow().is_empty(),
+                "unverified WebKit cookie store"
+            );
+            self.store_cleanup(WebsiteDataTypes::COOKIES)(&self.data)?;
+        } else {
+            // Wry 0.53 uses a text jar here. No WebKit context was created.
+            if !self.data.try_exists()? {
+                return Ok(());
+            }
+            let root = self
+                .data
+                .parent()
+                .context("missing profile root")?
+                .canonicalize()?;
+            ensure!(
+                self.data.canonicalize()? == root.join("web"),
+                "unexpected cookie directory"
+            );
+            if let Err(e) = std::fs::remove_file(self.data.join("cookies")) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    return Err(e.into());
+                }
+            }
+        }
+        Ok(())
+    }
+
     // Keep only the data managers until LoopDestroyed. WebKit's network process
     // can otherwise recreate storage/.../origin after remove_dir_all succeeds.
     pub(crate) fn private_cleanup(&self) -> impl Fn(&Path) + 'static {
-        let stores = self.linux.private_stores.clone();
+        let clear = self.store_cleanup(WebsiteDataTypes::ALL);
+        move |root| {
+            if let Err(error) = clear(root) {
+                eprintln!("WebKit storage cleanup: {error}");
+            }
+        }
+    }
+
+    fn store_cleanup(&self, types: WebsiteDataTypes) -> impl Fn(&Path) -> Result<()> + 'static {
+        let stores = self.linux.stores.clone();
         move |root| {
             use gtk::glib;
             let stores = stores.take();
@@ -63,7 +102,7 @@ impl PageProfile {
                 }
                 let done = done.clone();
                 store.clear(
-                    WebsiteDataTypes::ALL,
+                    types,
                     glib::TimeSpan(0),
                     None::<&gtk::gio::Cancellable>,
                     move |result| {
@@ -73,21 +112,20 @@ impl PageProfile {
             }
             drop(done);
             let flush = async {
+                let mut status = Ok(());
                 while let Some(result) = pending.recv().await {
                     if let Err(e) = result {
-                        eprintln!("WebKit private storage cleanup: {e}");
+                        status = Err(anyhow!("WebKit failed to clear storage: {e}"));
                     }
                 }
+                status
             };
-            if glib::MainContext::default()
+            glib::MainContext::default()
                 .block_on(glib::future_with_timeout(
                     std::time::Duration::from_secs(5),
                     flush,
                 ))
-                .is_err()
-            {
-                eprintln!("WebKit private storage cleanup timed out");
-            }
+                .map_err(|_| anyhow!("WebKit storage cleanup timed out"))?
         }
     }
 }
@@ -102,7 +140,7 @@ pub(super) fn parent(window: &DesktopContext, profile: &PageProfile) -> Result<P
             .parent()
             .context("missing private root")?
             .join("chrome");
-        shared.track_temporary_store(&shell, &expected)?;
+        shared.track_store(&shell, &expected)?;
     }
     let settings = WebViewExt::settings(&shell).context("missing shell settings")?;
     settings.set_enable_developer_extras(false);
@@ -170,8 +208,14 @@ pub(super) fn build<'a>(
                     .is_some_and(|m| m.is_ephemeral()),
             "WebKit did not confirm an ephemeral context"
         );
-    } else if first && profile.storage.temporary() {
-        shared.track_temporary_store(&native, &profile.data)?;
+    } else if first {
+        if let Err(error) = shared.track_store(&native, &profile.data) {
+            if profile.storage.temporary() {
+                return Err(error);
+            }
+            // Refuse to clear an unverified store, but keep ordinary pages usable.
+            eprintln!("Bun: cookie cleanup unavailable: {error}");
+        }
     }
     downloads::navigation_policy(&native, policy.phishing().clone(), view, events.clone());
     if let Some(filter) = filter {

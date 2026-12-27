@@ -47,6 +47,10 @@ impl Menus {
             }
             if let Ok(url) = web_url(link.unwrap_or(&page.url)) {
                 let key = if link.is_some() {
+                    items.push(Item {
+                        key: "Open in new tab",
+                        action: Command::OpenTab(url.clone()),
+                    });
                     "Open link in new window"
                 } else {
                     "Open in new window"
@@ -81,6 +85,13 @@ impl Menus {
             return;
         }
         match action {
+            Command::OpenTab(url) => {
+                let result = ui
+                    .tabs
+                    .open_background(view, url)
+                    .and_then(|_| ui.save_window());
+                ui.record(result);
+            }
             Command::Open(url) => ui.open_address_window(url),
             Command::Bookmark(url, saved) => {
                 // Navigation or a change in a different window can race the menu.
@@ -102,8 +113,46 @@ struct Item {
 
 #[cfg(any(windows, target_os = "linux"))]
 enum Command {
+    OpenTab(String),
     Open(String),
     Bookmark(String, bool),
+}
+
+#[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
+pub(super) fn check_link_menu(mut state: Signal<State>, source: ViewId, link: &str) {
+    let menu = Menus::default();
+    menu.bind(state);
+    let active = state.read().tabs.active_view();
+    let (_, items) = menu.items(Some(source), Some(link)).unwrap();
+    assert_eq!(items[0].key, "Open in new tab");
+    assert_eq!(items[1].key, "Open link in new window");
+    menu.select(source, &items[0].action);
+    let added = {
+        let ui = state.read();
+        assert_eq!(ui.tabs.active_view(), active);
+        assert_eq!(ui.tabs.split, Some(source.tab));
+        assert_eq!(ui.tabs.visible_pages().count(), 2);
+        let tab = ui
+            .tabs
+            .all()
+            .skip_while(|t| t.id != source.tab)
+            .nth(1)
+            .unwrap();
+        assert_eq!(tab.url, link);
+        assert!(tab.suspended && !tab.active);
+        assert!(ui
+            .desktop
+            .db
+            .session()
+            .unwrap()
+            .unwrap()
+            .windows
+            .iter()
+            .flat_map(|w| &w.tabs)
+            .any(|t| t.url == link));
+        tab.id
+    };
+    state.write().perform(bun_automation::Action::Close(added));
 }
 
 impl State {

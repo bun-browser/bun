@@ -130,8 +130,8 @@ SHA-256 портативного файла: `3c1d08830341a6353c549c91e152fd4cf0
 
 ```powershell
 cargo bun version
-cargo bun package --package-dir dist/v2.2.1
-cargo bun version --tag v2.2.1 --artifacts dist/candidate/v2.2.1
+cargo bun package --package-dir dist/v2.3.0
+cargo bun version --tag v2.3.0 --artifacts dist/candidate/v2.3.0
 ```
 
 Без `--package-dir` команда собирает только портативный EXE. Для полного комплекта

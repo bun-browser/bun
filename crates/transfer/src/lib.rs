@@ -348,7 +348,7 @@ fn read_entries(archive_bytes: &[u8]) -> Res<Vec<(String, Vec<u8>)>> {
 }
 
 fn manifest_bytes(manifest: &Manifest) -> Res<Vec<u8>> {
-    serde_json::to_vec_pretty(manifest).map_err(|e| format!("manifest: {e}"))
+    serde_json::to_vec(manifest).map_err(|e| format!("manifest: {e}"))
 }
 
 fn entry<'a>(entries: &'a [(String, Vec<u8>)], name: &str) -> Option<&'a [u8]> {
@@ -522,11 +522,11 @@ pub fn export_key_with_bookmarks(
         ("manifest.json".to_string(), manifest_bytes(&manifest)?),
         (
             "settings.json".to_string(),
-            serde_json::to_vec_pretty(settings).map_err(|e| format!("settings: {e}"))?,
+            serde_json::to_vec(settings).map_err(|e| format!("settings: {e}"))?,
         ),
         (
             "session.json".to_string(),
-            serde_json::to_vec_pretty(session).map_err(|e| format!("session: {e}"))?,
+            serde_json::to_vec(session).map_err(|e| format!("session: {e}"))?,
         ),
     ];
     if let Some(bytes) = bookmarks_json {
@@ -624,7 +624,7 @@ pub fn export_snapshot(
     payload_entries.push(("session.json".to_string(), session_json.to_vec()));
     payload_entries.push((
         "cookies.json".to_string(),
-        serde_json::to_vec_pretty(cookies).map_err(|e| format!("cookies: {e}"))?,
+        serde_json::to_vec(cookies).map_err(|e| format!("cookies: {e}"))?,
     ));
     for file in storage {
         let safe = normalize_entry(&file.path)?;
@@ -1041,6 +1041,36 @@ mod tests {
         // The key is a zip with a readable manifest.
         let manifest = read_manifest(&bytes).unwrap();
         assert_eq!(manifest.kind, TransferKind::Key);
+    }
+
+    #[test]
+    fn compact_keys_still_accept_indented_version_one_json() {
+        let settings = sample_settings();
+        let session = sample_session();
+        let compact = export_key(&settings, &session, "2.2.1", 42).unwrap();
+        let manifest = read_manifest(&compact).unwrap();
+        let old = build_zip(
+            &[
+                (
+                    "manifest.json".into(),
+                    serde_json::to_vec_pretty(&manifest).unwrap(),
+                ),
+                (
+                    "settings.json".into(),
+                    serde_json::to_vec_pretty(&settings).unwrap(),
+                ),
+                (
+                    "session.json".into(),
+                    serde_json::to_vec_pretty(&session).unwrap(),
+                ),
+            ],
+            true,
+        )
+        .unwrap();
+        let legacy = read_key(&old).unwrap();
+        assert_eq!(legacy.settings, settings);
+        assert_eq!(legacy.session, session);
+        assert!(compact.len() < old.len());
     }
 
     #[test]

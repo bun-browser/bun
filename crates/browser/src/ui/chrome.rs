@@ -16,6 +16,48 @@ use dioxus::prelude::*;
 #[derive(Clone, Copy)]
 struct WindowDrag(Signal<Option<(f64, f64)>>);
 
+// A single cancellable delay across the button and popup. The gap between
+// them can be crossed in either direction without taking another screenshot.
+#[derive(Clone, Copy)]
+pub(super) struct BookmarkHover(Signal<Option<dioxus::dioxus_core::Task>>);
+
+impl BookmarkHover {
+    pub(super) fn new() -> Self {
+        Self(Signal::new(None))
+    }
+
+    pub(super) fn cancel(mut self) {
+        if let Some(task) = self.0.take() {
+            task.cancel();
+        }
+    }
+
+    fn change(mut self, mut state: Signal<State>, enter: bool) {
+        self.cancel();
+        let (from, to, delay) = if enter {
+            (Panel::None, Panel::BookmarksHover, 140)
+        } else {
+            (Panel::BookmarksHover, Panel::None, 200)
+        };
+        if !state
+            .try_peek()
+            .is_ok_and(|ui| ui.panel == from && ui.grip.is_none())
+        {
+            return;
+        }
+        let timer = spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            self.0.set(None);
+            if let Ok(mut ui) = state.try_write() {
+                if ui.panel == from && ui.grip.is_none() {
+                    ui.show(to);
+                }
+            }
+        });
+        self.0.set(Some(timer));
+    }
+}
+
 impl WindowDrag {
     fn start(mut self, e: MouseEvent) {
         let p = e.client_coordinates();
@@ -64,13 +106,13 @@ pub(super) fn Shell() -> Element {
             .try_peek()
             .is_ok_and(|s| s.grip.is_some_and(|r| r.pointer == id))
     };
-    let finish = move |e: PointerEvent| {
+    let cancel = move |e: PointerEvent| {
         if resizing(e.pointer_id()) {
-            state.write().end_resize();
+            state.write().cancel_resize();
         }
         mover.0.set(None);
     };
-    let modal = ui.panel.hides_page();
+    let modal = ui.panel.hides_page() && ui.panel != Panel::BookmarksHover;
     let ratio = ui.tabs.ratio.clamp(15, 85);
     let divider = format!("calc((100% - 6px) * {})", f64::from(ratio) / 100.);
     let active = ui.tabs.active();
@@ -91,8 +133,14 @@ pub(super) fn Shell() -> Element {
             onpointermove:move |e|if resizing(e.pointer_id()) {
                 state.write().drag(e.client_coordinates().x);
             }else{mover.move_window(e,&window);},
-            onpointerup:finish,
-            onpointercancel:finish,
+            onpointerup:move |e| {
+                if resizing(e.pointer_id()) {
+                    state.write().end_resize();
+                }
+                mover.0.set(None);
+            },
+            onpointercancel:cancel,
+            onlostpointercapture:cancel,
             div {class:"shell {side}",class:if prefs.always_show_tab_close {"always-close"},
                 class:if prefs.sidebar_side!=SidebarSide::Top && prefs.sidebar_width<240 {"narrow"},
                 class:if ui.is_fullscreen() {"fullscreen"},class:if grip.is_some() {"resizing"},
@@ -450,12 +498,21 @@ impl State {
 #[component]
 fn Corners(top: bool) -> Element {
     let mut state = use_context::<Signal<State>>();
+    let hover = use_context::<BookmarkHover>();
     let ui = state.read();
     let l = ui.lang;
     rsx! {
         button {class:if top {"nav-btn bookmarks-top-btn"}else{"bookmarks-corner-btn"},
+            class:if matches!(ui.panel,Panel::Bookmarks|Panel::BookmarksHover) {"active"},
+            class:if ui.panel==Panel::BookmarksHover {"hover-open"},
+            aria_expanded:matches!(ui.panel,Panel::Bookmarks|Panel::BookmarksHover),
             aria_label:l.t("Bookmarks"),title:l.t("Bookmarks (Ctrl+B)"),
-            onclick:move |_|state.write().toggle(Panel::Bookmarks), Icon {name:"bookmarks"}
+            onpointerenter:move |e|if e.pointer_type()=="mouse" {hover.change(state,true)},
+            onpointerleave:move |_|hover.change(state,false),
+            onclick:move |_|{
+                hover.cancel();
+                state.write().toggle(Panel::Bookmarks);
+            }, Icon {name:"bookmarks"}
         }
         if ui.settings.ui.show_support_button {
             button {class:if top {"nav-btn support-top-btn"}else{"support-corner-btn"},
@@ -572,6 +629,7 @@ fn Toolbar() -> Element {
 #[component]
 fn Popup() -> Element {
     let mut state = use_context::<Signal<State>>();
+    let hover = use_context::<BookmarkHover>();
     let menu = super::menu::use_menu_focus();
     let ui = state.read();
     let panel = ui.panel;
@@ -582,22 +640,24 @@ fn Popup() -> Element {
     let split = ui.tabs.split;
     let offset = prefs.toolbar_height + if top { prefs.tab_height } else { 0 };
     let position = match panel {
-        Panel::Bookmarks if !top => format!(
-            "bottom:50px;inset-inline-{}:8px;",
+        Panel::Bookmarks | Panel::BookmarksHover if !top => {
             if prefs.sidebar_side == SidebarSide::Left {
-                "start"
+                "bottom:50px;inset-inline-start:8px;".into()
             } else {
-                "end"
+                "bottom:50px;inset-inline-end:max(8px, calc(var(--sidebar-w) - 332px));".into()
             }
-        ),
-        Panel::Bookmarks => format!("top:{offset}px;inset-inline-start:8px;"),
+        }
+        Panel::Bookmarks | Panel::BookmarksHover => {
+            format!("top:{offset}px;inset-inline-start:8px;")
+        }
         _ => format!(
             "top:{offset}px;inset-inline-end:min({}px, 100vw - 308px);",
             ui.toolbar_end_gap()
         ),
     };
     rsx! {
-        div {class:"popup-layer",onclick:move |_|state.write().show(Panel::None),
+        div {class:"popup-layer",pointer_events:if panel==Panel::BookmarksHover {"none"},
+            onclick:move |_|state.write().show(Panel::None),
             match panel {
                 Panel::Popup(index)=> {
                     let r=ui.popup_area(index);
@@ -702,7 +762,14 @@ fn Popup() -> Element {
                         }
                     }
                 },
-                _=>rsx!{div {class:"popup-wrap",style:"{position}width:340px",onclick:move |e|e.stop_propagation(),library::Bookmarks {}}},
+                _=>rsx!{div {class:"popup-wrap",style:"{position}width:340px;pointer-events:auto",
+                    onpointerenter:move |_|hover.cancel(),
+                    onpointerleave:move |_|hover.change(state,false),
+                    onpointerdown:move |_|if state.peek().panel==Panel::BookmarksHover {
+                        hover.cancel();
+                        state.write().show(Panel::Bookmarks);
+                    },
+                    onclick:move |e|e.stop_propagation(),library::Bookmarks {}}},
             }
         }
     }

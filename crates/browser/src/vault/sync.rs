@@ -112,11 +112,6 @@ impl Owner {
 }
 
 impl Vault {
-    pub fn export(&self, password: &str, code: &str) -> Result<Vec<u8>> {
-        self.reauthenticate(password)?;
-        Owner::new(code)?.pack(&self.snapshot()?)
-    }
-
     pub fn restore(&self, password: &str, code: &str, bytes: &[u8]) -> Result<()> {
         ensure!(bytes.len() <= LIMIT, "Archive exceeds 16 MiB");
         self.reauthenticate(password)?;
@@ -344,7 +339,7 @@ mod tests {
             .unwrap()
             .windows(url.len())
             .any(|s| s == url.as_bytes()));
-        vault
+        let shared = vault
             .save(Login::new("https://shared.example/", "name", "shared password").unwrap())
             .unwrap();
         vault
@@ -364,12 +359,47 @@ mod tests {
         let damaged = storage.lock().unwrap().clone();
         assert!(sync(master).await.is_err());
         assert_eq!(*storage.lock().unwrap(), damaged);
-        assert!(vault.export("bad", &code).is_err());
-        let archive = vault.export(master, &code).unwrap();
-        assert_eq!(owner.unpack(&archive).unwrap().logins.len(), 1);
+        // Build a sealed recovery package through internal sync structures:
+        // the production API can restore such files but can no longer create them.
+        let restored_id = [7u8; 16];
+        let archive = owner
+            .pack(&Snapshot {
+                logins: vec![(
+                    restored_id,
+                    Login::new("https://restored.example/", "name", "restored password").unwrap(),
+                )],
+                removed: vec![shared],
+            })
+            .unwrap();
+        assert!(!archive.windows(8).any(|s| s == b"restored"));
+        let package_owner = Owner::new(&code).unwrap();
+        let package = package_owner.unpack(&archive).unwrap();
+        assert_eq!(package.logins.len(), 1);
+        assert_eq!(package.removed, vec![shared]);
+        assert!(vault.restore("bad", &code, &archive).is_err());
+        assert!(vault
+            .restore(master, &new_code().unwrap(), &archive)
+            .is_err());
         assert!(vault.restore(master, &code, &damaged).is_err());
         vault.restore(master, &code, &archive).unwrap();
-        assert_eq!(vault.list(0).unwrap().len(), 2);
+        let items = vault.list(0).unwrap();
+        assert_eq!(items.len(), 3);
+        assert!(
+            items.iter().any(|(id, _)| *id == shared),
+            "restore ignored a deletion marker"
+        );
+        assert!(items.iter().any(|(id, _)| *id == restored_id));
+        let restored = vault.reveal(&restored_id, master).unwrap();
+        assert_eq!(restored.origin, "https://restored.example");
+        assert_eq!(restored.password, "restored password");
+        let outgoing = vault.access(Vault::outgoing).unwrap();
+        assert_eq!(outgoing.len(), 2);
+        assert!(outgoing
+            .iter()
+            .all(|(_, login)| login.origin != "https://local.example"));
+        vault.restore(master, &code, &archive).unwrap();
+        assert_eq!(vault.list(0).unwrap().len(), 3);
+        assert_eq!(vault.access(Vault::outgoing).unwrap().len(), 2);
         task.abort();
     }
 
