@@ -2,7 +2,10 @@ use super::{
     icons::Icon, language::LANGUAGES, library::confirm, theme, Change, Panel, Section, State,
 };
 use crate::{
-    profile::{ImportOptions, PreparedImport, Profile, SnapshotCommit, TabImport, TRANSFER_LIMIT},
+    profile::{
+        ImportOptions, KeepOnExit, PreparedImport, Profile, SnapshotCommit, TabImport,
+        TRANSFER_LIMIT,
+    },
     service::NativeClient,
     shield::LISTS,
     shortcuts::KEYBOARD,
@@ -159,6 +162,7 @@ fn Setting(item: Item, choose: EventHandler<Section>) -> Element {
         Layout => rsx! {LayoutPicker {item}},
         Widget => rsx! {ShieldWidget {}},
         Lists => rsx! {FilterLists {item}},
+        Retention => rsx! {ExitSelection {hint}},
         Network => rsx! {NetworkSettings {item}},
         Width => slider(prefs.ui.sidebar_width, SIDEBAR_WIDTH_RANGE, 2, |p, v| {
             p.sidebar_width = v
@@ -210,6 +214,60 @@ fn Setting(item: Item, choose: EventHandler<Section>) -> Element {
         Link(target) => rsx! {Row {label,hint,
             button {class:"btn",onclick:move |_|choose.call(target),"{l.t(target.label())}"}
         }},
+    }
+}
+
+#[component]
+fn ExitSelection(hint: &'static str) -> Element {
+    let mut state = use_context::<Signal<State>>();
+    let ui = state.read();
+    let l = ui.lang;
+    if ui.desktop.ephemeral {
+        return rsx! {p {class:"privacy-ephemeral",{l.t("Ephemeral profile — changes are discarded when Bun closes")}}};
+    }
+    type Field = fn(&mut KeepOnExit) -> &mut bool;
+    let fields: &[(&str, Field)] = &[
+        ("History", |s| &mut s.history),
+        ("Cookies", |s| &mut s.cookies),
+        ("Bookmarks", |s| &mut s.bookmarks),
+        #[cfg(any(windows, target_os = "linux"))]
+        ("Passwords", |s| &mut s.passwords),
+        ("Tabs", |s| &mut s.tabs),
+        ("Download history", |s| &mut s.downloads),
+    ];
+    let mut keep = ui.keep_on_exit;
+    rsx! {
+        div {class:"keep-on-exit",
+            p {class:"set-row-hint",{l.t(hint)}}
+            for &(label, field) in fields {
+                label {key:"{label}",
+                    input {r#type:"checkbox",aria_label:l.t(label),checked:*field(&mut keep),
+                        onchange:move |event| {
+                            let mut ui = state.write();
+                            let result = ui.desktop.db.keep_on_exit().and_then(|mut next| {
+                                *field(&mut next) = event.checked();
+                                #[cfg(windows)]
+                                if next.cookies != ui.keep_on_exit.cookies {
+                                    ui.desktop.pages.track_cookie_store(!next.cookies)?;
+                                }
+                                ui.desktop.db.put("keep_on_exit", &next)?;
+                                ui.keep_on_exit = next;
+                                ui.notify(Change::Retention);
+                                Ok(())
+                            });
+                            ui.record(result);
+                        }
+                    }
+                    {l.t(label)}
+                }
+            }
+            if !keep.passwords {
+                p {class:"set-row-hint",{l.t("Bun deletes passwords on this device only. Synced logins may return the next time you sync.")}}
+            }
+            if !keep.cookies {
+                p {class:"set-row-hint",{l.t("Clearing cookies leaves other site data such as localStorage in place.")}}
+            }
+        }
     }
 }
 
@@ -803,8 +861,9 @@ fn HelpCard(section: &'static str, paragraphs: usize) -> Element {
                 p {"{l.t(\"Settings key\")} · {l.t(\"A small .bun file without cookies or passwords. Applied immediately, no restart needed.\")}"}
                 p {"{l.t(\"Apply settings, layout and Shield\")} · {l.t(\"Open tabs from the key\")} · {l.t(\"Replace bookmarks with the key's bookmarks\")}"}
                 p {"{l.t(\"Full snapshot\")} · {l.t(\"History\")} · {l.t(\"Downloads\")} · {l.t(\"Cookies from a loaded page\")} · {l.t(\"Password\")}"}
+                p {class:"help-note",{l.t("Choose what to include in Privacy & Security → Keep on exit. Saved passwords are never included.")}}
                 if !ui.desktop.automated && !ui.desktop.ephemeral {
-                    p {class:"help-note",{l.t("The browser closes and reopens to write a consistent snapshot. Cookies contain site logins — the file is always encrypted with the password you enter.")}}
+                    p {class:"help-note",{l.t("The browser closes and reopens to write a consistent snapshot. The password you enter encrypts the file, including any site logins.")}}
                 }
                 p {"{l.t(\"Full snapshots are disabled in ephemeral mode\")}"}
             }
@@ -1133,7 +1192,22 @@ fn Transfer() -> Element {
         });
     };
     let current = preview.read();
+    let keep = ui.keep_on_exit;
+    let categories = [
+        (keep.tabs, "Tabs"),
+        (keep.bookmarks, "Bookmarks"),
+        (keep.history, "History"),
+        (keep.downloads, "Download history"),
+        (keep.cookies, "Cookies"),
+    ];
+    let excluded = categories
+        .iter()
+        .filter(|(on, _)| !on)
+        .map(|(_, label)| l.t(label))
+        .collect::<Vec<_>>()
+        .join(", ");
     rsx! {
+        p {class:"set-row-hint",{l.t("Choose what to include in Privacy & Security → Keep on exit. Saved passwords are never included.")}}
         if let Some(notice)=&ui.transfer_notice {div {class:"transfer-banner ok",role:"status",
             span {class:"transfer-banner-text",overflow_wrap:"anywhere",{notice.message(l)}}
             if let TransferNotice::KeySaved{path,..} | TransferNotice::SnapshotSaved{path,..}=notice {
@@ -1147,14 +1221,16 @@ fn Transfer() -> Element {
             div {class:"set-card",
               div {class:"transfer-block",
                 div {class:"set-row-text",
-                    if full {
-                        span {class:"set-row-label",
-                            "{l.t(\"Settings\")} · {l.t(\"Tabs\")} · {l.t(\"Bookmarks\")} · {l.t(\"History\")} · {l.t(\"Downloads\")} · {l.t(\"Cookies from a loaded page\")}"}
-                        if restart && !ui.desktop.ephemeral {
-                            span {class:"set-row-hint",{l.t("The browser closes and reopens to write a consistent snapshot. Cookies contain site logins — the file is always encrypted with the password you enter.")}}
+                    span {class:"set-row-label",
+                        {l.t("Settings")}
+                        for &(on, name) in categories.iter().take(if full {5} else {2}) {
+                            if on {" · "{l.t(name)}}
                         }
-                    } else {
-                        span {class:"set-row-label",{l.t("Light key — settings, layout, paused sites, bookmarks and open tabs")}}
+                        if full {" · localStorage"}
+                    }
+                    if full && restart && !ui.desktop.ephemeral {
+                        span {class:"set-row-hint",{l.t("The browser closes and reopens to write a consistent snapshot. The password you enter encrypts the file, including any site logins.")}}
+                    } else if !full {
                         span {class:"set-row-hint",{l.t("A small .bun file without cookies or passwords. Applied immediately, no restart needed.")}}
                     }
                 }
@@ -1208,8 +1284,12 @@ fn Transfer() -> Element {
                                     }else{
                                         {l.t("Replace current settings and tabs?")}
                                     }
-                                    " "
-                                    "{l.t(\"Bookmarks\")} · {l.t(\"History\")} · {l.t(\"Downloads\")} · {l.t(\"Cookies from a loaded page\")}"}
+                                }
+                                if !excluded.is_empty() {
+                                    p {class:"transfer-error",role:"alert",
+                                        {l.t("The recovery copy will omit these categories. You cannot restore them from this copy: {items}").replace("{items}",&excluded)}
+                                    }
+                                }
                                 label {class:"transfer-password-row",
                                     {l.t("Password for the backup of your current profile")}
                                     input {class:"transfer-input backup-password",r#type:"password",autocomplete:"new-password",value:"{password}",
@@ -1224,12 +1304,14 @@ fn Transfer() -> Element {
                                 label {class:"transfer-check",input {r#type:"checkbox",checked:selected.bookmarks,
                                     onchange:move |e|options.write().bookmarks=e.checked()} "{l.t(\"Replace bookmarks with the key's bookmarks\")}"}
                             }
-                            label {class:"transfer-check",input {r#type:"checkbox",checked:selected.tabs!=TabImport::Keep,
-                                onchange:move |e|options.write().tabs=if e.checked(){TabImport::Append}else{TabImport::Keep}} "{l.t(\"Open tabs from the key\")}"}
-                            div {class:"transfer-radio",class:if selected.tabs==TabImport::Keep {"disabled"},
-                                for (mode,caption) in [(TabImport::Append,"Add to current tabs"),(TabImport::Replace,"Replace all current tabs")] {
-                                    label {class:"transfer-check",input {r#type:"radio",name:"tabsMode",checked:selected.tabs==mode,disabled:selected.tabs==TabImport::Keep,
-                                        onchange:move |_|options.write().tabs=mode} "{l.t(caption)}"}
+                            if matches!(item,Preview::Ready{bundle,..} if !bundle.session.windows.is_empty()) {
+                                label {class:"transfer-check",input {r#type:"checkbox",checked:selected.tabs!=TabImport::Keep,
+                                    onchange:move |e|options.write().tabs=if e.checked(){TabImport::Append}else{TabImport::Keep}} "{l.t(\"Open tabs from the key\")}"}
+                                div {class:"transfer-radio",class:if selected.tabs==TabImport::Keep {"disabled"},
+                                    for (mode,caption) in [(TabImport::Append,"Add to current tabs"),(TabImport::Replace,"Replace all current tabs")] {
+                                        label {class:"transfer-check",input {r#type:"radio",name:"tabsMode",checked:selected.tabs==mode,disabled:selected.tabs==TabImport::Keep,
+                                            onchange:move |_|options.write().tabs=mode} "{l.t(caption)}"}
+                                    }
                                 }
                             }
                         }
@@ -1378,7 +1460,10 @@ async fn transfer(
         let sites = if full {
             // Return from the synchronous WebView2 event before querying cookies.
             tokio::task::yield_now().await;
-            desktop.pages.capture_sites().await?
+            desktop
+                .pages
+                .capture_sites(desktop.db.keep_on_exit()?.cookies)
+                .await?
         } else {
             Default::default()
         };
@@ -1403,7 +1488,11 @@ async fn transfer(
                     path,
                     tabs: counts.tabs,
                     paused: counts.paused_sites,
-                    bookmarks: db.bookmarks()?.items.len(),
+                    bookmarks: if db.keep_on_exit()?.bookmarks {
+                        db.bookmarks()?.items.len()
+                    } else {
+                        0
+                    },
                 }
             };
             let staged = bun_transfer::stage_file(&file, &bytes).map_err(anyhow::Error::msg)?;
@@ -1464,7 +1553,11 @@ async fn transfer(
             options.set(ImportOptions {
                 settings: true,
                 bookmarks: bundle.bookmarks.is_some(),
-                tabs: TabImport::Append,
+                tabs: if bundle.session.windows.is_empty() {
+                    TabImport::Keep
+                } else {
+                    TabImport::Append
+                },
             });
         }
         preview.set(Some(item));
@@ -1496,7 +1589,10 @@ async fn apply_bundle(
         let password = backup_password.context("backup password required")?;
         tokio::task::yield_now().await;
         let revision = desktop.db.revision()?;
-        let sites = desktop.pages.capture_sites().await?;
+        let sites = desktop
+            .pages
+            .capture_sites(desktop.db.keep_on_exit()?.cookies)
+            .await?;
         let session = desktop.session();
         let folder = desktop.db.root.clone();
         let backup = tokio::task::spawn_blocking(move || {

@@ -1880,6 +1880,25 @@ pub(super) const STYLE: &str = sheet! {
         "font-size": "13.5px",
         "color": "var(--text)",
     }
+    ".keep-on-exit" => {
+        "display": "grid",
+        "grid-template-columns": "repeat(auto-fit, minmax(155px, 1fr))",
+        "padding": "14px 16px",
+        "gap": "6px 12px",
+    }
+    ".keep-on-exit p" => {
+        "grid-column": "1 / -1",
+        "margin": "0 0 6px",
+    }
+    ".keep-on-exit label" => {
+        "display": "flex",
+        "align-items": "center",
+        "gap": "8px",
+        "min-height": "30px",
+        "font-size": "13px",
+        "cursor": "pointer",
+        "accent-color": "var(--accent)",
+    }
     ".set-row-hint" => {
         "font-size": "11.5px",
         "color": "var(--muted)",
@@ -2759,6 +2778,7 @@ pub(super) const STYLE: &str = sheet! {
         "gap": "8px",
     }
     ".bookmarks-corner-btn" => {
+        "position": "relative",
         "align-self": "flex-start",
         "display": "grid",
         "place-items": "center",
@@ -2769,6 +2789,18 @@ pub(super) const STYLE: &str = sheet! {
         "background": "color-mix(in srgb, var(--text) 4%, transparent)",
         "color": "var(--text-soft)",
         "transition": "background 120ms ease, border-color 120ms ease, color 120ms ease",
+    }
+    ".bookmarks-corner-btn.hover-open::after, .bookmarks-top-btn.hover-open::after" => {
+        "content": "''",
+        "position": "absolute",
+        "inset-inline": "-1px",
+        "bottom": "100%",
+        "height": "8px",
+    }
+    ".bookmarks-top-btn.hover-open::after" => {
+        "top": "100%",
+        "bottom": "auto",
+        "height": "calc((var(--toolbar-h) - 30px) / 2 + 1px)",
     }
     ".support-corner-btn" => {
         "display": "grid",

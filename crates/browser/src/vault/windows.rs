@@ -137,7 +137,7 @@ pub(crate) fn watch(window: &dioxus_desktop::DesktopContext, vault: &Arc<Vault>)
 }
 
 #[test]
-fn normal_mode_cannot_reveal_or_export_without_a_trusted_window() {
+fn normal_mode_cannot_reveal_or_restore_without_a_trusted_window() {
     use super::{sync, Login, Mode};
     let dir = tempfile::tempdir().unwrap();
     let vault = Vault::new(dir.path());
@@ -147,7 +147,7 @@ fn normal_mode_cannot_reveal_or_export_without_a_trusted_window() {
         .save(Login::new("https://example.test", "login", "local").unwrap())
         .unwrap();
     assert!(vault.reveal(&id, "").is_err());
-    assert!(vault.export("", &sync::new_code().unwrap()).is_err());
+    assert!(vault.restore("", &sync::new_code().unwrap(), b"").is_err());
 }
 
 #[test]

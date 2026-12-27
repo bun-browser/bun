@@ -9,6 +9,7 @@ use tokio::sync::broadcast;
 #[derive(Clone, Copy)]
 pub(super) enum Change {
     Preferences,
+    Retention,
     Bookmarks,
     Extensions,
     History,
@@ -150,6 +151,36 @@ impl Desktop {
         }
     }
 
+    pub(super) fn finish_profile(&self) {
+        self.quitting.set(true);
+        let keep = match self.db.keep_on_exit() {
+            Ok(keep) => keep,
+            Err(error) => {
+                eprintln!("Bun: cannot read exit settings: {error}");
+                return;
+            }
+        };
+        if !keep.passwords {
+            if let Some(vault) = self.active_vault.borrow().upgrade() {
+                vault.lock();
+            }
+            if let Err(error) = crate::vault::Vault::new(&self.db.root).clear_logins() {
+                eprintln!("Bun: password cleanup failed: {error}");
+            }
+        }
+        if !keep.downloads {
+            self.downloads.forget_on_exit();
+        }
+        if let Err(error) = self.db.clear_unchecked(keep) {
+            eprintln!("Bun: profile cleanup failed: {error}");
+        }
+        if !keep.cookies {
+            if let Err(error) = self.pages.clear_cookies_on_exit() {
+                eprintln!("Bun: cookie cleanup failed: {error}");
+            }
+        }
+    }
+
     pub fn close_others(&self, window: &DesktopContext) {
         let ids = self
             .windows
@@ -265,6 +296,7 @@ impl State {
                 self.settings = db.settings()?;
                 self.apply_preferences();
             }
+            Change::Retention => self.keep_on_exit = db.keep_on_exit()?,
             Change::Bookmarks => self.bookmarks = db.bookmarks()?,
             Change::Transfer => self.transfer_notice = db.get("transfer_notice")?.flatten(),
             Change::Extensions => {

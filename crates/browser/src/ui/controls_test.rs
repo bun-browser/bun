@@ -7,6 +7,7 @@ use std::process::Command;
 const ROOT: &str = "BUN_TEST_CHROME_ROOT";
 const RESUMED: &str = "BUN_TEST_CHROME_RESUMED";
 const FIXTURE: &str = "BUN_TEST_CHROME_URL";
+const MASTER: &str = "isolated fixture master";
 
 pub(super) fn restart_command() -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
@@ -54,6 +55,16 @@ fn desktop_controls_change_a_real_profile() {
         );
         let db = Profile::open(dir.path()).unwrap();
         assert_eq!(db.get::<bool>("controls_verified").unwrap(), Some(true));
+        assert!(!db.keep_on_exit().unwrap().cookies);
+        assert!(!db.keep_on_exit().unwrap().passwords);
+        let vault = crate::vault::Vault::new(dir.path());
+        vault.unlock_at(MASTER, false, vault.generation()).unwrap();
+        assert!(vault.list(0).unwrap().is_empty());
+        #[cfg(windows)]
+        assert!(!dir
+            .path()
+            .join("web/EBWebView/Default/Network/Cookies")
+            .exists());
         assert_ne!(
             db.get::<u32>("before_restart").unwrap().unwrap(),
             db.get::<u32>("after_restart").unwrap().unwrap()
@@ -574,9 +585,8 @@ async fn password_controls(state: Signal<State>, window: &DesktopContext) {
     async fn fill(window: &DesktopContext, label: &str, value: &str) {
         until(window,&format!("all('.password-manager input').some(i=>i.getAttribute('aria-label')==='{label}' && (i.value='{value}',i.dispatchEvent(new Event('input',{{bubbles:true}})),true))")).await;
     }
-    let master = "isolated fixture master";
     press(window, "Separate master-password vault").await;
-    fill(window, "Master password", master).await;
+    fill(window, "Master password", MASTER).await;
     press(window, "Apply protection").await;
     wait_control(
         window,
@@ -584,7 +594,7 @@ async fn password_controls(state: Signal<State>, window: &DesktopContext) {
         Duration::from_secs(90),
     )
     .await;
-    fill(window, "Master password", master).await;
+    fill(window, "Master password", MASTER).await;
     press(window, "Unlock").await;
     wait_control(
         window,
@@ -592,6 +602,8 @@ async fn password_controls(state: Signal<State>, window: &DesktopContext) {
         Duration::from_secs(90),
     )
     .await;
+    until(window, "q('#csv-encoding')?.value==='unicode' && all('#csv-encoding option').length===3 && !all('.password-manager button').some(b=>/export/i.test(b.textContent))").await;
+    until(window, "(q('#csv-encoding').value='1251',q('#csv-encoding').dispatchEvent(new Event('change',{bubbles:true})),true)").await;
     fill(window, "Website", "https://local.example/").await;
     fill(window, "Username", "fixture").await;
     fill(window, "Password", "visible-only-after-confirmation").await;
@@ -599,11 +611,39 @@ async fn password_controls(state: Signal<State>, window: &DesktopContext) {
     until(window,"q('.password-manager').textContent.includes('local.example') && !q('.password-manager output') && all('.password-manager input').every(i=>!i.value)").await;
     press(window, "Reveal").await;
     until(window,"q('.password-manager [role=status]').textContent.includes('Master password required') && !q('.password-manager output')").await;
-    fill(window, "Master password", master).await;
+    fill(window, "Master password", MASTER).await;
     press(window, "Reveal").await;
     wait_control(
         window,
         "q('.password-manager output')?.textContent==='visible-only-after-confirmation'",
+        Duration::from_secs(90),
+    )
+    .await;
+    // Saving and revealing a login remounts the controls. The selected
+    // encoding must survive that change, then apply to the next import.
+    until(window, "q('#csv-encoding')?.value==='1251'").await;
+    let path = state.read().desktop.db.root.join("import.csv");
+    let import = "Chrome / Edge / Opera / Firefox / Zen · Import CSV";
+    std::fs::write(
+        &path,
+        b"url,username,password\nhttps://ru.test,\xe8\xec\xff,fixture",
+    )
+    .unwrap();
+    press(window, import).await;
+    until(window, "q('.password-manager').textContent.includes('имя') && q('.password-manager [role=status]').textContent==='Imported: 1 · Skipped: 0' && !q('.password-manager output')").await;
+    until(window, "(q('#csv-encoding').value='unicode',q('#csv-encoding').dispatchEvent(new Event('change',{bubbles:true})),true)").await;
+    std::fs::write(&path, include_bytes!("../../tests/fixtures/zen.csv")).unwrap();
+    press(window, import).await;
+    until(window, "q('.password-manager').textContent.includes('test,имя') && q('.password-manager [role=status]').textContent==='Imported: 2 · Skipped: 0'").await;
+    press(window, import).await;
+    until(window, "q('.password-manager [role=status]').textContent==='Imported: 0 · Skipped: 2 (Already in vault: 2)' && !q('.password-manager').textContent.includes('✓')").await;
+    std::fs::remove_file(path).unwrap();
+    // Leave a revealed login visible for the session-lock regression below.
+    fill(window, "Master password", MASTER).await;
+    press(window, "Reveal").await;
+    wait_control(
+        window,
+        "q('.password-manager output')",
         Duration::from_secs(90),
     )
     .await;
@@ -790,6 +830,218 @@ async fn menu_over_page(state: Signal<State>, window: &DesktopContext) {
     assert_eq!(state.read().tabs.visible_pages().count(), panes);
 }
 
+// The live child windows of both panes, verified against the divider geometry.
+#[cfg(windows)]
+fn split_panes(state: Signal<State>) -> [isize; 2] {
+    use ::windows::Win32::{
+        Foundation::{HWND, POINT, RECT},
+        Graphics::Gdi::{ClientToScreen, ScreenToClient},
+        UI::WindowsAndMessaging::{ChildWindowFromPointEx, GetClientRect, CWP_SKIPINVISIBLE},
+    };
+    use dioxus_desktop::tao::platform::windows::WindowExtWindows;
+
+    let ui = state.read();
+    let page = ui.page_viewport().bounds;
+    let parent = HWND(ui.window.hwnd() as _);
+    let gap = (6. * ui.window.scale_factor()).round() as i32;
+    let available = page.w - gap;
+    let left = (available * i32::from(ui.tabs.ratio.clamp(15, 85)) + 50) / 100;
+    let y = page.y + page.h / 2;
+    // SAFETY: query live children of our own window on its thread.
+    let child = |x| unsafe { ChildWindowFromPointEx(parent, POINT { x, y }, CWP_SKIPINVISIBLE) };
+    let panes = [
+        (page.x + page.w / 20, page.x, left),
+        (
+            page.x + page.w - page.w / 20,
+            page.x + left + gap,
+            available - left,
+        ),
+    ]
+    .map(|(probe, x, w)| {
+        let hwnd = child(probe);
+        let mut client = RECT::default();
+        let mut origin = POINT::default();
+        // SAFETY: as above; both structures outlive the calls.
+        unsafe {
+            GetClientRect(hwnd, &mut client).unwrap();
+            assert!(ClientToScreen(hwnd, &mut origin).as_bool());
+            assert!(ScreenToClient(parent, &mut origin).as_bool());
+        }
+        assert_eq!(
+            [origin.x, origin.y, client.right, client.bottom],
+            [x, page.y, w, page.h],
+            "native pane bounds at {}%",
+            ui.tabs.ratio
+        );
+        hwnd.0 as isize
+    });
+    assert_ne!(panes[0], panes[1]);
+    let divider = child(page.x + left + gap / 2).0 as isize;
+    assert!(!panes.contains(&divider), "a page covers the divider");
+    panes
+}
+
+async fn split_resize(mut state: Signal<State>, window: &DesktopContext) {
+    let handle = ".split-handle";
+    let (left, right) = {
+        let ui = state.read();
+        (ui.tabs.active().id, ui.tabs.split.unwrap())
+    };
+    let pages = move || {
+        let ui = state.read();
+        let mut pages = ui
+            .tabs
+            .visible_pages()
+            .map(|(id, page)| (id, std::ptr::from_ref(page).cast::<()>() as usize))
+            .collect::<Vec<_>>();
+        // The user just swapped panes; tab-strip order did not change.
+        pages.sort_by_key(|(id, _)| *id != ui.tabs.active().id);
+        pages
+    };
+    let values = move |expression: &'static str| async move {
+        let replies: Vec<_> = state
+            .read()
+            .tabs
+            .visible_pages()
+            .map(|(_, page)| {
+                let (sender, receiver) = tokio::sync::oneshot::channel();
+                page.evaluate(expression, sender);
+                receiver
+            })
+            .collect();
+        let mut values = Vec::new();
+        for reply in replies {
+            let bun_automation::Output::Json(value) = reply.await.unwrap().unwrap() else {
+                panic!("expected a JSON response")
+            };
+            values.push(value);
+        }
+        values
+    };
+    let mark = values(
+        "(window.__split=Math.random(),document.body.append(Object.assign(document.createElement('input'),\
+         {id:'split-state',value:'typed'})),[window.__split,performance.timeOrigin])",
+    )
+    .await;
+    let before = pages();
+    assert_eq!(
+        before.iter().map(|p| p.0).collect::<Vec<_>>(),
+        [left, right]
+    );
+    #[cfg(windows)]
+    let windows = split_panes(state);
+    assert_eq!(state.read().tabs.ratio, 50);
+
+    let scale = window.scale_factor();
+    let area = state.read().page_viewport().bounds;
+    let at = |percent: f64| {
+        let x = ((f64::from(area.x) + percent / 100. * f64::from(area.w)) / scale) as i32;
+        let ratio = (f64::from(x) * scale - f64::from(area.x)) * 100. / f64::from(area.w);
+        (x, ratio.clamp(0., 100.).round() as u8)
+    };
+    let before = &before;
+    let check = move |ratio: u8| async move {
+        until(
+            window,
+            &format!("q('{handle}.dragging')?.getAttribute('aria-valuenow')==='{ratio}'"),
+        )
+        .await;
+        assert_eq!(state.read().tabs.ratio.clamp(15, 85), ratio);
+        assert_eq!(&pages(), before, "a pane was hidden or replaced");
+        until(window, "!q('.page-preview')").await;
+        #[cfg(windows)]
+        {
+            assert_eq!(split_panes(state), windows, "a WebView was recreated");
+            let gap = (6. * scale).round() as i32;
+            let edge = area.x + ((area.w - gap) * i32::from(ratio) + 50) / 100;
+            // The Dioxus divider sits between the native panes.
+            until(window, &format!("Math.abs(q('{handle}').getBoundingClientRect().left*devicePixelRatio-{edge})<=1.5 && Math.abs(q('{handle}').getBoundingClientRect().width-6)<0.01")).await;
+        }
+    };
+
+    resize_pointer(window, handle, "down", 9, at(50.).0, 0).await;
+    until(window, "q('.split-handle.dragging')").await;
+    assert_eq!(&pages(), before, "pressing the divider hid a pane");
+    // A burst of moves without waiting for a render between them.
+    let (from, to) = (at(0.).0, at(100.).0);
+    let (last, ratio) = at(30.);
+    until(window, &format!("(()=>{{const h=q('{handle}'),move=x=>h.dispatchEvent(new PointerEvent('pointermove',{{bubbles:true,cancelable:true,pointerId:9,clientX:x}}));\
+        for(let i=0;i<240;i++)move({from}+i*53%({to}-{from}+1));move({last});return true}})()")).await;
+    check(ratio).await;
+    for percent in [20., 77., 10., 50., 90., 62.] {
+        let (x, ratio) = at(percent);
+        resize_pointer(window, handle, "move", 9, x, 0).await;
+        check(ratio.clamp(15, 85)).await;
+    }
+    // The closing preview near an edge keeps both pages on screen too.
+    resize_pointer(window, handle, "move", 9, at(3.).0, 0).await;
+    until(window, "q('.split-handle.dragging.closing')").await;
+    check(15).await;
+    let (x, ratio) = at(40.);
+    resize_pointer(window, handle, "move", 9, x, 0).await;
+    check(ratio).await;
+    resize_pointer(window, handle, "up", 9, x, 0).await;
+    until(window, "q('.split-handle:not(.dragging)')").await;
+    assert_eq!(state.read().tabs.ratio, ratio);
+    assert_eq!(&pages(), before);
+    #[cfg(windows)]
+    assert_eq!(split_panes(state), windows);
+
+    until(
+        window,
+        "(q('.split-handle').dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true})),true)",
+    )
+    .await;
+    until(
+        window,
+        "q('.split-handle').getAttribute('aria-valuenow')==='50'",
+    )
+    .await;
+    assert_eq!(state.read().tabs.ratio, 50);
+    #[cfg(windows)]
+    assert_eq!(split_panes(state), windows);
+
+    // A canceled drag must not commit an edge drop or block the next drag.
+    for event in ["lostpointercapture", "pointercancel"] {
+        resize_pointer(window, handle, "down", 7, at(50.).0, 0).await;
+        until(window, "q('.split-handle.dragging')").await;
+        resize_pointer(window, handle, "move", 7, at(2.).0, 0).await;
+        until(window, "q('.split-handle.dragging.closing')").await;
+        until(window, &format!("(q('{handle}').dispatchEvent(new PointerEvent('{event}',{{bubbles:true,pointerId:7}})),true)")).await;
+        until(window, "q('.split-handle:not(.dragging)')").await;
+        assert_eq!(&pages(), before);
+        assert_eq!(state.read().tabs.ratio, 50);
+    }
+
+    // Releasing at the edge closes the split without discarding either page.
+    resize_pointer(window, handle, "down", 9, at(50.).0, 0).await;
+    until(window, "q('.split-handle.dragging')").await;
+    resize_pointer(window, handle, "move", 9, at(98.).0, 0).await;
+    until(window, "q('.split-handle.dragging.closing')").await;
+    assert_eq!(&pages(), before);
+    resize_pointer(window, handle, "up", 9, at(98.).0, 0).await;
+    until(window, "!q('.split-handle')").await;
+    assert_eq!(state.read().tabs.split, None);
+    assert_eq!(state.read().tabs.ratio, 50);
+    assert_eq!(pages(), &before[..1]);
+    state.write().split(left, right);
+    until(window, "q('.split-handle')").await;
+    assert_eq!(&pages(), before);
+    #[cfg(windows)]
+    assert_eq!(split_panes(state), windows);
+    let kept = values(
+        "(()=>{const field=document.getElementById('split-state'),value=field?.value;field?.remove();\
+         return [window.__split,performance.timeOrigin,value]})()",
+    )
+    .await;
+    for (kept, mark) in kept.iter().zip(&mark) {
+        assert_eq!(kept[0], mark[0], "a page lost its script state");
+        assert_eq!(kept[1], mark[1], "a page was reloaded");
+        assert_eq!(kept[2], "typed", "a page lost its form state");
+    }
+    assert_eq!(kept.len(), 2);
+}
+
 async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: &str) {
     let first = state.read().tabs.active().id;
     state
@@ -797,7 +1049,6 @@ async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: 
         .act(Action::NewTab(Some(format!("{url}?second"))));
     until(window,"all('.tab').length===2 && !q('.tab-glyph.spinning') && q('.tab.active .tab-title')?.textContent==='Fixture'").await;
     let second = state.read().tabs.active().id;
-    #[cfg(windows)]
     let second_view = state.read().tabs.active_view().unwrap();
     assert_ne!(first, second);
     cancel_page_download(state, window).await;
@@ -822,6 +1073,7 @@ async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: 
     )
     .await;
     menu_over_page(state, window).await;
+    super::context::check_link_menu(state, second_view, &format!("{url}?background"));
     #[cfg(windows)]
     {
         state
@@ -851,6 +1103,7 @@ async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: 
         Some(first),
         "selecting the right pane swaps both tabs"
     );
+    split_resize(state, window).await;
     let bounds = state.read().page_viewport().bounds;
     let handle = ".split-handle";
     let x = ((f64::from(bounds.x) + 0.08 * f64::from(bounds.w)) / window.scale_factor()) as i32;
@@ -1001,10 +1254,33 @@ async fn cancel_page_download(state: Signal<State>, win: &DesktopContext) {
     task.abort();
     assert_eq!(desktop.db.downloads().unwrap().items[0].state, "cancelled");
     assert!(!desktop.db.root.join("slow.bin").exists());
-    assert!(!desktop.db.root.read_dir().unwrap().flatten().any(|e| e
-        .file_name()
-        .to_string_lossy()
-        .starts_with(".bun-download-")));
+    let remaining: Vec<_> = desktop
+        .db
+        .root
+        .read_dir()
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(".bun-download-")
+        })
+        .map(|dir| {
+            (
+                dir.file_name(),
+                dir.path().read_dir().map(|entries| {
+                    entries
+                        .flatten()
+                        .map(|file| file.file_name())
+                        .collect::<Vec<_>>()
+                }),
+            )
+        })
+        .collect();
+    assert!(
+        remaining.is_empty(),
+        "staging after cancellation: {remaining:?}"
+    );
     assert_eq!(state.read().tabs.active().url, original);
     click(win, ".library-window .panel-close").await;
     until(win, "!q('.library-window')").await;
@@ -1415,6 +1691,12 @@ pub(super) async fn exercise(mut state: Signal<State>) {
             )
             .await;
             network_controls(state, &win).await;
+            until(&win, "all('.keep-on-exit input:checked').length===6").await;
+            click(&win, ".keep-on-exit input[aria-label='History']").await;
+            until(&win, "all('.keep-on-exit input:checked').length===5").await;
+            assert!(!state.read().desktop.db.keep_on_exit().unwrap().history);
+            click(&win, ".keep-on-exit input[aria-label='History']").await;
+            until(&win, "all('.keep-on-exit input:checked').length===6").await;
             password_controls(state, &win).await;
         }
         if *section == Section::Help {
@@ -1547,7 +1829,24 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     .await;
     click(&win, "button[title='Remove bookmark']").await;
     click(&win, "button[aria-label='Bookmark this page']").await;
+    until(&win,"(q('.bookmarks-corner-btn').dispatchEvent(new PointerEvent('pointerenter',{pointerType:'mouse'})),true)").await;
+    until(&win, "q('.bm-panel')").await;
+    until(&win,"(q('.bookmarks-corner-btn').dispatchEvent(new PointerEvent('pointerleave',{pointerType:'mouse'})),q('.popup-wrap').dispatchEvent(new PointerEvent('pointerenter',{pointerType:'mouse'})),true)").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    until(&win,"(q('.bm-panel') && (q('.popup-wrap').dispatchEvent(new PointerEvent('pointerleave',{pointerType:'mouse'})),true))").await;
+    until(&win, "!q('.bm-panel')").await;
+    until(&win,"(q('.bookmarks-corner-btn').dispatchEvent(new PointerEvent('pointerenter',{pointerType:'mouse'})),true)").await;
+    until(
+        &win,
+        "q('.bookmarks-corner-btn.hover-open') && q('.bm-panel')",
+    )
+    .await;
     click(&win, ".bookmarks-corner-btn").await;
+    until(
+        &win,
+        "q('.shell[inert]') && !q('.bookmarks-corner-btn.hover-open') && q('.bm-panel')",
+    )
+    .await;
     until(
         &win,
         "q('.bm-tile .bm-icon img') && q('.bm-name').textContent==='Fixture'",
@@ -1624,7 +1923,7 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     )
     .await;
     *STEP.lock().unwrap() = "capture website data".into();
-    let sites = desktop.pages.capture_sites().await.unwrap();
+    let sites = desktop.pages.capture_sites(true).await.unwrap();
     assert_eq!(sites.local_storage[origin][0].1, "restored");
     assert!(sites.cookies.iter().any(|c| c.name == "bun"));
     let pass = "fixture password";
@@ -1797,7 +2096,7 @@ async fn restored_controls(mut state: Signal<State>, url: String) {
     *STEP.lock().unwrap() = "activate restored tab".into();
     assert!(state.read().tabs.active().suspended);
     // Saving a second snapshot before waking a tab must preserve the import.
-    let waiting = desktop.pages.capture_sites().await.unwrap();
+    let waiting = desktop.pages.capture_sites(true).await.unwrap();
     assert_eq!(
         waiting.local_storage[origin],
         [("test".to_owned(), "restored".to_owned())]
@@ -1862,7 +2161,13 @@ async fn restored_controls(mut state: Signal<State>, url: String) {
     assert!(writing().is_none(), "two simultaneous writes to one origin");
     assert!(blocked.await.is_err());
     assert_eq!(
-        desktop.pages.capture_sites().await.unwrap().local_storage[origin][0].1,
+        desktop
+            .pages
+            .capture_sites(true)
+            .await
+            .unwrap()
+            .local_storage[origin][0]
+            .1,
         "retry"
     );
     evaluate(state, "(Storage.prototype.setItem=window.originalSet,true)").await;
@@ -1883,6 +2188,19 @@ async fn restored_controls(mut state: Signal<State>, url: String) {
     );
     assert!(writing().is_none());
     split_controls(state, &win, &url).await;
+    state.write().show(Panel::Settings(Section::Privacy));
+    click(&win, ".keep-on-exit input[aria-label='Cookies']").await;
+    until(
+        &win,
+        "q('.keep-on-exit input[aria-label=\"Cookies\"]:not(:checked)')",
+    )
+    .await;
+    assert!(!desktop.db.keep_on_exit().unwrap().cookies);
+    click(&win, ".keep-on-exit input[aria-label='Passwords']").await;
+    until(&win, "q('.keep-on-exit input[aria-label=\"Passwords\"]:not(:checked)') && q('.keep-on-exit').textContent.includes('Synced logins may return')").await;
+    assert!(!desktop.db.keep_on_exit().unwrap().passwords);
+    click(&win, ".set-close").await;
+    until(&win, "!q('.set-close')").await;
     // Leave a real disposable view open until the native loop exits. There
     // may be no next event in which to finish a background deletion.
     state.write().disposable_tab();

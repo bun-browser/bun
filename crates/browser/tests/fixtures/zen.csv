@@ -1,0 +1,3 @@
+"url","username","password","httpRealm","formActionOrigin","guid","timeCreated","timeLastUsed","timePasswordChanged"
+"https://zen.test","test,имя","fixture,""✓""",,"https://zen.test","{00000000-0000-0000-0000-000000000001}","11111","22222","33333"
+"https://zen2.test","","fixture,""✓""","Test",,"{00000000-0000-0000-0000-000000000002}","11111","22222","33333"

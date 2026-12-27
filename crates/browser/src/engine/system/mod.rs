@@ -101,6 +101,8 @@ pub(crate) struct PageProfile {
     pub restrict_cookies: bool,
     #[cfg(windows)]
     processes: Rc<RefCell<platform::BrowserProcesses>>,
+    #[cfg(windows)]
+    track_cookies: std::cell::Cell<bool>,
     proxy: Option<u16>,
 }
 
@@ -132,11 +134,16 @@ async fn only_rejected_cookies_wait_for_another_view() {
     import(vec![cookie("ok"), cookie("retry")]);
     assert!(!profile.apply_cookies(|c| c.name == "ok"));
     assert_eq!(
-        profile.capture_sites().await.unwrap().cookies,
+        profile.capture_sites(true).await.unwrap().cookies,
         [cookie("retry")]
     );
     assert!(profile.apply_cookies(|c| c.name == "retry"));
-    assert!(profile.capture_sites().await.unwrap().cookies.is_empty());
+    assert!(profile
+        .capture_sites(true)
+        .await
+        .unwrap()
+        .cookies
+        .is_empty());
     // GTK may run the main loop in a synchronous cookie setter.
     import(vec![cookie("old"), cookie("stale")]);
     profile.apply_cookies(|c| {
@@ -144,8 +151,14 @@ async fn only_rejected_cookies_wait_for_another_view() {
         import(vec![cookie("new")]);
         false
     });
+    assert!(profile
+        .capture_sites(false)
+        .await
+        .unwrap()
+        .cookies
+        .is_empty());
     assert_eq!(
-        profile.capture_sites().await.unwrap().cookies,
+        profile.capture_sites(true).await.unwrap().cookies,
         [cookie("new")]
     );
 }
@@ -165,6 +178,8 @@ impl PageProfile {
             restrict_cookies,
             #[cfg(windows)]
             processes: Rc::default(),
+            #[cfg(windows)]
+            track_cookies: Default::default(),
             data,
             context: RefCell::default(),
             pending: RefCell::default(),
@@ -204,7 +219,7 @@ impl PageProfile {
 
     /// Ask one live document per origin, across all windows. Do not visit
     /// sleeping tabs. A page may lie about storage, never about its origin.
-    pub async fn capture_sites(&self) -> Result<SiteData> {
+    pub async fn capture_sites(&self, include_cookies: bool) -> Result<SiteData> {
         let pages: Vec<_> = self
             .live
             .borrow()
@@ -214,8 +229,15 @@ impl PageProfile {
         // An imported origin may still be asleep or have rejected a write.
         // Preserve the imported values until the WebView acknowledges them.
         let revision = self.import_revision.get();
-        let mut sites = self.pending.borrow().clone();
-        if let Some(page) = pages.first() {
+        let mut sites = if include_cookies {
+            self.pending.borrow().clone()
+        } else {
+            SiteData {
+                local_storage: self.pending.borrow().local_storage.clone(),
+                ..Default::default()
+            }
+        };
+        if let Some(page) = pages.first().filter(|_| include_cookies) {
             let mut live = page.cookies()?;
             if !sites.cookies.is_empty() {
                 fn key(c: &StoredCookie) -> (&str, &str, &str) {
@@ -712,7 +734,7 @@ impl SystemRenderer {
         let corners = platform::Corners::default();
         #[cfg(windows)]
         {
-            if profile.storage.temporary() {
+            if profile.storage.temporary() || profile.track_cookies.get() {
                 profile.track_browser(&web)?;
             }
             corners.place(&web, viewport);

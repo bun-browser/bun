@@ -16,6 +16,7 @@ fn context_menu_commands_are_translated() {
         ("Copy link address", "Копировать адрес ссылки"),
         ("More actions", "Другие действия"),
         ("Open in new window", "Открыть в новом окне"),
+        ("Open in new tab", "Открыть в новой вкладке"),
         ("Open link in new window", "Открыть ссылку в новом окне"),
         ("Add page to favorites", "Добавить страницу в избранное"),
     ] {

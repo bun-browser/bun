@@ -102,6 +102,35 @@ mod layout_tests {
     }
 
     #[test]
+    fn link_opens_beside_its_source_without_focusing_or_loading() {
+        let viewport = Viewport {
+            bounds: Rect::new(0, 0, 960, 600),
+            clip: None,
+        };
+        let mut tabs = Tabs::new(Box::new(Pages(Rc::default())), viewport);
+        tabs.apply(Action::Open("https://left.test/".into()))
+            .unwrap();
+        let left = tabs.active_view().unwrap();
+        tabs.apply(Action::NewTab(Some("https://right.test/".into())))
+            .unwrap();
+        let right = tabs.active_view().unwrap();
+        tabs.apply(Action::NewTab(None)).unwrap();
+        tabs.split_with(left.tab, right.tab).unwrap();
+        tabs.open_background(right, "https://link.test/").unwrap();
+        assert_eq!(tabs.active_view(), Some(left));
+        assert_eq!(tabs.split, Some(right.tab));
+        let added = &tabs.entries[2];
+        assert!(added.live.is_none() && added.info.suspended && !added.info.active);
+        assert_eq!(tabs.session().tabs[2].url, "https://link.test/");
+        let id = added.info.id;
+        assert!(tabs.open_background(right, "javascript:alert(1)").is_err());
+        tabs.apply(Action::Activate(id)).unwrap();
+        assert_eq!(tabs.active_view().unwrap().tab, id);
+        assert!(tabs.open_background(right, "https://stale.test/").is_err());
+        assert_eq!(tabs.all().count(), 4);
+    }
+
+    #[test]
     fn new_page_stays_visible_until_it_really_moves_to_the_background() {
         let page = Rc::new(Mock::default());
         let viewport = Viewport {
@@ -123,6 +152,40 @@ mod layout_tests {
         tabs.apply(Action::NewTab(Some("https://hidden.test/".into())))
             .unwrap();
         assert_eq!(tabs.visible_pages().count(), 0);
+    }
+
+    #[test]
+    fn alert_widgets_survive_background_discard_until_the_user_allows_sleep() {
+        let mut tabs = Tabs::new(
+            Box::new(Pages(Rc::default())),
+            Viewport {
+                bounds: Rect::new(0, 0, 800, 600),
+                clip: None,
+            },
+        );
+        let url = "https://www.donationalerts.com/widget/alerts?token=fixture";
+        tabs.apply(Action::Open(url.into())).unwrap();
+        let view = tabs.active_view().unwrap();
+        tabs.loaded(view, url.into()).unwrap();
+        tabs.apply(Action::NewTab(None)).unwrap();
+        let stamp = Instant::now() - Duration::from_secs(130);
+        tabs.entries[0].last_used = stamp;
+        assert!(tabs.keep_awake(view.tab));
+        assert!(tabs.check_inactive(Duration::from_secs(120)).is_empty());
+        tabs.suspend_checked(view, stamp);
+        assert!(tabs.page_for(view).is_some());
+        tabs.location(view, "https://www.donationalerts.com/".into());
+        assert!(!tabs.keep_awake(view.tab));
+        tabs.location(
+            view,
+            "https://www.donationalerts.com.example/widget/alerts".into(),
+        );
+        assert!(!tabs.keep_awake(view.tab));
+        tabs.location(view, "https://www.donationalerts.com/dashboard".into());
+        assert!(tabs.keep_awake(view.tab));
+        tabs.toggle_awake(view.tab);
+        tabs.suspend_checked(view, stamp);
+        assert!(tabs.page_for(view).is_none());
     }
 
     #[test]
@@ -153,6 +216,100 @@ mod layout_tests {
         drop(download);
         tabs.suspend_checked(view, stamp);
         assert!(tabs.page_for(view).is_none());
+    }
+
+    type Created = Rc<RefCell<Vec<(ViewId, Rc<Mock>)>>>;
+    struct Panes(Created);
+    impl Renderer for Panes {
+        fn create(&mut self, view: ViewId, _: &str, _: Viewport) -> Result<Rc<dyn Page>> {
+            let page = Rc::new(Mock::default());
+            self.0.borrow_mut().push((view, page.clone()));
+            Ok(page)
+        }
+    }
+
+    // `Mock::load` and `Mock::navigate` panic, so any reload fails the test.
+    #[test]
+    fn rapid_split_resizing_keeps_both_pages_placed_at_every_dpi() {
+        let created = Created::default();
+        let area = Rect::new(37, 91, 1283, 701);
+        let viewport = Viewport {
+            bounds: area,
+            clip: None,
+        };
+        let mut tabs = Tabs::new(Box::new(Panes(created.clone())), viewport);
+        tabs.apply(Action::Open("https://left.test/".into()))
+            .unwrap();
+        let left = tabs.active;
+        tabs.apply(Action::NewTab(Some("https://right.test/".into())))
+            .unwrap();
+        let right = tabs.active;
+        tabs.split_with(left, right).unwrap();
+        assert_eq!(tabs.ratio, 50);
+        let views: Vec<_> = created.borrow().iter().map(|(view, _)| *view).collect();
+        let before: Vec<_> = created
+            .borrow()
+            .iter()
+            .map(|(_, page)| page.0.borrow().len())
+            .collect();
+        let panes = |tabs: &Tabs| {
+            let shown: Vec<_> = tabs.visible_pages().map(|(id, _)| id).collect();
+            assert_eq!(shown, [left, right], "a pane was hidden while resizing");
+            [left, right].map(|id| {
+                let live = tabs.entries[tabs.index(id).unwrap()].live.as_ref().unwrap();
+                live.last_viewport.unwrap().bounds
+            })
+        };
+        for scale in [1_f64, 1.25, 1.5, 1.75, 2., 2.25, 3.] {
+            let gap = (6. * scale).round() as i32;
+            let available = area.w - gap;
+            // Includes 0 and 100, the closing preview of a drag to either edge.
+            for step in 0..300u32 {
+                let ratio = (step * 37 % 101) as u8;
+                tabs.ratio = ratio;
+                tabs.set_viewport(viewport, scale, false).unwrap();
+                let [l, r] = panes(&tabs);
+                assert_eq!((l.x, l.y, l.h), (area.x, area.y, area.h));
+                assert_eq!((r.x, r.y, r.h), (l.x + l.w + gap, area.y, area.h));
+                assert_eq!(r.x + r.w, area.x + area.w, "scale {scale} ratio {ratio}");
+                let wanted = available * i32::from(ratio.clamp(15, 85));
+                assert!(
+                    (l.w * 100 - wanted).abs() <= 50,
+                    "scale {scale} ratio {ratio}"
+                );
+                assert!(l.w.min(r.w) >= available * 15 / 100);
+            }
+            // A double click on the divider.
+            tabs.ratio = 50;
+            tabs.set_viewport(viewport, scale, false).unwrap();
+            let [l, r] = panes(&tabs);
+            assert!((l.w - r.w).abs() <= 1, "scale {scale}: {l:?} {r:?}");
+        }
+        let created = created.borrow();
+        assert_eq!(created.len(), 2, "resizing created a WebView");
+        for (((view, page), old), id) in created.iter().zip(before).zip([left, right]) {
+            assert_eq!(view.tab, id);
+            assert!(tabs.page_for(*view).is_some(), "a view was replaced");
+            let log = page.0.borrow();
+            assert!(log.len() > old, "the pane never followed the divider");
+            assert!(log[old..].iter().all(Option::is_some));
+            let entry = &tabs.entries[tabs.index(id).unwrap()];
+            assert_eq!(
+                log.last(),
+                Some(&entry.live.as_ref().unwrap().last_viewport)
+            );
+        }
+        assert_eq!(
+            views,
+            created.iter().map(|(view, _)| *view).collect::<Vec<_>>()
+        );
+        drop(created);
+        // Releasing at an edge closes the split and keeps the left page.
+        tabs.unsplit(None);
+        tabs.set_viewport(viewport, 1., false).unwrap();
+        assert_eq!((tabs.split, tabs.ratio, tabs.active), (None, 50, left));
+        let shown: Vec<_> = tabs.visible_pages().map(|(id, _)| id).collect();
+        assert_eq!(shown, [left]);
     }
 }
 
@@ -251,7 +408,7 @@ struct Live {
 struct Entry {
     info: Tab,
     disposable: bool,
-    keep_awake: bool,
+    keep_awake: Option<bool>,
     icon: Option<String>,
     previous: Option<(String, String, Option<String>)>,
     traversing_history: bool,
@@ -264,7 +421,7 @@ impl Entry {
     fn new(id: TabId, url: String, title: String) -> Self {
         Self {
             disposable: false,
-            keep_awake: false,
+            keep_awake: None,
             info: Tab {
                 id,
                 active: false,
@@ -280,6 +437,23 @@ impl Entry {
             pending: None,
             last_used: Instant::now(),
         }
+    }
+
+    fn stays_awake(&self) -> bool {
+        // Discarding an alert widget also destroys its live connection.
+        // The tab menu can override this default. Never wake a restored tab.
+        self.keep_awake.unwrap_or_else(|| {
+            self.info
+                .url
+                .strip_prefix("https://www.donationalerts.com/")
+                .is_some_and(|rest| {
+                    let path = rest.split(['?', '#']).next().unwrap_or_default();
+                    matches!(
+                        path,
+                        "dashboard" | "dashboard/" | "widget/alerts" | "widget/alerts/"
+                    )
+                })
+        })
     }
 
     fn page(&self) -> Result<&dyn Page> {
@@ -379,12 +553,14 @@ impl Tabs {
     }
 
     pub(crate) fn keep_awake(&self, id: TabId) -> bool {
-        self.entries.iter().any(|e| e.info.id == id && e.keep_awake)
+        self.entries
+            .iter()
+            .any(|e| e.info.id == id && e.stays_awake())
     }
 
     pub(crate) fn toggle_awake(&mut self, id: TabId) {
         if let Some(entry) = self.entries.iter_mut().find(|e| e.info.id == id) {
-            entry.keep_awake = !entry.keep_awake;
+            entry.keep_awake = Some(!entry.stays_awake());
         }
     }
 
@@ -711,7 +887,7 @@ impl Tabs {
             let live = entry.live.as_ref()?;
             if entry.info.active
                 || self.split == Some(entry.info.id)
-                || entry.keep_awake
+                || entry.stays_awake()
                 || entry.disposable
                 || entry.info.loading
                 || std::rc::Rc::strong_count(&live.downloads) > 1
@@ -763,7 +939,7 @@ impl Tabs {
             if !entry.info.active
                 && !entry.info.loading
                 && !entry.disposable
-                && !entry.keep_awake
+                && !entry.stays_awake()
                 && entry.last_used == stamp
                 && entry.live.as_ref().is_some_and(|l| {
                     std::rc::Rc::strong_count(&l.downloads) == 1 && !l.page.playing_audio()
@@ -777,6 +953,22 @@ impl Tabs {
 
     pub fn apply(&mut self, action: Action) -> Result<()> {
         self.change(self.active, action).map(|_| ())
+    }
+
+    /// Like a restored tab: keep the current focus and split, wake on selection.
+    #[cfg(any(test, windows, target_os = "linux"))]
+    pub(crate) fn open_background(&mut self, source: ViewId, link: &str) -> Result<()> {
+        ensure!(
+            self.visible(source) && !self.is_disposable(source.tab),
+            "invalid source tab"
+        );
+        ensure!(self.entries.len() < 500, "tab limit reached");
+        let index = self.index(source.tab)? + 1;
+        let url = web_url(link)?;
+        self.entries
+            .insert(index, Entry::new(self.next, url, String::new()));
+        self.next += 1;
+        Ok(())
     }
 
     fn new_tab(&mut self, location: Option<String>, disposable: bool) -> Result<TabId> {

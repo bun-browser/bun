@@ -21,6 +21,7 @@ pub(super) enum Control {
     Shield,
     Lists,
     Cookies,
+    Retention,
     Signals,
     WebRtc,
     Filters,
@@ -88,6 +89,9 @@ const GROUPS: &[(Section, &str, &[Item])] = &[
         "Tabs on top (classic) · toolbar 44 px · tabs 36 px", "reset defaults restore")]),
     (Widgets, "Shield", &[item(Widget, "Shield", "", "shield blocking requests ads trackers widget counter pause")]),
     (Widgets, "Sidebar", &[item(Pin, "Pin Shield to the sidebar", "Keep the compact shield widget at the bottom of the sidebar", "widget shield pinned sidebar")]),
+    (Privacy, "Keep on exit", &[item(Retention, "Keep on exit",
+        "Bun deletes unchecked data when you close the last window. New .bun files omit it, including recovery copies. Existing files are unchanged.",
+        "save clear close cookies history passwords bookmarks downloads tabs при закрытии сохранять история пароли закладки вкладки куки")]),
     (Privacy, "Shield", &[
         item(Shield, "Block ads & trackers", "Master switch for the shield on every site", "adblock shield pause everywhere"),
         item(Lists, "Filter lists & My filters", "Bundled lists, your own uBlock-compatible rules, custom lists and the element picker", "filter lists my filters custom rules scriptlets redirects easylist easyprivacy ublock picker block element zapper"),

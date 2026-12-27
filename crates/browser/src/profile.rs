@@ -20,6 +20,32 @@ pub struct Profile {
     isolated: bool,
 }
 
+/// Local to this profile. Importing someone else's settings must never
+/// authorize deleting local data, in particular the separate password vault.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct KeepOnExit {
+    pub history: bool,
+    pub cookies: bool,
+    pub bookmarks: bool,
+    pub passwords: bool,
+    pub tabs: bool,
+    pub downloads: bool,
+}
+
+impl Default for KeepOnExit {
+    fn default() -> Self {
+        Self {
+            history: true,
+            cookies: true,
+            bookmarks: true,
+            passwords: true,
+            tabs: true,
+            downloads: true,
+        }
+    }
+}
+
 /// Never put page storage or cookie values into the shell's SQLite documents.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct SiteData {
@@ -443,6 +469,36 @@ impl Profile {
         Ok(())
     }
 
+    pub(crate) fn keep_on_exit(&self) -> Result<KeepOnExit> {
+        Ok(self.get("keep_on_exit")?.unwrap_or_default())
+    }
+
+    pub(crate) fn clear_unchecked(&self, keep: KeepOnExit) -> Result<()> {
+        if keep.history && keep.bookmarks && keep.tabs && keep.downloads {
+            return Ok(());
+        }
+        let before = self.db.total_changes();
+        let tx = self.db.unchecked_transaction()?;
+        if !keep.history {
+            tx.execute("DELETE FROM visits", [])?;
+        }
+        if !keep.bookmarks {
+            tx.execute("DELETE FROM icons", [])?;
+            tx.execute("DELETE FROM documents WHERE key='bookmarks'", [])?;
+        }
+        if !keep.tabs {
+            tx.execute("DELETE FROM documents WHERE key='session'", [])?;
+        }
+        if !keep.downloads {
+            tx.execute("DELETE FROM documents WHERE key='downloads'", [])?;
+        }
+        tx.commit()?;
+        if self.db.total_changes() != before {
+            compact(&self.db)?;
+        }
+        Ok(())
+    }
+
     pub fn export_bundle(
         &self,
         session: &Session,
@@ -463,18 +519,28 @@ impl Profile {
             export_key_with_bookmarks, export_snapshot, unix_now, StorageFile, LIBRARY_DIR,
         };
         ensure!(!self.isolated, "Private profiles cannot be exported");
+        let keep = self.keep_on_exit()?;
+        let empty = Session {
+            version: Session::VERSION,
+            windows: Vec::new(),
+        };
+        let session = if keep.tabs { session } else { &empty };
         ensure!(
             session.windows.len() <= 16 && session.windows.iter().all(|w| w.tabs.len() <= 500),
             "current session is too large to restore"
         );
         let settings = self.settings()?;
-        let bookmarks = serde_json::to_vec(&self.bookmarks()?)?;
+        let bookmarks = if keep.bookmarks {
+            Some(serde_json::to_vec(&self.bookmarks()?)?)
+        } else {
+            None
+        };
         let version = env!("CARGO_PKG_VERSION");
         if !full {
             return export_key_with_bookmarks(
                 &settings,
                 session,
-                Some(&bookmarks),
+                bookmarks.as_deref(),
                 version,
                 unix_now(),
             )
@@ -485,22 +551,27 @@ impl Profile {
             "snapshot password required"
         );
         sites.validate()?;
-        let mut history = Vec::new();
-        for entry in self.history(HISTORY_KEEP_ENTRIES)?.iter().rev() {
-            serde_json::to_writer(&mut history, entry)?;
-            history.push(b'\n');
+        let mut storage = Vec::new();
+        let mut add = |name: &str, bytes| {
+            storage.push(StorageFile {
+                path: format!("{LIBRARY_DIR}/{name}"),
+                bytes,
+            })
+        };
+        if let Some(bytes) = bookmarks {
+            add("bookmarks.json", bytes);
         }
-        let mut storage = [
-            ("bookmarks.json", bookmarks),
-            ("history.jsonl", history),
-            ("downloads.json", serde_json::to_vec(&self.downloads()?)?),
-        ]
-        .map(|(name, bytes)| StorageFile {
-            path: format!("{LIBRARY_DIR}/{name}"),
-            bytes,
-        })
-        .into_iter()
-        .collect::<Vec<_>>();
+        if keep.history {
+            let mut history = Vec::new();
+            for entry in self.history(HISTORY_KEEP_ENTRIES)?.iter().rev() {
+                serde_json::to_writer(&mut history, entry)?;
+                history.push(b'\n');
+            }
+            add("history.jsonl", history);
+        }
+        if keep.downloads {
+            add("downloads.json", serde_json::to_vec(&self.downloads()?)?);
+        }
         if !sites.local_storage.is_empty() {
             let bytes = serde_json::to_vec(&sites.local_storage)?;
             ensure!(
@@ -515,7 +586,7 @@ impl Profile {
         export_snapshot(
             &serde_json::to_vec(&settings)?,
             &serde_json::to_vec(session)?,
-            &sites.cookies,
+            if keep.cookies { &sites.cookies } else { &[] },
             &storage,
             password,
             version,
@@ -892,6 +963,9 @@ impl Profile {
         }
         match options.tabs {
             TabImport::Keep => {}
+            // Files written without the tabs category carry an empty session
+            // for version 1 readers. Preserve the destination's open windows.
+            _ if session.windows.is_empty() => {}
             TabImport::Replace => write(&tx, "session", &session)?,
             TabImport::Append => {
                 let mut merged = self.session()?.unwrap_or_else(|| Session {
@@ -944,6 +1018,112 @@ fn write_bookmarks(db: &Connection, bookmarks: &Bookmarks) -> Result<()> {
 }
 
 #[test]
+fn exit_selection_survives_reopen_and_shrinks_both_archives() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Profile::open(dir.path()).unwrap();
+    let mut keep = db.keep_on_exit().unwrap();
+    assert!(keep.history && keep.bookmarks && keep.passwords && keep.cookies);
+    let session = Session {
+        version: Session::VERSION,
+        windows: vec![bun_core::session::SessionWindow {
+            tabs: vec![bun_core::session::SessionTab {
+                url: "https://session.test/".into(),
+                title: "Test".into(),
+            }],
+            ..Default::default()
+        }],
+    };
+    db.save_session(&session).unwrap();
+    db.save_downloads(&Downloads::default()).unwrap();
+    let mut marks = Bookmarks::default();
+    for i in 0..100 {
+        marks.add(format!("https://example.test/{i}"), "Example", i);
+    }
+    db.save_bookmarks(&marks).unwrap();
+    db.save_icon("https://example.test/0", "data:image/png;base64,AAAA")
+        .unwrap();
+    db.visit(&HistoryEntry {
+        url: "https://seen.test/".into(),
+        title: "Seen".into(),
+        visited_at: 1,
+    })
+    .unwrap();
+    let sites = SiteData {
+        cookies: vec![bun_transfer::StoredCookie {
+            name: "test".into(),
+            value: "fixture".into(),
+            domain: "seen.test".into(),
+            path: "/".into(),
+            secure: true,
+            httponly: true,
+            expires: None,
+            same_site: None,
+        }],
+        ..Default::default()
+    };
+    let export = |full| {
+        db.export_with_sites(&session, full, Some("fixture"), &sites)
+            .unwrap()
+    };
+    let original_key = export(false);
+    let original = export(true);
+    keep.bookmarks = false;
+    keep.cookies = false;
+    keep.tabs = false;
+    keep.downloads = false;
+    db.put("keep_on_exit", &keep).unwrap();
+    let key = export(false);
+    let archive = export(true);
+    assert!(key.len() < original_key.len() && archive.len() < original.len());
+    let contents = bun_transfer::read_snapshot(&archive, Some("fixture")).unwrap();
+    assert!(contents.cookies.is_empty() && contents.session.windows.is_empty());
+    assert_eq!(contents.storage.len(), 1);
+    assert_eq!(contents.storage[0].path, "Bun Library/history.jsonl");
+    assert!(bun_transfer::read_key(&key).unwrap().bookmarks.is_none());
+    let backup = db
+        .backup_before_import(&session, &sites, "fixture")
+        .unwrap();
+    let recovery =
+        PreparedImport::read(&std::fs::read(backup.path()).unwrap(), Some("fixture")).unwrap();
+    assert!(recovery.sites.cookies.is_empty() && recovery.session.windows.is_empty());
+    assert!(recovery.bookmarks.is_none() && !recovery.has_downloads());
+    assert!(recovery.has_history());
+    // Missing categories should leave existing data alone, even on restore.
+    db.import_bundle(&archive, Some("fixture")).unwrap();
+    assert_eq!(db.session().unwrap(), Some(session.clone()));
+    assert_eq!(db.bookmarks().unwrap().items.len(), 100);
+    db.db
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    let before = db.path().metadata().unwrap().len();
+    db.clear_unchecked(keep).unwrap();
+    assert!(db.path().metadata().unwrap().len() < before);
+    assert!(db.get::<Downloads>("downloads").unwrap().is_none());
+    drop(db);
+    let db = Profile::open(dir.path()).unwrap();
+    assert_eq!(db.keep_on_exit().unwrap(), keep);
+    assert!(db.session().unwrap().is_none());
+    assert!(db.bookmarks().unwrap().items.is_empty());
+    assert_eq!(db.history(5).unwrap().len(), 1);
+    assert_eq!(
+        db.db
+            .query_row("SELECT count(*) FROM icons", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    db.import_bundle(&original, Some("fixture")).unwrap();
+    assert_eq!(db.keep_on_exit().unwrap(), keep);
+    assert_eq!(db.bookmarks().unwrap().items.len(), 100);
+    db.clear_unchecked(KeepOnExit {
+        history: false,
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(db.history(5).unwrap().is_empty());
+    assert_eq!(db.bookmarks().unwrap().items.len(), 100);
+}
+
+#[test]
 fn history_title_updates_only_write_changes_to_the_latest_visit() {
     let root = tempfile::tempdir().unwrap();
     let profile = Profile::open(root.path()).unwrap();
@@ -965,6 +1145,17 @@ fn history_title_updates_only_write_changes_to_the_latest_visit() {
     let visits = profile.history(2).unwrap();
     assert_eq!(visits[0].title, "New title");
     assert_eq!(visits[1].title, "First");
+}
+
+pub(crate) fn compact(db: &Connection) -> Result<()> {
+    // Secure deletion is enabled on both databases. Rebuild only if the
+    // transaction actually released pages, then truncate the old WAL.
+    if db.query_row("PRAGMA freelist_count", [], |r| r.get::<_, i64>(0))? > 0 {
+        db.execute_batch("VACUUM")?;
+    }
+    let busy: i32 = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+    ensure!(busy == 0, "profile checkpoint busy");
+    Ok(())
 }
 
 fn write(db: &Connection, key: &str, value: &impl Serialize) -> Result<()> {

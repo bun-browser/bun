@@ -259,13 +259,19 @@ Neither `.bun` format contains `vault.sqlite3`, password keys or disposable
 tabs. A filesystem copy of the complete profile does include the encrypted
 vault. Restoring it may require the original OS account and keyring.
 
+**Privacy & Security → Keep on exit** also filters new keys, snapshots and
+pre-import recovery copies. An unchecked category cannot be recovered from
+these copies. When the archive omits tabs, bookmarks, history or download
+records, the recipient keeps those parts of the current profile. The local
+choice of what to delete on exit stays in `bun.sqlite3` across imports.
+
 - A **settings key** is unencrypted. The preview shows its filename, creation
   time, version, layout, tab count, paused sites and bookmark availability.
   Choose whether to apply settings, replace bookmarks and open tabs. Tabs
   can be added to the current session or replace it. Saving and applying a key
   leave the current process running.
-- A **full snapshot** includes settings, windows, bookmarks, recent history,
-  download records, accessible cookies and `localStorage` from live top-level
+- By default, a **full snapshot** includes settings, windows, bookmarks, recent
+  history, download records, accessible cookies and `localStorage` from live top-level
   origins. Export needs a nonempty password. The payload uses Argon2id and
   XChaCha20-Poly1305. The outer manifest is readable. The UI limits transfers to
   128 MiB, 16 windows and 500 tabs per window. Imported download records do
@@ -313,8 +319,9 @@ vault. Restoring it may require the original OS account and keyring.
   rejections and retries only those cookies on the next new view. It writes
   storage after load, only to the matching origin. Reload if the site read its
   storage during startup or a write failed. Until the engine confirms a write,
-  the pending data stays in memory and is included in subsequent snapshots,
-  even for sleeping tabs. Desktop snapshot restarts carry those values over
+  the pending data stays in memory, even for sleeping tabs. Subsequent
+  snapshots include pending cookies only when **Keep on exit → Cookies** is
+  checked. Desktop snapshot restarts carry the captured values over
   the private pipe. A normal exit or a new import clears the pending data.
   Existing unrelated site data is preserved.
 

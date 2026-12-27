@@ -4,3 +4,6 @@
 *.ico binary
 *.png binary
 *.woff2 binary
+
+# Preserve the CRLF records written by Zen's CSV exporter.
+crates/browser/tests/fixtures/zen.csv -text whitespace=cr-at-eol
