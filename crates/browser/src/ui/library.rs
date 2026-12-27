@@ -26,6 +26,12 @@ fn suggested_name(hint: &Path) -> String {
 }
 
 impl State {
+    fn move_bookmark(&mut self, id: u64, target: u64) {
+        if self.bookmarks.move_to(id, target) {
+            self.bookmarks_changed();
+        }
+    }
+
     fn rename_bookmark(&mut self, id: u64, name: &str) {
         if self.bookmarks.rename(id, name.trim()) {
             self.bookmarks_changed();
@@ -174,14 +180,68 @@ pub(super) fn Bookmarks() -> Element {
     let mut state = use_context::<Signal<State>>();
     let mut panel = use_signal(|| None::<Rc<MountedData>>);
     let mut tiles = use_signal(HashMap::<u64, Rc<MountedData>>::new);
+    let focus_tile = use_callback(move |id| {
+        if let Some(node) = tiles.peek().get(&id) {
+            menu::focus(node.clone());
+        }
+    });
     let menu = menu::use_menu_focus();
     let mut context = use_signal(|| None::<(u64, i32, i32)>);
     let mut rename = use_signal(|| None::<u64>);
     let mut name = use_signal(String::new);
+    let mut source = use_signal(|| None::<u64>);
+    let mut target = use_signal(|| None::<u64>);
+    let mut over = move |e: DragEvent, id| {
+        if let Some(from) = source() {
+            e.prevent_default();
+            e.stop_propagation();
+            let next = (from != id).then_some(id);
+            if target() != next {
+                target.set(next);
+            }
+        }
+    };
+    let mut drop_on = move |e: DragEvent, id| {
+        e.prevent_default();
+        e.stop_propagation();
+        target.set(None);
+        if let Some(from) = source.take() {
+            state.write().move_bookmark(from, id);
+        }
+    };
     let ui = state.read();
     let l = ui.lang;
-    let mut list: Vec<_> = ui.bookmarks.items.iter().collect();
-    list.sort_by_key(|mark| std::cmp::Reverse(mark.created_at));
+    let mut move_by_key = move |e: KeyboardEvent, id, index: usize| {
+        if !e.modifiers().ctrl() {
+            return;
+        }
+        let forward = if l.rtl() { -1 } else { 1 };
+        let step = match e.key() {
+            Key::ArrowLeft => -forward,
+            Key::ArrowRight => forward,
+            Key::ArrowUp => -3,
+            Key::ArrowDown => 3,
+            _ => return,
+        };
+        e.prevent_default();
+        e.stop_propagation();
+        let Some(next) = index.checked_add_signed(step) else {
+            return;
+        };
+        let to = state
+            .peek()
+            .bookmarks
+            .display_order()
+            .nth(next)
+            .map(|m| m.id);
+        if let Some(to) = to {
+            state.write().move_bookmark(id, to);
+            // Moving a focused DOM node detaches it. Restore focus after the move.
+            dioxus::dioxus_core::queue_effect(move || focus_tile.call(id));
+        }
+    };
+    let list = ui.bookmarks.display_order();
+    let last = ui.bookmarks.display_order().next_back().map(|m| m.id);
     let active = &ui.tabs.active().url;
     let disposable = ui.tabs.is_disposable(ui.tabs.active().id);
     let saved = !disposable && ui.bookmarks.contains(active);
@@ -197,11 +257,13 @@ pub(super) fn Bookmarks() -> Element {
                 button {class:"bm-add",disabled:disposable||internal(active),title:l.t("Add or remove the current page"),aria_label:l.t("Add or remove the current page"),
                     onclick:move |_|state.write().bookmark(),Icon {name:action}}
             }
-            if list.is_empty(){
-                div {class:"bm-empty",p {"{l.t(\"No bookmarks yet\")}"}span {"{l.t(\"Press ★ in the toolbar or + above to save the current page.\")}"}}
-            }else{
-                div {class:"bm-grid",role:"list",
-                    for mark in list {
+            if let Some(last)=last {
+                div {class:"bm-grid",class:if source().is_some() {"moving"},role:"list",
+                    // Dropping in the unused part of the last row moves to the end.
+                    ondragover:move |e|over(e,last),
+                    ondrop:move |e|drop_on(e,last),
+                    ondragleave:move |_|if target().is_some(){target.set(None);},
+                    for (index,mark) in list.enumerate() {
                         {
                             let id=mark.id;
                             let hue=mark.url.encode_utf16().fold(0u32,|h,b|h.wrapping_mul(31).wrapping_add(b.into()))%360;
@@ -211,7 +273,7 @@ pub(super) fn Bookmarks() -> Element {
                             let url=mark.url.clone();
                             let icon=mark.icon.as_deref().filter(|s|s.starts_with("data:image/png;base64,")&&s.len()<131072);
                             let symbol=rsx! {span {class:"bm-icon",class:if icon.is_some() {"has-icon"},style:"--tile-hue:{hue}",
-                                if let Some(src)=icon {img {src:"{src}",alt:""}}else{span {class:"bm-letter","{letter}"}}
+                                if let Some(src)=icon {img {src:"{src}",alt:"",draggable:"false"}}else{span {class:"bm-letter","{letter}"}}
                             }};
                             rsx!{
                                 div {class:"bm-cell",key:"{id}",role:"listitem",
@@ -233,7 +295,15 @@ pub(super) fn Bookmarks() -> Element {
                                             }
                                         }
                                     }else {
-                                        button {class:"bm-tile",title:"{mark.title} · {mark.url}",
+                                        button {class:"bm-tile",title:"{mark.title} · {mark.url}",draggable:"true",
+                                            class:if source()==Some(id) {"dragging"},
+                                            class:if target()==Some(id) {"drop-target"},
+                                            ondragstart:move |_|{context.set(None);source.set(Some(id));},
+                                            ondragover:move |e|over(e,id),
+                                            ondrop:move |e|drop_on(e,id),
+                                            ondragend:move |_|{source.set(None);target.set(None);},
+                                            "aria-keyshortcuts":"Control+ArrowLeft Control+ArrowRight Control+ArrowUp Control+ArrowDown",
+                                            onkeydown:move |e|move_by_key(e,id,index),
                                             onmounted:move |e|{tiles.write().insert(id,e.data());},
                                             onclick:move |_|state.read().act(Action::NewTab(Some(url.clone()))),
                                             oncontextmenu:move |e|{
@@ -263,6 +333,8 @@ pub(super) fn Bookmarks() -> Element {
                         }
                     }
                 }
+            }else{
+                div {class:"bm-empty",p {"{l.t(\"No bookmarks yet\")}"}span {"{l.t(\"Press ★ in the toolbar or + above to save the current page.\")}"}}
             }
             if let Some((id,x,y))=context(){
                 div {class:"bm-context",key:"{id}",role:"menu",left:"{x}px",top:"{y}px",
@@ -270,7 +342,7 @@ pub(super) fn Bookmarks() -> Element {
                         e.prevent_default();
                         e.stop_propagation();
                         context.set(None);
-                        if let Some(tile)=tiles.read().get(&id){menu::focus(tile.clone());}
+                        focus_tile.call(id);
                     },
                     button {class:"bm-context-item",role:"menuitem",onmounted:move |e|menu.mount(0,e),onkeydown:move |e|menu.key(0,e),onclick:move |_|{
                         if let Some(mark)=state.read().bookmarks.items.iter().find(|m|m.id==id){name.set(mark.title.clone());rename.set(Some(id));}

@@ -2281,7 +2281,7 @@ pub(super) const STYLE: &str = sheet! {
     ".split-handle.closing .split-grip" => {
         "background-color": "color-mix(in srgb, var(--danger) 30%, transparent)",
     }
-    ".tab.dragging" => {
+    ".tab.dragging, .bm-tile.dragging" => {
         "opacity": "0.45",
     }
     ".tab.split-primary" => {
@@ -3649,6 +3649,20 @@ pub(super) const STYLE: &str = sheet! {
     }
     ".bm-tile:focus-visible" => {
         "box-shadow": "inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent)",
+    }
+    ".bm-grid.moving .bm-tile" => {
+        "position": "relative",
+    }
+    // Include half the grid gap on each side so adjacent drop targets meet.
+    ".bm-grid.moving .bm-tile::after" => {
+        "content": "''",
+        "position": "absolute",
+        "inset": "-4px -3px",
+    }
+    ".bm-tile.drop-target" => {
+        "outline": "2px dashed var(--accent)",
+        "outline-offset": "-2px",
+        "background": "var(--accent-soft)",
     }
     ".bm-icon" => {
         "display": "grid",
