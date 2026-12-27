@@ -1,7 +1,7 @@
 {
-  "version": "2.2.1",
-  "url": "https://github.com/bun-browser/bun/releases/download/v2.2.1/BunSetup-2.2.1-linux-x86_64.run",
-  "sha256": "df73bb686b8c62581d2ff34739f8ecee489e1938927a938df0a1a25051f05c43",
-  "size": 22129184,
-  "notes": "Bun Browser 2.2.1 - Linux x64. Requires GTK 3 and WebKitGTK 4.1. Tabs with active downloads stay open. Idle tabs release memory sooner. History loads in batches. Save your work and finish downloads before updating."
+  "version": "2.3.0",
+  "url": "https://github.com/bun-browser/bun/releases/download/v2.3.0/BunSetup-2.3.0-linux-x86_64.run",
+  "sha256": "c4626980573d5bcc2f890399fd948ee05b16fbe0551e63de35e87a25e7600019",
+  "size": 22401248,
+  "notes": "Bun Browser 2.3.0 - Linux x64. Requires GTK 3 and WebKitGTK 4.1. Both split pages stay visible as you resize. Preview bookmarks on hover and import browser CSV passwords locally. Keep on exit saves all categories by default. Unchecked categories are deleted on exit and omitted from new backups. Save your work and finish downloads before updating."
 }

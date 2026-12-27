@@ -1,0 +1,7 @@
+{
+  "version": "2.3.0",
+  "url": "https://github.com/bun-browser/bun/releases/download/v2.3.0/BunSetup-2.3.0.exe",
+  "sha256": "cbe6137da86b57122dfefc970c34775ef32c22a827d80dcb2ce21cb6629e38fa",
+  "size": 9237761,
+  "notes": "Bun Browser 2.3.0 - Windows x64. Setup requires Microsoft Edge WebView2 Runtime. Both split pages stay visible as you resize. Preview bookmarks on hover and import browser CSV passwords locally. Keep on exit saves all categories by default. Unchecked categories are deleted on exit and omitted from new backups. Save your work and finish downloads before updating."
+}
