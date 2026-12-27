@@ -421,7 +421,7 @@
   "docs.intro": "Everything you need to know about Bun: layouts, privacy, Shield, extensions, backups and known limitations.",
   "docs.language.p1": "Bun is translated into 30 languages. Choose System default or a language in Settings → General → Language; Arabic, Urdu and Persian switch the interface to right-to-left. Keyboard navigation, focus states and reduced-motion preferences are respected.",
   "docs.language.title": "Language and accessibility",
-  "docs.library.p1": "Click the star in the toolbar to save a page. Open bookmarks (Ctrl+B) and drag a tile to its new position, or focus it with Tab and press Ctrl and an arrow key. Bun saves the order in your profile. New bookmarks appear first. Scroll down to see more than nine bookmarks. Right-click a tile to rename or delete it.",
+  "docs.library.p1": "Click the star in the toolbar to save a page. Open bookmarks (Ctrl+B) and drag a tile to its new position, or focus it with Tab and press Ctrl and an arrow key. Your bookmark order is saved in your profile. New bookmarks appear first. Scroll down to see more than nine bookmarks. Right-click a tile to rename or delete it.",
   "docs.library.p2": "History groups visits by day. You can search or clear it. For downloads from web pages, Windows supports pause, resume and cancel. Linux supports cancellation only. By default, Bun asks where to save each file.",
   "docs.library.title": "Bookmarks, History & Downloads",
   "docs.privacy.p2": "Start Bun with --ephemeral (or --private) to use a temporary profile that is deleted on exit; extensions are disabled in ephemeral sessions and full snapshots cannot be exported or imported.",
