@@ -1,7 +1,7 @@
 {
-  "version": "2.3.1",
-  "url": "https://github.com/bun-browser/bun/releases/download/v2.3.1/BunSetup-2.3.1-linux-x86_64.run",
-  "sha256": "f415b3a5e6b3a12f220961d11b0578f6925a95500196fb02606978b069cbdb2f",
-  "size": 22421472,
-  "notes": "Bun Browser 2.3.1 - Linux x64. Requires GTK 3 and WebKitGTK 4.1. Drag bookmarks to rearrange them, or focus a tile and press Ctrl + an arrow key. Your bookmark order is saved in your profile. Save your work and finish downloads before updating."
+  "version": "2.3.2",
+  "url": "https://github.com/bun-browser/bun/releases/download/v2.3.2/BunSetup-2.3.2-linux-x86_64.run",
+  "sha256": "29dbeebbaae9131dced254aa718a3256ae78f98e24fcb99c863c6422a8fef0cb",
+  "size": 22425824,
+  "notes": "Bun Browser 2.3.2 - Linux x64. Requires GTK 3 and WebKitGTK 4.1. Scroll through open tabs with the wheel or the arrow buttons. The active tab stays in view when you open or switch tabs. Save your work and finish downloads before updating."
 }
