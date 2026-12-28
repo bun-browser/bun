@@ -1,13 +1,13 @@
-# Bun Browser 2.3.1: установка и обновление
+# Bun Browser 2.3.2: установка и обновление
 
 ## Windows 10 и 11 x64
 
-Сохраните [Bun-2.3.1.exe](https://github.com/bun-browser/bun/releases/download/v2.3.1/Bun-2.3.1.exe)
+Сохраните [Bun-2.3.2.exe](https://github.com/bun-browser/bun/releases/download/v2.3.2/Bun-2.3.2.exe)
 в папке с правом записи и откройте его. Первый запуск занимает больше времени:
 Bun распаковывает собственный движок. Системный WebView2 не требуется.
 
 Чтобы добавить Bun в меню «Пуск», запустите
-[BunSetup-2.3.1.exe](https://github.com/bun-browser/bun/releases/download/v2.3.1/BunSetup-2.3.1.exe).
+[BunSetup-2.3.2.exe](https://github.com/bun-browser/bun/releases/download/v2.3.2/BunSetup-2.3.2.exe).
 Лёгкий установщик содержит браузер для текущего пользователя. Этому варианту
 нужен [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 
@@ -35,24 +35,24 @@ Bun распаковывает собственный движок. Систем
 каждой попытки.
 
 При ручной установке сравните SHA-256 скачанного файла со строкой для вашего
-пакета в [SHA256SUMS](https://github.com/bun-browser/bun/releases/download/v2.3.1/SHA256SUMS).
+пакета в [SHA256SUMS](https://github.com/bun-browser/bun/releases/download/v2.3.2/SHA256SUMS).
 
 ## Linux x64
 
 Нужны [WebKitGTK 4.1 и GTK 3](DEVELOPMENT.md#prerequisites).
 Для установки в домашнюю папку с автообновлением скачайте
-[BunSetup-2.3.1-linux-x86_64.run](https://github.com/bun-browser/bun/releases/download/v2.3.1/BunSetup-2.3.1-linux-x86_64.run).
+[BunSetup-2.3.2-linux-x86_64.run](https://github.com/bun-browser/bun/releases/download/v2.3.2/BunSetup-2.3.2-linux-x86_64.run).
 
 ```sh
-chmod +x BunSetup-2.3.1-linux-x86_64.run
-./BunSetup-2.3.1-linux-x86_64.run
+chmod +x BunSetup-2.3.2-linux-x86_64.run
+./BunSetup-2.3.2-linux-x86_64.run
 ```
 
-Для [DEB](https://github.com/bun-browser/bun/releases/download/v2.3.1/bun_2.3.1_amd64.deb)
-используйте `sudo apt install ./bun_2.3.1_amd64.deb`, для
-[RPM](https://github.com/bun-browser/bun/releases/download/v2.3.1/bun-2.3.1-1.x86_64.rpm)
-— `sudo dnf install ./bun-2.3.1-1.x86_64.rpm`. Для
-[AppImage](https://github.com/bun-browser/bun/releases/download/v2.3.1/Bun-2.3.1-x86_64.AppImage)
+Для [DEB](https://github.com/bun-browser/bun/releases/download/v2.3.2/bun_2.3.2_amd64.deb)
+используйте `sudo apt install ./bun_2.3.2_amd64.deb`, для
+[RPM](https://github.com/bun-browser/bun/releases/download/v2.3.2/bun-2.3.2-1.x86_64.rpm)
+— `sudo dnf install ./bun-2.3.2-1.x86_64.rpm`. Для
+[AppImage](https://github.com/bun-browser/bun/releases/download/v2.3.2/Bun-2.3.2-x86_64.AppImage)
 разрешите выполнение файла в свойствах. Обновляйте эти варианты пакетом того же формата.
 
 ## Ссылки из других приложений
@@ -62,6 +62,12 @@ chmod +x BunSetup-2.3.1-linux-x86_64.run
 Ссылки, которые другие приложения передают системе, откроются в новой вкладке
 последнего активного окна основного профиля. Если Bun закрыт, он восстановит
 сеанс и откроет ссылку. Приватные окна и сеансы MCP остаются отдельно.
+
+## Прокрутка вкладок
+
+Если вкладки не помещаются в окне, наведите на них указатель и прокрутите
+колёсико мыши. На верхней панели можно также нажать стрелки по краям.
+Чтобы переключаться между вкладками, используйте `Ctrl+Tab` и `Ctrl+Shift+Tab`.
 
 ## Порядок закладок
 

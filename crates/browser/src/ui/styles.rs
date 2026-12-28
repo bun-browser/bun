@@ -334,6 +334,24 @@ pub(super) const STYLE: &str = sheet! {
     ".shell.top .new-tab span, .shell.top .new-tab kbd, .shell.top .section-label, .shell.top .sidebar-spacer" => {
         "display": "none",
     }
+    ".shell.top .tab-strip" => {
+        "flex": "1",
+        // Showing the scroll buttons must not resize the strip and undo a scroll.
+        "height": "100%",
+        "min-width": "0",
+        "min-height": "0",
+        "flex-direction": "row",
+        "align-items": "center",
+    }
+    ".tab-strip > .nav-btn" => {
+        "display": "none",
+        "flex": "none",
+        "width": "26px",
+        "height": "calc(var(--tab-h) - 6px)",
+    }
+    ".shell.top .tab-strip[data-overflow] > .nav-btn" => {
+        "display": "grid",
+    }
     ".shell.top .tabs" => {
         "flex-direction": "row",
         "align-items": "center",
@@ -342,6 +360,7 @@ pub(super) const STYLE: &str = sheet! {
         "min-width": "0",
         "min-height": "0",
         "padding": "0 2px",
+        "scroll-padding-inline": "2px",
         "overflow-x": "auto",
         "overflow-y": "hidden",
         "scrollbar-width": "none",
@@ -452,6 +471,7 @@ pub(super) const STYLE: &str = sheet! {
         "display": "flex",
         "flex-direction": "column",
         "min-width": "0",
+        "min-height": "0",
         "background": "var(--sidebar-grad)",
         "border-right": "1px solid var(--border)",
     }
@@ -530,6 +550,18 @@ pub(super) const STYLE: &str = sheet! {
         "text-transform": "uppercase",
         "color": "var(--muted)",
     }
+    ".tab-strip" => {
+        "display": "flex",
+        "flex-direction": "column",
+        "min-height": "60px",
+    }
+    // Keep the entire scrollbar clear of the 8px sidebar resize handle.
+    ".shell.side-left .tab-strip" => {
+        "padding-inline-end": "8px",
+    }
+    ".shell.side-left .tabs" => {
+        "padding-inline-end": "0",
+    }
     ".tabs" => {
         "display": "flex",
         "flex-direction": "column",
@@ -537,6 +569,8 @@ pub(super) const STYLE: &str = sheet! {
         "padding": "0 8px",
         "min-height": "60px",
         "overflow-y": "auto",
+        "scrollbar-width": "thin",
+        "scrollbar-color": "color-mix(in srgb, var(--text) 28%, transparent) transparent",
     }
     ".tab" => {
         "position": "relative",

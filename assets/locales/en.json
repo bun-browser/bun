@@ -451,7 +451,7 @@
   "docs.shortcutsMore": "More shortcuts",
   "docs.support.p1": "The soft red heart next to bookmarks opens a support page with Bitcoin, Ethereum and USDT QR codes and addresses. Use Copy address for the exact address. You can hide the heart at any time with the Show support button toggle in Settings → Appearance → Interface. Send USDT only via BNB Smart Chain (BEP-20).",
   "docs.support.title": "Support Bun",
-  "docs.tabs.p1": "Settings → Appearance → Sidebar position switches between classic top tabs, a left sidebar and a right sidebar. Drag tabs to reorder them, or drag a tab onto the left or right edge of another tab to open both in a split view.",
+  "docs.tabs.p1": "Choose top, left or right tabs in Settings → Appearance → Sidebar position. When tabs no longer fit, scroll over them with the mouse wheel. For top tabs, you can also click the arrows at either end. Drag tabs to reorder them, or drag a tab onto the left or right edge of another tab to open both in a split view.",
   "docs.tabs.p2": "Drag the separator between split panes to resize them; double-click it for 50/50. Drag it to the edge or drop a split tab on the tab strip to close the split. Idle tabs may be unloaded to save memory and reload when you return.",
   "docs.tabs.p3": "The sidebar width can be dragged from its inner edge and reset by double-clicking that edge. The sidebar can also host the Shield widget.",
   "docs.tabs.title": "Tabs, layouts and split view",
