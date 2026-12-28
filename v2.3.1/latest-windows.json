@@ -1,0 +1,7 @@
+{
+  "version": "2.3.1",
+  "url": "https://github.com/bun-browser/bun/releases/download/v2.3.1/BunSetup-2.3.1.exe",
+  "sha256": "d0f6e70b14354dad00e84534164ce2771472cf2a503cdf06a2c5297eb1b408f3",
+  "size": 9242198,
+  "notes": "Bun Browser 2.3.1 - Windows x64. Setup requires Microsoft Edge WebView2 Runtime. Drag bookmarks to rearrange them, or focus a tile and press Ctrl + an arrow key. Your bookmark order is saved in your profile. Save your work and finish downloads before updating."
+}
