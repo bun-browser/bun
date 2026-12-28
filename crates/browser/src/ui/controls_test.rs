@@ -545,6 +545,9 @@ fn check_page_corners(state: Signal<State>) {
             let mut client = RECT::default();
             GetClientRect(child, &mut client).unwrap();
             assert_eq!(client.bottom, page.h);
+            if !split {
+                assert_eq!(client.right, page.w);
+            }
             let clip = CreateRectRgn(0, 0, 0, 0);
             assert!(!clip.is_invalid());
             let clipped = GetWindowRgn(child, clip) != RGN_ERROR;
@@ -560,6 +563,33 @@ fn check_page_corners(state: Signal<State>) {
             assert_eq!(corners[usize::from(!right)], [false; 2], "split divider");
         }
     }
+}
+
+#[cfg(windows)]
+async fn maximize_page(state: Signal<State>, window: &DesktopContext) {
+    let original = state.read().page_viewport();
+    let view = state.read().tabs.active_view();
+    for selector in [".tabs", ".toolbar", ".brand-row", ".window-controls"] {
+        let maximized = window.is_maximized();
+        until(
+            window,
+            &format!(
+                "(q('{selector}').dispatchEvent(new MouseEvent('dblclick',{{bubbles:true}})),true)"
+            ),
+        )
+        .await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while window.is_maximized() == maximized {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("double-click on {selector} did not toggle maximize"));
+        // Check the actual child HWND before another action can repair its bounds.
+        check_page_corners(state);
+    }
+    assert_eq!(state.read().page_viewport(), original);
+    assert_eq!(state.read().tabs.active_view(), view);
 }
 
 #[cfg(windows)]
@@ -923,6 +953,21 @@ async fn menu_over_page(state: Signal<State>, window: &DesktopContext) {
     let view = state.read().tabs.active_view().unwrap();
     let geometry = "[innerWidth,innerHeight,devicePixelRatio,scrollX,scrollY]";
     let before = evaluate(state, geometry).await;
+    // Record presentations independently of the image load handlers. Check
+    // both panes as soon as the last native child has been hidden.
+    #[cfg(windows)]
+    let paints = document::eval(
+        r#"
+        const seen = new WeakSet();
+        const observer = new PerformanceObserver(entries => {
+            for (const entry of entries.getEntries()) if (entry.element) seen.add(entry.element);
+        });
+        observer.observe({type:'element'});
+        await dioxus.recv();
+        observer.disconnect();
+        return [...document.querySelectorAll('.page-preview')].every(img => seen.has(img));
+        "#,
+    );
     click(window, "button[aria-label='Menu']").await;
     until(
         window,
@@ -940,6 +985,11 @@ async fn menu_over_page(state: Signal<State>, window: &DesktopContext) {
     })
     .await
     .expect("menu is still behind a native page");
+    #[cfg(windows)]
+    {
+        paints.send(true).unwrap();
+        assert!(paints.join::<bool>().await.unwrap(), "unpainted preview");
+    }
     click(window, ".popup-layer").await;
     until(window, "!q('.menu') && !q('.page-preview')").await;
     assert_eq!(state.read().tabs.active_view(), Some(view));
@@ -1930,6 +1980,8 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     .await;
     sidebar_controls(state, &win).await;
     #[cfg(windows)]
+    maximize_page(state, &win).await;
+    #[cfg(windows)]
     page_fullscreen(state, &win).await;
     isolated_tabs(state, &url).await;
     menu_over_page(state, &win).await;
@@ -1972,6 +2024,13 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     )
     .await;
     click(&win, "button[title='Remove bookmark']").await;
+    click(&win, ".bookmarks-corner-btn").await;
+    until(
+        &win,
+        "q('.bm-empty span') && all('.bm-empty span,.bm-panel').every(e=>e.clientWidth>0 && e.scrollWidth<=e.clientWidth)",
+    )
+    .await;
+    click(&win, ".popup-layer").await;
     click(&win, "button[aria-label='Bookmark this page']").await;
     until(&win,"(q('.bookmarks-corner-btn').dispatchEvent(new PointerEvent('pointerenter',{pointerType:'mouse'})),true)").await;
     until(&win, "q('.bm-panel')").await;
