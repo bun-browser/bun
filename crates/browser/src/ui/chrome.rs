@@ -300,8 +300,50 @@ impl DropZone {
     }
 }
 
+// Keep wheel handling synchronous in the shell WebView. A round trip through
+// Rust for each tick would race the native scroll and lose trackpad deltas.
+const TAB_SCROLL: &str = r#"(() => {
+    const tabs = document.querySelector('.tabs');
+    const strip = tabs.parentElement;
+    const back = strip.querySelector('.tab-scroll-back');
+    const forward = strip.querySelector('.tab-scroll-forward');
+    const horizontal = () => tabs.getAttribute('aria-orientation') === 'horizontal';
+    const direction = () => tabs.dir === 'rtl' ? -1 : 1;
+    function edges() {
+        const offset = Math.abs(tabs.scrollLeft);
+        back.disabled = offset <= 1;
+        forward.disabled = offset + tabs.clientWidth >= tabs.scrollWidth - 1;
+    }
+    function layout(reveal) {
+        // Compare with the full width, including any space used by the arrows.
+        strip.toggleAttribute('data-overflow', horizontal() && tabs.scrollWidth > strip.clientWidth);
+        if (reveal) tabs.querySelector('.active')?.scrollIntoView({block:'nearest', inline:'nearest'});
+        edges();
+    }
+    function page(step) {
+        const width = tabs.firstElementChild.offsetWidth;
+        tabs.scrollLeft += step * direction() * Math.max(width, tabs.clientWidth - width);
+    }
+    back.addEventListener('click', () => page(-1));
+    forward.addEventListener('click', () => page(1));
+    tabs.addEventListener('scroll', edges);
+    strip.addEventListener('wheel', e => {
+        if (!horizontal() || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey ||
+            Math.abs(e.deltaX) >= Math.abs(e.deltaY) || tabs.scrollWidth <= tabs.clientWidth) return;
+        e.preventDefault();
+        const unit = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? tabs.clientWidth : 1;
+        tabs.scrollLeft += direction() * e.deltaY * unit;
+    }, {passive:false});
+    new ResizeObserver(() => layout(true)).observe(strip);
+    // Closing a background tab should leave the user where they scrolled.
+    new MutationObserver(changes => layout(changes.some(c => c.type === 'attributes'))).observe(tabs, {
+        childList:true, attributes:true, attributeFilter:['data-active','aria-orientation','dir']
+    });
+    layout(true);
+})()"#;
+
 #[component]
-fn Sidebar() -> Element {
+fn TabStrip() -> Element {
     let mut state = use_context::<Signal<State>>();
     let mover = use_context::<WindowDrag>();
     let mut source = use_signal(|| None::<TabId>);
@@ -313,6 +355,14 @@ fn Sidebar() -> Element {
     let prefs = &ui.settings.ui;
     let l = ui.lang;
     let top = prefs.sidebar_side == SidebarSide::Top;
+    let active = ui.tabs.active().id;
+    let back = format!("{}: {}", l.t("Tabs"), l.t("Back"));
+    let forward = format!("{}: {}", l.t("Tabs"), l.t("Forward"));
+    let (back_icon, forward_icon) = if l.rtl() {
+        ("forward", "back")
+    } else {
+        ("back", "forward")
+    };
     let count = ui.tabs.all().count().max(1) as f64;
     let tab_width = if top {
         // The row has two 2px insets and a 3px gap between each pair.
@@ -321,21 +371,16 @@ fn Sidebar() -> Element {
         f64::from(prefs.sidebar_width) - 16.
     };
     rsx! {
-        aside {class:"sidebar",
-            div {class:"brand-row", onmousedown:move |e|mover.start(e),ondoubleclick:move |_|state.read().window.toggle_maximized(),
-                div {class:"brand",
-                    img {class:"brand-icon",src:theme::ICON.as_str(),alt:"",draggable:"false"}
-                    span {class:"brand-name","Bun"}
-                    if ui.desktop.ephemeral {span {class:"ephemeral-pill",
-                        title:if ui.desktop.db.is_isolated() {l.t("Private pages require Tor. Sites may still identify you.")} else {""},
-                        "{l.t(\"Ephemeral\")}" if ui.desktop.db.is_isolated() {" · Tor"}
-                    }}
-                }
+        div {class:"tab-strip",
+            button {class:"nav-btn tab-scroll-back",title:"{back}",aria_label:"{back}",
+                Icon {name:back_icon}
             }
-            if prefs.show_new_tab_button && (top || !prefs.new_tab_button_bottom) {NewTab {bottom:false}}
-            div {class:"section-label","{l.t(\"Tabs\")}"}
             div {class:"tabs",class:if strip_drop() {"strip-drop"},role:"tablist",aria_label:l.t("Open tabs"),
-                onmounted:move |e|strip.set(Some(e.data())),
+                aria_orientation:if top {"horizontal"}else{"vertical"},dir:l.dir(),"data-active":"{active}",
+                onmounted:move |e|{
+                    strip.set(Some(e.data()));
+                    let _=state.peek().window.webview.evaluate_script(TAB_SCROLL);
+                },
                 onmousedown:move |e|mover.start(e),
                 ondoubleclick:move |_|state.read().window.toggle_maximized(),
                 ondragover:move |e|if source().is_some(){
@@ -417,6 +462,36 @@ fn Sidebar() -> Element {
                     }
                 }
             }
+            button {class:"nav-btn tab-scroll-forward",title:"{forward}",aria_label:"{forward}",
+                Icon {name:forward_icon}
+            }
+        }
+    }
+}
+
+#[component]
+fn Sidebar() -> Element {
+    let mut state = use_context::<Signal<State>>();
+    let mover = use_context::<WindowDrag>();
+    let ui = state.read();
+    let prefs = &ui.settings.ui;
+    let l = ui.lang;
+    let top = prefs.sidebar_side == SidebarSide::Top;
+    rsx! {
+        aside {class:"sidebar",
+            div {class:"brand-row", onmousedown:move |e|mover.start(e),ondoubleclick:move |_|state.read().window.toggle_maximized(),
+                div {class:"brand",
+                    img {class:"brand-icon",src:theme::ICON.as_str(),alt:"",draggable:"false"}
+                    span {class:"brand-name","Bun"}
+                    if ui.desktop.ephemeral {span {class:"ephemeral-pill",
+                        title:if ui.desktop.db.is_isolated() {l.t("Private pages require Tor. Sites may still identify you.")} else {""},
+                        "{l.t(\"Ephemeral\")}" if ui.desktop.db.is_isolated() {" · Tor"}
+                    }}
+                }
+            }
+            if prefs.show_new_tab_button && (top || !prefs.new_tab_button_bottom) {NewTab {bottom:false}}
+            div {class:"section-label","{l.t(\"Tabs\")}"}
+            TabStrip {}
             div {class:"sidebar-spacer",onmousedown:move |e|mover.start(e)}
             if !top && prefs.show_new_tab_button && prefs.new_tab_button_bottom {NewTab {bottom:true}}
             if !top || prefs.sidebar_shield_widget {

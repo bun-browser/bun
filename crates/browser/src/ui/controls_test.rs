@@ -609,6 +609,53 @@ async fn page_fullscreen(mut state: Signal<State>, window: &DesktopContext) {
     window.set_maximized(maximized);
 }
 
+async fn scroll_tabs(mut state: Signal<State>, window: &DesktopContext) {
+    let original = state.read().tabs.session();
+    let mut many = original.clone();
+    many.tabs.resize(48, original.tabs[0].clone());
+    many.active = 47;
+    state.write().tabs.restore(&many, true, false).unwrap();
+    until(window, "all('.tab').length===48 && q('.tab:last-child.active') && q('.tabs').scrollLeft>0 && q('.tab.active').getBoundingClientRect().right<=q('.tabs').getBoundingClientRect().right+1").await;
+    click(window, ".tab-scroll-back").await;
+    until(window, "q('.tab-scroll-forward:enabled')").await;
+    click(window, ".tab-scroll-forward").await;
+    until(window, "q('.tab-scroll-forward:disabled')").await;
+    click(window, ".tab:first-child").await;
+    until(
+        window,
+        "q('.tab:first-child.active') && q('.tabs').scrollLeft<=2",
+    )
+    .await;
+    until(window, "(!q('.tab-title').dispatchEvent(new WheelEvent('wheel',{deltaY:180,bubbles:true,cancelable:true})))").await;
+    until(
+        window,
+        "q('.tabs').scrollLeft>=170 && q('.tab:first-child.active')",
+    )
+    .await;
+    click(window, ".tab:nth-child(5) .tab-close").await;
+    until(
+        window,
+        "all('.tab').length===47 && q('.tabs').scrollLeft>=170",
+    )
+    .await;
+    click(window, ".new-tab").await;
+    until(window, "all('.tab').length===48 && q('.tab:last-child.active') && q('.tab-scroll-forward:disabled')").await;
+    for (side, class) in [
+        (SidebarSide::Left, "side-left"),
+        (SidebarSide::Right, "side-right"),
+    ] {
+        state.write().save_preferences(|p| p.ui.sidebar_side = side);
+        until(window, &format!("q('.shell.{class}')")).await;
+        until(window, "q('.tabs').scrollHeight>q('.tabs').clientHeight && q('.tabs').scrollTop>0 && q('.tab.active').getBoundingClientRect().bottom<=q('.tabs').getBoundingClientRect().bottom+1 && q('.sidebar-footer').getBoundingClientRect().bottom<=innerHeight+1").await;
+    }
+    state.write().tabs.restore(&original, true, false).unwrap();
+    state.write().save_window().unwrap();
+    state
+        .write()
+        .save_preferences(|p| p.ui.sidebar_side = SidebarSide::Top);
+    until(window, "q('.shell.top') && all('.tab').length===1 && !q('.tab-scroll-back').offsetWidth && !q('.tab-scroll-forward').offsetWidth").await;
+}
+
 async fn sidebar_controls(state: Signal<State>, window: &DesktopContext) {
     let handle = ".sidebar-resizer";
     #[cfg(windows)]
@@ -1695,6 +1742,7 @@ pub(super) async fn exercise(mut state: Signal<State>) {
     until(&win, "all('.tab').length===2").await;
     click(&win, ".tab.active .tab-close").await;
     until(&win, "all('.tab').length===1").await;
+    scroll_tabs(state, &win).await;
     click(&win, "button[aria-label='Menu']").await;
     click(&win, ".menu-item:nth-of-type(7)").await;
     click(&win, ".engine-card:nth-of-type(2)").await;
