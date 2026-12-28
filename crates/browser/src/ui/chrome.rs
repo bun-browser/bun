@@ -16,6 +16,12 @@ use dioxus::prelude::*;
 #[derive(Clone, Copy)]
 struct WindowDrag(Signal<Option<(f64, f64)>>);
 
+fn toggle_maximized(_: MouseEvent) {
+    // Windows can dispatch Resized synchronously. Its handler needs to write
+    // State to resize the page, so don't borrow State to get the window here.
+    dioxus_desktop::window().toggle_maximized();
+}
+
 // A single cancellable delay across the button and popup. The gap between
 // them can be crossed in either direction without taking another screenshot.
 #[derive(Clone, Copy)]
@@ -189,12 +195,12 @@ pub(super) fn Shell() -> Element {
                     }
                 }
                 div {class:"window-controls",onmousedown:move |e|mover.start(e),
-                    ondoubleclick:move |_|state.read().window.toggle_maximized(),
+                    ondoubleclick:toggle_maximized,
                     for (name,title) in [("minimize","Minimize"),("maximize","Maximize"),("close","Close")] {
                         button {class:"win-btn",class:if name=="close" {"close"},title:l.t(title),aria_label:l.t(title),
                             onmousedown:move |e|e.stop_propagation(),ondoubleclick:move |e|e.stop_propagation(),
                             onclick:move |_|{
-                                let window=state.read().window.clone();
+                                let window=dioxus_desktop::window();
                                 match name {"minimize"=>window.set_minimized(true),"maximize"=>window.toggle_maximized(),_=>window.close()}
                             },
                             Icon {name,size:14}
@@ -246,6 +252,33 @@ fn Backdrop(tab: TabId, url: String, suspended: bool) -> Element {
     }
 }
 
+// WebView2 can still be compositing a loaded preview when the next animation
+// frame runs. Wait for this pane's image to be presented before hiding the
+// native pages. WebKit versions without Element Timing get a paint cycle.
+async fn wait_for_preview(frame: u64, tab: TabId) {
+    let painted = document::eval(&format!(
+        r#"
+        return new Promise(done => {{
+            if (!globalThis.PerformanceObserver?.supportedEntryTypes?.includes('element')) {{
+                requestAnimationFrame(() => requestAnimationFrame(done));
+                return;
+            }}
+            const observer = new PerformanceObserver(entries => {{
+                if (entries.getEntries().some(e => e.identifier === 'preview-{frame}-{tab}')) finish();
+            }});
+            function finish() {{
+                observer.disconnect();
+                clearTimeout(timer);
+                done(true);
+            }}
+            const timer = setTimeout(finish, 500);
+            observer.observe({{type:'element', buffered:true}});
+        }})"#
+    ));
+    // A minimized shell can throttle both timers and animation frames.
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), painted).await;
+}
+
 // A snapshot is immutable within its frame. Avoid copying multi-megabyte data
 // URLs when the sidebar, download progress or a split divider changes.
 #[component]
@@ -256,8 +289,11 @@ fn Preview(frame: u64, tab: TabId) -> Element {
         return rsx! {};
     };
     rsx! {
-        img {class:"page-preview",src:"{src}",alt:"",
-            onload:move |_|state.write().finish_preview(frame,tab,true),
+        img {class:"page-preview",src:"{src}",alt:"",decoding:"sync",elementtiming:"preview-{frame}-{tab}",
+            onload:move |_|async move {
+                wait_for_preview(frame,tab).await;
+                state.write().finish_preview(frame,tab,true);
+            },
             onerror:move |_|state.write().finish_preview(frame,tab,false),
         }
     }
@@ -382,7 +418,7 @@ fn TabStrip() -> Element {
                     let _=state.peek().window.webview.evaluate_script(TAB_SCROLL);
                 },
                 onmousedown:move |e|mover.start(e),
-                ondoubleclick:move |_|state.read().window.toggle_maximized(),
+                ondoubleclick:toggle_maximized,
                 ondragover:move |e|if source().is_some(){
                     e.prevent_default();
                     if !strip_drop(){strip_drop.set(true);target.set(None);}
@@ -479,7 +515,7 @@ fn Sidebar() -> Element {
     let top = prefs.sidebar_side == SidebarSide::Top;
     rsx! {
         aside {class:"sidebar",
-            div {class:"brand-row", onmousedown:move |e|mover.start(e),ondoubleclick:move |_|state.read().window.toggle_maximized(),
+            div {class:"brand-row", onmousedown:move |e|mover.start(e),ondoubleclick:toggle_maximized,
                 div {class:"brand",
                     img {class:"brand-icon",src:theme::ICON.as_str(),alt:"",draggable:"false"}
                     span {class:"brand-name","Bun"}
@@ -622,7 +658,7 @@ fn Toolbar() -> Element {
     let saved = !disposable && ui.bookmarks.contains(&tab.url);
     let blocked = ui.blocked();
     rsx! {
-        div {class:"toolbar",onmousedown:move |e|mover.start(e),ondoubleclick:move |_|state.read().window.toggle_maximized(),
+        div {class:"toolbar",onmousedown:move |e|mover.start(e),ondoubleclick:toggle_maximized,
             div {class:"nav-group",onmousedown:move |e|e.stop_propagation(),ondoubleclick:move |e|e.stop_propagation(),
                 if ui.settings.ui.sidebar_side==SidebarSide::Top {Corners {top:true}}
                 for (key,icon,title) in [(Shortcut::Back,"back","Back"),(Shortcut::Forward,"forward","Forward")] {

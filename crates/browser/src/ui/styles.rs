@@ -2454,12 +2454,6 @@ pub(super) const STYLE: &str = sheet! {
         "text-overflow": "ellipsis",
         "white-space": "nowrap",
     }
-    ".bm-empty" => {
-        "padding": "0 4px",
-        "color": "var(--muted)",
-        "font-size": "11.5px",
-        "white-space": "nowrap",
-    }
     ".shell.fullscreen .bm-bar" => {
         "display": "none",
     }
@@ -3762,6 +3756,7 @@ pub(super) const STYLE: &str = sheet! {
         "display": "flex",
         "flex-direction": "column",
         "align-items": "center",
+        "overflow-wrap": "anywhere",
         "gap": "6px",
         "padding": "24px 12px 20px",
         "color": "var(--muted)",
