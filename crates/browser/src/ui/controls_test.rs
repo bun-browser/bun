@@ -921,6 +921,8 @@ async fn find_controls(mut state: Signal<State>, win: &DesktopContext) {
 async fn menu_over_page(state: Signal<State>, window: &DesktopContext) {
     let panes = 1 + usize::from(state.read().tabs.split.is_some());
     let view = state.read().tabs.active_view().unwrap();
+    let geometry = "[innerWidth,innerHeight,devicePixelRatio,scrollX,scrollY]";
+    let before = evaluate(state, geometry).await;
     click(window, "button[aria-label='Menu']").await;
     until(
         window,
@@ -942,6 +944,33 @@ async fn menu_over_page(state: Signal<State>, window: &DesktopContext) {
     until(window, "!q('.menu') && !q('.page-preview')").await;
     assert_eq!(state.read().tabs.active_view(), Some(view));
     assert_eq!(state.read().tabs.visible_pages().count(), panes);
+
+    // Settings keeps the same captures while the space for each pane changes.
+    // Check the rendered proportions, including both halves of a split.
+    click(window, "button[aria-label='Menu']").await;
+    click(window, ".menu-item:nth-of-type(7)").await;
+    click(window, ".set-nav-item:nth-of-type(2)").await;
+    for (layout, class) in [("top", "top"), ("right", "side-right")] {
+        click(window, &format!(".layout-card:has(.layout-thumb.{layout})")).await;
+        until(
+            window,
+            &format!(
+                "q('.shell.{class}') && all('.page-preview').length==={panes} &&
+                 all('.page-preview').every(img=>{{
+                    const r=img.getBoundingClientRect(), pane=img.parentElement.getBoundingClientRect();
+                    return r.width>0 && r.height>0 && r.width<=pane.width+1 && r.height<=pane.height+1 &&
+                        Math.abs(r.width*img.naturalHeight-r.height*img.naturalWidth)
+                            <=Math.max(img.naturalWidth,img.naturalHeight);
+                 }})"
+            ),
+        )
+        .await;
+    }
+    click(window, ".set-close").await;
+    until(window, "!q('.settings-window') && !q('.page-preview')").await;
+    assert_eq!(state.read().tabs.active_view(), Some(view));
+    assert_eq!(state.read().tabs.visible_pages().count(), panes);
+    assert_eq!(evaluate(state, geometry).await, before);
 }
 
 // The live child windows of both panes, verified against the divider geometry.

@@ -195,11 +195,13 @@ pub(super) const STYLE: &str = sheet! {
         "height":"46px",
         "z-index":"25",
     }
+    // The captured frame can outlive a resize or a change of tab layout.
+    // Let its intrinsic aspect ratio determine how it fits inside the pane.
     ".page-preview" => {
         "position":"absolute",
         "inset":"0",
-        "width":"100%",
-        "height":"100%",
+        "max-width":"100%",
+        "max-height":"100%",
         "pointer-events":"none",
     }
     ".alert" => {
@@ -231,6 +233,7 @@ pub(super) const STYLE: &str = sheet! {
         "position": "relative",
         "display": "grid",
         "grid-template-columns": "var(--sidebar-w) 1fr",
+        "grid-template-rows": "minmax(0, 1fr)",
         "height": "100%",
         "background": "var(--bg)",
     }
