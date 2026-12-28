@@ -1,7 +1,7 @@
 {
-  "version": "2.3.2",
-  "url": "https://github.com/bun-browser/bun/releases/download/v2.3.2/BunSetup-2.3.2-linux-x86_64.run",
-  "sha256": "29dbeebbaae9131dced254aa718a3256ae78f98e24fcb99c863c6422a8fef0cb",
-  "size": 22425824,
-  "notes": "Bun Browser 2.3.2 - Linux x64. Requires GTK 3 and WebKitGTK 4.1. Scroll through open tabs with the wheel or the arrow buttons. The active tab stays in view when you open or switch tabs. Save your work and finish downloads before updating."
+  "version": "2.3.3",
+  "url": "https://github.com/bun-browser/bun/releases/download/v2.3.3/BunSetup-2.3.3-linux-x86_64.run",
+  "sha256": "ce778561b0b90d6458e60ed7e902ea3f5eea3a324b0afbbfac438e8e8b94e488",
+  "size": 22423392,
+  "notes": "Bun Browser 2.3.3 - Linux x64. Requires GTK 3 and WebKitGTK 4.1. Page previews keep their proportions behind the menu and Settings. This also works when resizing the window or moving the tab bar. Save your work and finish downloads before updating."
 }

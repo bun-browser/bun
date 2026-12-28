@@ -1,7 +1,7 @@
 {
-  "version": "2.3.2",
-  "url": "https://github.com/bun-browser/bun/releases/download/v2.3.2/BunSetup-2.3.2.exe",
-  "sha256": "7f6d0a9715fe35ca2120fa67d29b2435d81c639b85d2164f736fe41ada53b305",
-  "size": 9243782,
-  "notes": "Bun Browser 2.3.2 - Windows x64. Setup requires Microsoft Edge WebView2 Runtime. Scroll through open tabs with the wheel or the arrow buttons. The active tab stays in view when you open or switch tabs. Save your work and finish downloads before updating."
+  "version": "2.3.3",
+  "url": "https://github.com/bun-browser/bun/releases/download/v2.3.3/BunSetup-2.3.3.exe",
+  "sha256": "3b0ceeee29a7bf48175be9fa75537a034cb8696cacbb8db9051904613d0faed5",
+  "size": 9243519,
+  "notes": "Bun Browser 2.3.3 - Windows x64. Setup requires Microsoft Edge WebView2 Runtime. Page previews keep their proportions behind the menu and Settings. This also works when resizing the window or moving the tab bar. Save your work and finish downloads before updating."
 }
