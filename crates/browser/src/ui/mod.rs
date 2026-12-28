@@ -170,14 +170,23 @@ pub fn launch(
             .pages
             .track_cookie_store(!desktop.db.keep_on_exit()?.cookies)?;
     }
-    // Only the primary, persistent window with a launch URL needs a page.
-    // Additional windows have their own Config and restored tabs stay asleep.
     #[cfg(windows)]
-    let cfg = if url.is_some() && !desktop.ephemeral {
-        let pages = desktop.pages.clone();
-        cfg.with_on_window(move |window, _| pages.schedule_first_page(window))
-    } else {
-        cfg
+    let cfg = {
+        // Only a persistent window with a launch URL needs a page at startup.
+        let pages = (url.is_some() && !desktop.ephemeral).then(|| desktop.pages.clone());
+        cfg.with_on_window(move |window, _| {
+            // Dioxus hides the first window until the UI loads. Without a
+            // foreground window, WebView2 can reject focus on that hidden host.
+            // SAFETY: this queries the desktop without using the returned handle.
+            if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }
+                .is_null()
+            {
+                window.set_visible(true);
+            }
+            if let Some(pages) = &pages {
+                pages.schedule_first_page(window);
+            }
+        })
     };
     if let Some((sites, notice)) = restored {
         desktop.pages.restore_sites(sites);

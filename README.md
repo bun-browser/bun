@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/bun-browser/bun/releases/download/v2.3.0/Bun-2.3.0.exe"><img src="docs/assets/btn-windows.svg" alt="Download portable Bun for Windows x64" height="60"></a>
+  <a href="https://github.com/bun-browser/bun/releases/download/v2.3.1/Bun-2.3.1.exe"><img src="docs/assets/btn-windows.svg" alt="Download portable Bun for Windows x64" height="60"></a>
   &nbsp;&nbsp;
   <a href="#linux"><img src="docs/assets/btn-linux.svg" alt="Install Bun on Linux x64" height="60"></a>
 </p>
@@ -30,7 +30,7 @@
   <a href="https://bun-browser.bun-browser.workers.dev/"><b>Bun Browser website</b></a> ·
   <a href="docs/INSTALL.ru.md"><b>Установка на русском</b></a> ·
   <a href="#performance">Benchmarks</a> ·
-  <a href="https://github.com/bun-browser/bun/releases/tag/v2.3.0">Release notes</a> ·
+  <a href="https://github.com/bun-browser/bun/releases/tag/v2.3.1">Release notes</a> ·
   <a href="#support-bun">Support Bun</a>
 </p>
 
@@ -127,24 +127,24 @@ See [benchmarks](docs/BENCHMARKS.md) for the method, startup times and limits.
 
 ## Get Bun
 
-**[Bun 2.3.0](https://github.com/bun-browser/bun/releases/tag/v2.3.0)** ·
+**[Bun 2.3.1](https://github.com/bun-browser/bun/releases/tag/v2.3.1)** ·
 [Установка и обновление на русском](docs/INSTALL.ru.md)
 
 ### Windows
 
-On Windows 10 or 11 x64, save [portable Bun](https://github.com/bun-browser/bun/releases/download/v2.3.0/Bun-2.3.0.exe)
+On Windows 10 or 11 x64, save [portable Bun](https://github.com/bun-browser/bun/releases/download/v2.3.1/Bun-2.3.1.exe)
 in a writable folder and run it. The browser includes its own WebView2 engine.
-The [per-user installer](https://github.com/bun-browser/bun/releases/download/v2.3.0/BunSetup-2.3.0.exe)
+The [per-user installer](https://github.com/bun-browser/bun/releases/download/v2.3.1/BunSetup-2.3.1.exe)
 adds a Start menu entry and requires the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
-Both downloads are listed in [SHA256SUMS](https://github.com/bun-browser/bun/releases/download/v2.3.0/SHA256SUMS).
+Both downloads are listed in [SHA256SUMS](https://github.com/bun-browser/bun/releases/download/v2.3.1/SHA256SUMS).
 
 ### Linux
 
 | Platform | Download and install |
 | --- | --- |
-| Debian 12 / compatible x64 desktops | Download the [Debian package](https://github.com/bun-browser/bun/releases/download/v2.3.0/bun_2.3.0_amd64.deb) and run `sudo apt install ./bun_2.3.0_amd64.deb` in the download folder. |
-| RPM-based Linux x64 | Download the [RPM package](https://github.com/bun-browser/bun/releases/download/v2.3.0/bun-2.3.0-1.x86_64.rpm) and run `sudo dnf install ./bun-2.3.0-1.x86_64.rpm`. |
-| Linux x64, per user | Download the [native installer](https://github.com/bun-browser/bun/releases/download/v2.3.0/BunSetup-2.3.0-linux-x86_64.run) or [AppImage](https://github.com/bun-browser/bun/releases/download/v2.3.0/Bun-2.3.0-x86_64.AppImage). |
+| Debian 12 / compatible x64 desktops | Download the [Debian package](https://github.com/bun-browser/bun/releases/download/v2.3.1/bun_2.3.1_amd64.deb) and run `sudo apt install ./bun_2.3.1_amd64.deb` in the download folder. |
+| RPM-based Linux x64 | Download the [RPM package](https://github.com/bun-browser/bun/releases/download/v2.3.1/bun-2.3.1-1.x86_64.rpm) and run `sudo dnf install ./bun-2.3.1-1.x86_64.rpm`. |
+| Linux x64, per user | Download the [native installer](https://github.com/bun-browser/bun/releases/download/v2.3.1/BunSetup-2.3.1-linux-x86_64.run) or [AppImage](https://github.com/bun-browser/bun/releases/download/v2.3.1/Bun-2.3.1-x86_64.AppImage). |
 
 All Linux packages use the **system WebKitGTK 4.1** runtime. See
 [runtime packages](docs/DEVELOPMENT.md#prerequisites) before using the per-user
@@ -152,13 +152,13 @@ installer or AppImage. For an installation without root, run these commands
 in the download folder:
 
 ```text
-chmod +x BunSetup-2.3.0-linux-x86_64.run
-./BunSetup-2.3.0-linux-x86_64.run
+chmod +x BunSetup-2.3.1-linux-x86_64.run
+./BunSetup-2.3.1-linux-x86_64.run
 ```
 
 Open Bun from the applications menu. The installer writes to `~/.local/opt/bun`
 and adds `~/.local/bin/bun-browser` if available. To run without installing,
-make `Bun-2.3.0-x86_64.AppImage` executable and open it instead.
+make `Bun-2.3.1-x86_64.AppImage` executable and open it instead.
 
 ## Updates
 
@@ -220,9 +220,12 @@ read pages and execute JavaScript.** Prefer stdio on shared machines.
 - `Ctrl+L` focuses the address bar. `Ctrl+T`, `Ctrl+W`, `Ctrl+Shift+T` and
   `Ctrl+N` open, close and restore tabs, or create a window. Drag a tab to the
   edge of another tab to split the view.
-- `Ctrl+D` bookmarks the current page. `Ctrl+B`, `Ctrl+H` and `Ctrl+J` open
-  bookmarks, history and downloads. `Ctrl+F` opens find or selects the current
-  query. With find open, use `F3` or `Shift+F3` to move between matches.
+- `Ctrl+D` bookmarks the current page. Open bookmarks with `Ctrl+B` and drag a
+  tile to its new position, or focus it and press `Ctrl` + an arrow key. Bun
+  saves the order in your profile. New bookmarks appear first.
+- `Ctrl+H` opens history and `Ctrl+J` opens downloads. `Ctrl+F` opens find or
+  selects the current query. With find open, use `F3` or `Shift+F3` to move
+  between matches.
 - Windows and Linux save the download response from the page, including files
   generated in a tab and responses to forms. Bun asks where to save by default.
   Windows supports pause, resume and cancel. Linux supports cancellation only

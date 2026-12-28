@@ -105,8 +105,18 @@ fn desktop_controls_change_a_real_profile() {
             SurfaceStyle::Pastel
         );
         assert_eq!(db.settings().unwrap().ui.sidebar_side, SidebarSide::Right);
-        assert_eq!(db.bookmarks().unwrap().items.len(), 1);
-        assert!(db.bookmarks().unwrap().items[0]
+        let marks = db.bookmarks().unwrap();
+        assert_eq!(
+            marks
+                .display_order()
+                .map(|m| m.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Fixture", "Two", "One", "Three"]
+        );
+        assert!(marks
+            .display_order()
+            .next()
+            .unwrap()
             .icon
             .as_deref()
             .is_some_and(|s| s.starts_with("data:image/png;base64,iVBOR")));
@@ -420,26 +430,83 @@ fn install_messenger(mut state: Signal<State>) {
     ui.save_extensions();
 }
 
-// Exercise the real WebView's event conversion and Dioxus bubbling. A direct
-// call to drop_tab would miss issues with coordinates or a parent drop handler.
-async fn drag_tab(window: &DesktopContext, from: &str, to: &str, at: f64, marker: &str) {
-    let event = |selector: &str, kind: &str| {
-        format!(
-            r#"(()=>{{
+fn drag_event(selector: &str, kind: &str, at: f64) -> String {
+    format!(
+        r#"(()=>{{
                 const node=q('{selector}'), rect=node.getBoundingClientRect();
                 node.dispatchEvent(new DragEvent('{kind}',{{bubbles:true,cancelable:true,
                     clientX:rect.left+rect.width*{at},clientY:rect.top+rect.height/2,
                     dataTransfer:new DataTransfer()}}));
                 return true
             }})()"#
-        )
-    };
-    until(window, &event(from, "dragstart")).await;
+    )
+}
+
+// Exercise the real WebView's event conversion and Dioxus bubbling.
+async fn drag(window: &DesktopContext, from: &str, to: &str, at: f64, marker: &str) {
+    until(window, &drag_event(from, "dragstart", at)).await;
     until(window, &format!("q('{from}.dragging')")).await;
-    until(window, &event(to, "dragover")).await;
+    until(window, &drag_event(to, "dragover", at)).await;
     until(window, &format!("q('{to}.{marker}')")).await;
-    until(window, &event(to, "drop")).await;
-    until(window, "!q('.tab.dragging') && !q('.strip-drop')").await;
+    until(window, &drag_event(to, "drop", at)).await;
+    until(
+        window,
+        "!q('.tab.dragging,.strip-drop,.bm-tile.dragging,.bm-tile.drop-target')",
+    )
+    .await;
+}
+
+async fn reorder_bookmarks(mut state: Signal<State>, window: &DesktopContext) {
+    {
+        let mut ui = state.write();
+        for title in ["One", "Two", "Three"] {
+            ui.bookmarks
+                .add(format!("https://example.test/{title}"), title, 1);
+        }
+        ui.bookmarks_changed();
+    }
+    let order =
+        |names: &str| format!("all('.bm-name').map(n=>n.textContent).join(',')==='{names}'");
+    let first = ".bm-cell:first-child .bm-tile";
+    let last = ".bm-cell:last-child .bm-tile";
+    until(window, &order("Three,Two,One,Fixture")).await;
+    drag(
+        window,
+        first,
+        ".bm-cell:nth-child(3) .bm-tile",
+        0.5,
+        "drop-target",
+    )
+    .await;
+    until(window, &order("Two,One,Three,Fixture")).await;
+    drag(window, last, first, 0.5, "drop-target").await;
+    until(window, &order("Fixture,Two,One,Three")).await;
+    // Cancelling a drag must clear the marker and leave the order intact.
+    until(window, &drag_event(first, "dragstart", 0.5)).await;
+    until(window, "q('.bm-tile.dragging')").await;
+    until(window, &drag_event(".bm-grid", "dragover", 0.9)).await;
+    until(window, &format!("q('{last}.drop-target')")).await;
+    until(window, &drag_event(first, "dragend", 0.5)).await;
+    until(
+        window,
+        "!q('.bm-tile.dragging,.bm-tile.drop-target') && all('.tab').length===1",
+    )
+    .await;
+    until(window, &order("Fixture,Two,One,Three")).await;
+    for (key, names) in [
+        ("ArrowRight", "Two,Fixture,One,Three"),
+        ("ArrowLeft", "Fixture,Two,One,Three"),
+        ("ArrowDown", "Two,One,Three,Fixture"),
+        ("ArrowUp", "Fixture,Two,One,Three"),
+    ] {
+        until(window, &format!("(q('.bm-tile:has(img)').dispatchEvent(new KeyboardEvent('keydown',{{key:'{key}',code:'{key}',ctrlKey:true,bubbles:true,cancelable:true}})),true)")).await;
+        until(window, &order(names)).await;
+        until(window, "document.activeElement===q('.bm-tile:has(img)')").await;
+    }
+    assert_eq!(
+        state.read().desktop.db.bookmarks().unwrap(),
+        state.read().bookmarks
+    );
 }
 
 async fn resize_pointer(
@@ -1127,9 +1194,9 @@ async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: 
     let ids = move || state.read().tabs.all().map(|t| t.id).collect::<Vec<_>>();
     let left = ".tab:first-child";
     let right = ".tab:last-child";
-    drag_tab(window, left, right, 0.6, "drop-after").await;
+    drag(window, left, right, 0.6, "drop-after").await;
     assert_eq!(ids(), [second, first]);
-    drag_tab(window, right, left, 0.4, "drop-before").await;
+    drag(window, right, left, 0.4, "drop-before").await;
     assert_eq!(ids(), [first, second]);
     until(
         window,
@@ -1161,7 +1228,7 @@ async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: 
         "!q('.shield-card') && q('[aria-label=\"Menu\"] .tool-badge')?.textContent==='1'",
     )
     .await;
-    drag_tab(window, left, right, 0.9, "drop-right").await;
+    drag(window, left, right, 0.9, "drop-right").await;
     until(
         window,
         "q('.tab:first-child.split-second') && q('.tab:last-child.split-primary')",
@@ -1178,7 +1245,7 @@ async fn split_controls(mut state: Signal<State>, window: &DesktopContext, url: 
         Some(first),
         "Esc cancels address editing before exiting split view"
     );
-    drag_tab(window, right, ".tabs", 0.9, "strip-drop").await;
+    drag(window, right, ".tabs", 0.9, "strip-drop").await;
     until(
         window,
         "!q('.split-handle') && q('.tab:first-child.active')",
@@ -1852,6 +1919,7 @@ pub(super) async fn exercise(mut state: Signal<State>) {
         "q('.bm-tile .bm-icon img') && q('.bm-name').textContent==='Fixture'",
     )
     .await;
+    reorder_bookmarks(state, &win).await;
     until(&win,"(q('.bm-tile').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true})),true)").await;
     until(&win, "q('.bm-context-item')===document.activeElement").await;
     key(&win, "ArrowDown", ".bm-context-item.danger").await;

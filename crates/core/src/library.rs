@@ -55,22 +55,68 @@ pub struct Bookmark {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(from = "StoredBookmarks")]
 pub struct Bookmarks {
     pub version: u32,
     pub items: Vec<Bookmark>,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct StoredBookmarks {
+    version: u32,
+    items: Vec<Bookmark>,
+}
+
+impl From<StoredBookmarks> for Bookmarks {
+    fn from(mut stored: StoredBookmarks) -> Self {
+        // Older profiles and archives were displayed newest first, with ties
+        // in file order. Capture that layout once, including tied timestamps.
+        if stored.version < Self::VERSION {
+            stored
+                .items
+                .sort_by_key(|m| std::cmp::Reverse(m.created_at));
+            stored.items.reverse();
+        }
+        Self {
+            version: stored.version.max(Self::VERSION),
+            items: stored.items,
+        }
+    }
+}
+
 impl Default for Bookmarks {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: Self::VERSION,
             items: Vec::new(),
         }
     }
 }
 
 impl Bookmarks {
+    const VERSION: u32 = 2;
+
+    /// The last stored item is the first tile, so adding a bookmark still
+    /// puts it at the front without disturbing the user's order.
+    pub fn display_order(&self) -> impl ExactSizeIterator<Item = &Bookmark> + DoubleEndedIterator {
+        self.items.iter().rev()
+    }
+
+    /// Move a tile into the target's slot, shifting intervening tiles by one.
+    pub fn move_to(&mut self, id: u64, target: u64) -> bool {
+        let position = |id| self.items.iter().position(|m| m.id == id);
+        let (Some(from), Some(to)) = (position(id), position(target)) else {
+            return false;
+        };
+        if from == to {
+            return false;
+        }
+        let mark = self.items.remove(from);
+        self.items.insert(to, mark);
+        true
+    }
+
     /// Loads bookmarks; a missing or malformed file yields an empty list.
     pub fn load(path: &Path) -> Bookmarks {
         let Ok(text) = fs::read_to_string(path) else {
@@ -443,6 +489,45 @@ mod tests {
         fs::write(&path, b"{oops").unwrap();
         assert!(Bookmarks::load(&path).items.is_empty());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bookmarks_keep_the_previous_grid_order_until_moved() {
+        // The old grid sorted by date, preserving file order for tied dates.
+        let mut b: Bookmarks = serde_json::from_str(
+            r#"{"version":1,"items":[
+                {"id":1,"title":"A","url":"https://a.example/","createdAt":20},
+                {"id":2,"title":"B","url":"https://b.example/","createdAt":10},
+                {"id":3,"title":"C","url":"https://c.example/","createdAt":20}
+            ]}"#,
+        )
+        .unwrap();
+        let ids = |b: &Bookmarks| b.display_order().map(|m| m.id).collect::<Vec<_>>();
+        assert_eq!(ids(&b), [1, 3, 2]);
+        assert!(b.rename(1, "Custom"));
+        let original = b.find_by_url("https://a.example/").unwrap().clone();
+        assert!(b.move_to(1, 2));
+        assert_eq!(ids(&b), [3, 2, 1]);
+        let mut restored: Bookmarks =
+            serde_json::from_slice(&serde_json::to_vec(&b).unwrap()).unwrap();
+        assert_eq!(ids(&restored), [3, 2, 1]);
+        assert_eq!(restored.display_order().next_back(), Some(&original));
+        assert!(restored.move_to(1, 3));
+        assert_eq!(ids(&restored), [1, 3, 2]);
+        restored.add("https://d.example/", "D", 21);
+        assert_eq!(ids(&restored), [4, 1, 3, 2]);
+    }
+
+    #[test]
+    fn bookmarks_ignore_same_or_missing_drop_targets() {
+        let mut b = Bookmarks::default();
+        b.add("https://a.example/", "A", 10);
+        b.add("https://b.example/", "B", 20);
+        let original = b.clone();
+        assert!(!b.move_to(1, 1));
+        assert!(!b.move_to(1, 99));
+        assert!(!b.move_to(99, 2));
+        assert_eq!(b, original);
     }
 
     #[test]
